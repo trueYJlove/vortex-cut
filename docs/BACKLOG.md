@@ -22,11 +22,6 @@
 - **出处**：[`plans/P235_OPENFILM_TIMELINE_PARITY_PLAN.md`](plans/P235_OPENFILM_TIMELINE_PARITY_PLAN.md)
 - **要点**：初始缩放、固定标题、`trusted wheel`、跨轨拖动、V3-B 延长与 `Place→Insert→Place` 预览已对齐；区域像素验收 46 区尚未全部达标（4 片段 perimeter 97.48%–98.93%、文字轮廓 33/39），仍待补齐完整双端手势矩阵、`Replace`/未知时长、Core revision/undo、转场/`page` 与冷热性能对照。
 
-### P235-R3 · OpenFilm 转场来源事实与最终布局投影 {#p235-r3}
-- **类型 / 状态**：风险对策｜🟡 **架构已冻结，实现及投影测试未闭环**
-- **出处**：[`plans/P235_OPENFILM_TIMELINE_PARITY_PLAN.md`](plans/P235_OPENFILM_TIMELINE_PARITY_PLAN.md) §2
-- **要点**：active pair 供 Timeline、预览、RenderPlan/FFmpeg 与编辑校验共用，旧 `{after_clip_id, kind, duration}` 不得重新绑定到新后继；migration 45 仅从不可变历史修订/操作快照恢复原 incoming identity，不可恢复时保留 null/dormant。
-
 ### P235-R4 · OpenFilm HTML `page` 时间线功能与隔离渲染 {#p235-r4}
 - **类型 / 状态**：风险对策｜⏸ **2026-11-28 用户裁决挂起（P237 D2）**
 - **出处**：[`plans/P235_OPENFILM_TIMELINE_PARITY_PLAN.md`](plans/P235_OPENFILM_TIMELINE_PARITY_PLAN.md) §2
