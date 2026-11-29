@@ -86,7 +86,6 @@
 | P203 | iPhone HDR（10-bit HLG HEVC）播放挂死 | 缺陷修复 | 🟡 已走软解兜底不挂死，缺代理就绪复测 | [`BACKLOG#p203`](BACKLOG.md#p203) |
 | P204 | 含 `elst` 偏移素材全帧 `no sample` | 缺陷修复 | 🟡 已修并通过 remux 验证，完整播放受 P203 关联 | [`BACKLOG#p204`](BACKLOG.md#p204) |
 | P207 | 预览代理自动生成与切换边界 | 缺陷修复 | 🟡 主链路已交付，保留两项非阻塞边界 | [`BACKLOG#p207`](BACKLOG.md#p207) |
-| P216 | 解码探测写死合成 codec string | 缺陷修复 | 🟡 暂走坏帧降级兜底，待定探测改造路线 | [`BACKLOG#p216`](BACKLOG.md#p216) |
 | P187/P188 | 响度全片入口 / 预览淡入淡出 | 能力边界 | ⏳ 权威渲染已对齐，Interactive 淡入与全片入口待补 | [`BACKLOG#p187`](BACKLOG.md#p187) |
 | P161 | 中文 CLIP 模型分发与许可（W3.1） | 风险对策 | 🟡 2026-11-28 用户裁决：路线中暂按可用对待，许可核实与托管延后、不阻塞 0.1.0（P237 D1） | [`BACKLOG#p161`](BACKLOG.md#p161) |
 | P165 | W3.3 关键帧打标质量人工盲评 | 验收项 | 🟡 仅 9 帧非生产记录，未证质量达标 | [`BACKLOG#p165`](BACKLOG.md#p165) |

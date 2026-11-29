@@ -66,11 +66,6 @@
 - **出处**：`apps/desktop/src/app/App.tsx` / `app/preview/source-resolver.ts`
 - **要点**：① PiP 手势期间 `playing && !gestureHoldRef.current` 传 false 会被当作自然切换点重建会话；② 就绪切换仅认本会话 `importAsset` 登记的素材（早前会话素材需切项目/重启生效）。
 
-### P216 · 解码能力探测使用固定合成 codec string 而非真实 `hvcC` {#p216}
-- **类型 / 状态**：缺陷修复｜🟡 **暂依赖运行时坏帧降级兜底，待决定探测策略路线**
-- **出处**：`apps/desktop/src/app/preview/decode-capability.ts:23-57`
-- **要点**：`probeWebCodecsRow` 只探测固定 Main/Level120 串且 `p010OverlaySupport` 未接入生产决策；后续从「接入 `getGPUInfo` `overlayInfo` / 从 `ffprobe.py` 补全 `profile/level` / 契约明定仅粗筛」三选一推进。
-
 ### P188 / P187 · 音频淡入淡出与响度统一遗留边界 {#p187}
 - **类型 / 状态**：工作包边界｜⏳ **权威/导出已对齐，两处交互/入口未补**
 - **出处**：`STATUS.md` §3

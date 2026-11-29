@@ -119,3 +119,12 @@
   - `TimelineCanvas` filmstrip sprite 预加载按可见 `asset_kind === "video"` 过滤，不对纯音频用途的视频素材请求/触发 `filmstrip` 缩略图；
   - `usePreviewPlayback` 为视频素材的 `audio-only` 音频角色保留原始素材音频播放票据（不与带视觉 proxy 混淆路径），避免音频路径误绑定到无音轨或重编码 proxy。
 - **权威渲染（`ffmpeg.py` / `service.py`）零视觉解码**：`ffmpeg.py` 对 `asset_kind == "audio"` 且非静默占位输入加 input-side `-vn`，对静默音频角色片段（禁用/倒放/`has_audio=False`/越界 EOF）直接跳过 `-i` 改以 `anullsrc` 合成并重映射后续输入序号与黑场兜底索引；`RenderService._project_plan` 与 `run` 对无需视频与音频探测的非图片输入跳过 `_probe`（已由 `test_p235_r2_decode_cost_parity_real.py` 对 4K 视频做真实 FFmpeg `0` 视觉解码线程与 `0` decoded video frames 验证）。
+
+### 4.4 真实 Codec String 探测与运行时坏帧兜底（P216）
+
+- **FFprobe RFC 6381 推导（`ffprobe.py`）**：`normalize_probe` 提取视频流的 `profile`、`level` 与 `codec_tag_string`，由 `build_codec_string` 保守推导真实 RFC 6381 `codec_string`（覆盖 H.264 `avc1.*`、HEVC `hvc1.*`/`hev1.*` 与 AV1 `av01.*`）；`profile`/`level` 缺失或异常时返回 `None`，严禁伪造固定 profile。
+- **IR 透传与缓存版本同步（`ir.py` / `ir.ts`）**：`project_preview_ir`（`IR_PROJECTOR_VERSION`）仅在 `video_required = true` 时在 `inputs[]` 上下发可选 `codec_string`；`video_required = false` 的仅音频用途输入省略该字段。
+- **精确探测与运行时兜底并存（`decode-capability.ts` / `preview-session.ts`）**：
+  - `PreviewSession` 播放非代理原片时把 `input.codec_string`（缺省回退 `"auto"`）注入 `MediaDecoderFactoryImpl`，播放 `videoSource.kind === "proxy"` 时显式使用 `"auto"` 以免 H.264 代理被原片 HEVC `codec_string` 误拒；
+  - `MediaDecoderFactoryImpl` 对具体 `codec_string` 调用 `VideoDecoder.isConfigSupported` 并维护按字符串隔离的降级缓存（如 10-bit HEVC `hvc1.2.4.L150.B0` 失败不污染 8-bit `hvc1.1.6.L120.B0` 基线行），同时保持 `decode-capability` 模块对代理域零耦合；
+  - 保留 `DecodeWorker` / `PreviewSession` 的 `DECODE_FRAME_FORMAT_NULL` 首次确定性降级至 FFmpeg 与冷却回退路径作为第二道防线，兜底驱动接受配置却产出空格式帧的真机硬件差异。
