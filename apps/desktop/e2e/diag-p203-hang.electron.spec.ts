@@ -38,6 +38,12 @@ test(`diag: ${label}`, async () => {
   const evidence: Record<string, unknown> = { label, fixture, waitProxyMs, evalCapMs };
   try {
     const page = await app.firstWindow();
+    // P203_RECHECK §6.3：显式显示并聚焦窗口，避免 Chromium 对未聚焦窗口节流 requestAnimationFrame
+    // 导致 composed_frames 停滞、无法验证真实播放。
+    await app.evaluate(({ BrowserWindow }) => {
+      const w = BrowserWindow.getAllWindows()[0];
+      if (w) { w.show(); w.focus(); }
+    });
     const logs: string[] = [];
     page.on("console", m => logs.push(`[${m.type()}] ${m.text().slice(0, 400)}`));
     page.on("pageerror", e => logs.push(`[pageerror] ${String(e).slice(0, 600)}`));
@@ -94,7 +100,8 @@ test(`diag: ${label}`, async () => {
     await page.getByRole("listbox", { name: "选择项目" }).getByRole("menuitem", { name: "项目管理" }).click();
     await page.getByLabel("新项目名称").fill(projectName);
     await page.getByLabel("新建项目画布比例").selectOption("169");
-    await page.getByRole("button", { name: "创建项目" }).click();
+    await page.getByRole("dialog", { name: "项目管理" }).getByRole("button", { name: "新建项目", exact: true }).click();
+    await page.locator(".titlebar-project-name", { hasText: projectName }).waitFor({ timeout: 30_000 });
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "导入视频" }).click();
     const assetName = fixture.split(/[\\/]/).pop()!;
@@ -147,11 +154,12 @@ test(`diag: ${label}`, async () => {
       const hit = list.items.find((i: any) => i.asset.display_name === name);
       const tr = new DataTransfer();
       tr.setData("application/x-vortex-cut-asset", hit.asset.asset_id);
-      const y = rect.top + Math.min(112, rect.height - 8);
+      const v1Head = document.querySelector('.timeline-track-head[data-track-id="V1"]')?.getBoundingClientRect();
+      const y = v1Head ? v1Head.top + v1Head.height / 2 : rect.top + Math.min(112, rect.height - 8);
       canvas.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: tr, clientX: rect.left + 200, clientY: y }));
       canvas.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: tr, clientX: rect.left + 200, clientY: y }));
     }, { name: assetName, project: projectName });
-    await page.getByLabel("预览比例").selectOption("169");
+    await page.waitForFunction(() => Boolean((window as any).__aivsPreviewMetrics), null, { timeout: 30_000 }).catch(() => undefined);
     const ready = await page.evaluate(() => Boolean((window as any).__aivsPreviewMetrics));
     console.log(`[diag] metrics ready before play = ${ready}`);
     // 等待代理就绪（可选）：代理生成是 ffmpeg 整段转码，远长于一次导入；
@@ -165,6 +173,10 @@ test(`diag: ${label}`, async () => {
         timeline.push(snap);
         const ps = (snap as any)?.preview_source;
         if (ps?.status === "ready" && ps?.mode === "proxy") { proxyReady = true; break; }
+        const jobs = (snap as any)?.proxy_jobs as Array<{ status?: string }> | undefined;
+        if (Array.isArray(jobs) && jobs.length > 0 && jobs.every(j => j.status === "failed" || j.status === "cancelled")) {
+          break;
+        }
         await page.waitForTimeout(3000);
       }
       evidence.proxyWait = { proxyReady, polls: timeline.length, timeline };
@@ -198,7 +210,9 @@ test(`diag: ${label}`, async () => {
       const st = await bounded(() => {
         const w = window as any;
         const m = w.__aivsPreviewMetrics ?? null;
+        const tcEl = document.querySelector(".playback-bar .tc b") as HTMLElement | null;
         return { hb: w.__DIAG.heartbeats, metrics: Boolean(m),
+          tc: tcEl?.innerText ?? null,
           decode_backend: m?.decode_backend ?? null, decode_ms_p50: m?.decode_ms_p50 ?? null,
           decode_ms_p95: m?.decode_ms_p95 ?? null, dropped_frames: m?.dropped_frames ?? null,
           composed_frames: m?.composed_frames ?? null, last_error: m?.last_error ?? null,
@@ -217,7 +231,9 @@ test(`diag: ${label}`, async () => {
     const finalMetrics = await bounded(() => {
       const m = (window as any).__aivsPreviewMetrics ?? null;
       if (!m) return null;
-      return { hb: (window as any).__DIAG?.heartbeats ?? -1, decode_backend: m.decode_backend,
+      const tcEl = document.querySelector(".playback-bar .tc b") as HTMLElement | null;
+      return { hb: (window as any).__DIAG?.heartbeats ?? -1, tc: tcEl?.innerText ?? null,
+        decode_backend: m.decode_backend,
         decode_hardware: m.decode_hardware, decode_ms_p50: m.decode_ms_p50, decode_ms_p95: m.decode_ms_p95,
         dropped_frames: m.dropped_frames, composed_frames: m.composed_frames, last_error: m.last_error,
         hdr_media: m.hdr_media, hdr_decodable: m.hdr_decodable, task_ms_p50: m.task_ms_p50,

@@ -175,6 +175,15 @@ export class MediaDecoderFactoryImpl implements MediaDecoderFactory {
 
   constructor(private readonly table: DecodeCapabilityTable) {}
 
+  markCodecUnsupported(codec: string): void {
+    const detailedKey = codec.trim();
+    if (!isDetailedCodecString(detailedKey)) return;
+    const row = selectCapabilityRow(this.table, detailedKey);
+    if (!row) return;
+    if (PROBE_CODEC_STRINGS[row.codec].includes(detailedKey)) return;
+    this.detailedSupportCache.set(detailedKey, { webcodecs_supported: false, webcodecs_mode: null });
+  }
+
   async create(input: MediaDecoderFactoryInput, signal?: AbortSignal): Promise<MediaDecoder> {
     // codec="auto"：调用方未知编码（demux 会发现）——依次尝试 A/B。
     // 未识别的具体 codec 串仍明确拒绝（禁止静默当 auto）。

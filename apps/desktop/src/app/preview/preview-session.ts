@@ -195,6 +195,9 @@ interface InputRig {
   /** 当前是否落在 FFmpeg 降级路径（用于按冷却期**回退到 WebCodecs 快路径**，
    *  避免一次瞬时抖把整个输入永久钉死在 ~180ms/帧的 IPC 软解上）。 */
   preferFfmpeg?: boolean;
+  /** 是否因硬件/能力确定性原因锁定在 FFmpeg（首建即选 ffmpeg 或运行时 DECODE_FRAME_FORMAT_NULL），
+   *  锁定后禁止经 FFMPEG_RETRY_COOLDOWN_MS 冷却回切到 WebCodecs。 */
+  ffmpegLocked?: boolean;
   /** 进入 FFmpeg 路径的时刻（冷却期计时起点）。 */
   ffmpegSince?: number;
   /** 播放/seek 共用的环形簿记：槽位按 ringSeq 轮转，srcN=-1 表示空。 */
@@ -783,6 +786,11 @@ export class PreviewSession {
         }, signal);
         if (session.disposed || signal?.aborted) { decoder.dispose(); throw new DOMException("Session disposed", "AbortError"); }
         rig.worker = decoder;
+        if (decoder.backend === "ffmpeg") {
+          rig.preferFfmpeg = true;
+          rig.ffmpegLocked = true;
+          rig.ffmpegSince = performance.now();
+        }
         const usage = session.decodeUsageByInput.get(input.input_id);
         if (usage) usage.video_rig_created = true;
         rig.decoderRetry = {
@@ -1338,8 +1346,9 @@ export class PreviewSession {
     // 旧正则只认 timeout/watchdog/key frame ⇒ 该错误永不触发降级，用户看到的是
     // 「点播放后整个界面失去响应且无任何解释」。
     if (!/timeout|watchdog|key frame is required|DECODE_FRAME_FORMAT_NULL/i.test(message)) return false;
-    // 已在 FFmpeg 路径：超过冷却期允许一次回到 WebCodecs（快路径）的尝试。
+    // 已在 FFmpeg 路径：超过冷却期允许一次回到 WebCodecs（快路径）的尝试（确定性锁定除外）。
     if (rig.preferFfmpeg) {
+      if (rig.ffmpegLocked) return false;
       if (performance.now() - (rig.ffmpegSince ?? 0) < PreviewSession.FFMPEG_RETRY_COOLDOWN_MS) return false;
       const retry = rig.decoderRetry;
       const factory = this.decoderFactory;
@@ -1370,6 +1379,9 @@ export class PreviewSession {
     const factory = this.decoderFactory;
     if (!retry || !factory || !retry.decodeFrames) return false;
     try {
+      if (deterministic && retry.codec) {
+        factory.markCodecUnsupported?.(retry.codec);
+      }
       rig.worker?.dispose();
       rig.worker = await factory.create({
         mediaUrl: retry.ticket,
@@ -1382,6 +1394,7 @@ export class PreviewSession {
         preferBackend: "ffmpeg",
       });
       rig.preferFfmpeg = true;
+      if (deterministic) rig.ffmpegLocked = true;
       rig.ffmpegSince = performance.now();
       return true;
     } catch {
@@ -1395,7 +1408,16 @@ export class PreviewSession {
       const factory = this.decoderFactory;
       if (!retry || !factory) return;
       const previousWorker = rig.worker;
-      const worker = await factory.create({ mediaUrl: retry.ticket, codec: retry.codec ?? "auto", width: retry.width, height: retry.height, cacheCapBytes: retry.cacheCapBytes, refreshTicket: retry.refreshTicket, decodeFrames: retry.decodeFrames }, this.lifetime.signal);
+      const worker = await factory.create({
+        mediaUrl: retry.ticket,
+        codec: retry.codec ?? "auto",
+        width: retry.width,
+        height: retry.height,
+        cacheCapBytes: retry.cacheCapBytes,
+        refreshTicket: retry.refreshTicket,
+        decodeFrames: retry.decodeFrames,
+        ...(rig.preferFfmpeg ? { preferBackend: "ffmpeg" as const } : {}),
+      }, this.lifetime.signal);
       if (this.disposed) { worker.dispose(); return; }
       rig.worker = worker;
       previousWorker?.dispose();

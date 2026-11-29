@@ -436,4 +436,64 @@ describe("P216 真实 RFC codec string 精确探测与隔离降级", () => {
       else (globalThis as { VideoDecoder?: unknown }).VideoDecoder = original;
     }
   });
+
+  it("markCodecUnsupported 仅隔离降级非基线详细串，不污染 8-bit 基线与 auto", async () => {
+    const original = (globalThis as { VideoDecoder?: unknown }).VideoDecoder;
+    try {
+      (globalThis as { VideoDecoder?: unknown }).VideoDecoder = {
+        isConfigSupported: vi.fn(async (config: { codec: string }) => ({ supported: true, config })),
+      };
+      const create = vi.spyOn(DecodeWorker, "create").mockResolvedValue({
+        width: 1920,
+        height: 1080,
+        hardware: "prefer-hardware",
+        dispose: vi.fn(),
+        terminate: vi.fn(),
+      } as never);
+      const table = tableWith({
+        codec: "hevc",
+        webcodecs_supported: true,
+        webcodecs_mode: "prefer-hardware",
+        ffmpeg_supported: true,
+      });
+      const factory = new MediaDecoderFactoryImpl(table);
+
+      factory.markCodecUnsupported("hvc1.2.4.L150.B0");
+      factory.markCodecUnsupported("hvc1.1.6.L120.B0");
+      factory.markCodecUnsupported("hevc");
+      expect(table.rows[0]).toMatchObject({ webcodecs_supported: true, preferred: "webcodecs" });
+
+      const tenBit = await factory.create({
+        mediaUrl: "aivideo://hdr",
+        codec: "hvc1.2.4.L150.B0",
+        width: 3840,
+        height: 2160,
+        decodeFrames: async () => new ArrayBuffer(0),
+      });
+      expect(tenBit.backend).toBe("ffmpeg");
+      expect(create).not.toHaveBeenCalled();
+
+      const baseline = await factory.create({
+        mediaUrl: "aivideo://sdr",
+        codec: "hvc1.1.6.L120.B0",
+        width: 1920,
+        height: 1080,
+        decodeFrames: async () => new ArrayBuffer(0),
+      });
+      expect(baseline.backend).toBe("webcodecs");
+
+      const autoDecoded = await factory.create({
+        mediaUrl: "aivideo://proxy",
+        codec: "auto",
+        width: 720,
+        height: 1280,
+        decodeFrames: async () => new ArrayBuffer(0),
+      });
+      expect(autoDecoded.backend).toBe("webcodecs");
+      expect(create).toHaveBeenCalledTimes(2);
+    } finally {
+      if (original === undefined) delete (globalThis as { VideoDecoder?: unknown }).VideoDecoder;
+      else (globalThis as { VideoDecoder?: unknown }).VideoDecoder = original;
+    }
+  });
 });

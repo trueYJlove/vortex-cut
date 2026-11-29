@@ -80,4 +80,6 @@ export interface MediaDecoderFactoryInput {
 export interface MediaDecoderFactory {
   /** 能力表决策后调用；失败可 fallback 到次选后端。 */
   create(input: MediaDecoderFactoryInput, signal?: AbortSignal): Promise<MediaDecoder>;
+  /** 运行时确定性坏帧（如 DECODE_FRAME_FORMAT_NULL）回写：仅隔离降级非基线详细 codec string。 */
+  markCodecUnsupported?(codec: string): void;
 }

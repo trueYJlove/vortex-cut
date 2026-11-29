@@ -389,6 +389,138 @@ class TestRunProxyJob:
         assert result["status"] == "already-ready"
         assert fake_render.calls == []  # 不重复转码
 
+    @pytest.mark.asyncio
+    async def test_hardware_ffmpeg_failure_invalidates_smoke_and_falls_back_to_software(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        db = _db(tmp_path)
+        asset = _seed_asset(db)
+        source = tmp_path / "源.mp4"
+        source.write_bytes(b"input")
+        invalidated: list[str] = []
+        choose_modes: list[str] = []
+        stages: list[str] = []
+
+        class _HwThenSwEncoders:
+            async def choose(self, mode: str) -> tuple[str, str | None]:
+                choose_modes.append(mode)
+                if mode == "auto":
+                    return "h264_qsv", None
+                if mode == "software":
+                    return "libopenh264", None
+                raise RuntimeError("ENCODER_UNAVAILABLE")
+
+            def invalidate_smoke(self, encoder: str) -> None:
+                invalidated.append(encoder)
+
+        service = PreviewSourceService(
+            db,
+            DerivedMediaCache(db, tmp_path / "cache"),
+            Path("ffmpeg"),
+            _FakeProbe(),
+            _HwThenSwEncoders(),  # type: ignore[arg-type]
+            ffmpeg_build="ffmpeg version 7.0",
+        )
+        key = service.proxy_cache_key(asset["fingerprint"], "preview-720-v1")
+        with db.connection() as conn:
+            conn.execute(
+                "INSERT INTO jobs (id,project_id,asset_id,kind,type,status,stage,progress,"
+                "input_json,encoder_requested,resource_class,attempt,created_at,updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("job_qsv_fb", "p1", "asset_b11", "proxy", "proxy", "running", "running", 0,
+                 json_dumps({
+                     "asset_id": "asset_b11", "profile_id": "preview-720-v1",
+                     "cache_key": key, "asset_fingerprint": asset["fingerprint"],
+                     "path": str(source),
+                     "size_bytes": source.stat().st_size,
+                     "modified_at": source.stat().st_mtime_ns,
+                 }), "auto", "render", 1, "2026-09-09T00:00:00", "2026-09-09T00:00:00"),
+            )
+            row = conn.execute("SELECT * FROM jobs WHERE id='job_qsv_fb'").fetchone()
+
+        calls: list[list[str]] = []
+
+        async def _flaky_render(
+            _ffmpeg: Path, _ffprobe: Any, args: list[str], output: Path, *_rest: Any,
+        ) -> dict[str, Any]:
+            calls.append(list(args))
+            encoder_used = args[args.index("-c:v") + 1]
+            if encoder_used == "h264_qsv":
+                output.write_bytes(b"partial-bad")
+                raise RuntimeError("FFMPEG_FAILED: Error during encoding: device failed (-17)")
+            output.write_bytes(b"proxy-ok")
+            return {"size_bytes": 8, "sha256": "deadbeef", "media_info": {"duration_us": 12_000_000}}
+
+        monkeypatch.setattr("aivs_core.media.preview_source.render_media", _flaky_render)
+        result = await service.run_proxy_job(row, asyncio.Event(), stage=stages.append)
+        assert result["status"] == "ready"
+        assert result["encoder"] == "libopenh264"
+        assert "h264_qsv" in (result["fallback_reason"] or "")
+        assert invalidated == ["h264_qsv"]
+        assert choose_modes == ["auto", "software"]
+        assert stages == ["proxy:h264_qsv", "proxy:libopenh264:fallback"]
+        assert len(calls) == 2
+        entry = service.proxy_entry(asset, "preview-720-v1")
+        assert entry is not None and entry["status"] == "ready"
+
+    @pytest.mark.asyncio
+    async def test_explicit_hardware_or_cancelled_does_not_fallback(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        db = _db(tmp_path)
+        asset = _seed_asset(db)
+        source = tmp_path / "源.mp4"
+        source.write_bytes(b"input")
+        invalidated: list[str] = []
+
+        class _ExplicitHwEncoders:
+            async def choose(self, mode: str) -> tuple[str, str | None]:
+                return ("h264_qsv" if mode in ("auto", "h264_qsv") else "libopenh264"), None
+
+            def invalidate_smoke(self, encoder: str) -> None:
+                invalidated.append(encoder)
+
+        service = PreviewSourceService(
+            db,
+            DerivedMediaCache(db, tmp_path / "cache"),
+            Path("ffmpeg"),
+            _FakeProbe(),
+            _ExplicitHwEncoders(),  # type: ignore[arg-type]
+            ffmpeg_build="ffmpeg version 7.0",
+        )
+        key = service.proxy_cache_key(asset["fingerprint"], "preview-720-v1")
+        with db.connection() as conn:
+            conn.execute(
+                "INSERT INTO jobs (id,project_id,asset_id,kind,type,status,stage,progress,"
+                "input_json,encoder_requested,resource_class,attempt,created_at,updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("job_qsv_explicit", "p1", "asset_b11", "proxy", "proxy", "running", "running", 0,
+                 json_dumps({
+                     "asset_id": "asset_b11", "profile_id": "preview-720-v1",
+                     "cache_key": key, "asset_fingerprint": asset["fingerprint"],
+                     "path": str(source),
+                     "size_bytes": source.stat().st_size,
+                     "modified_at": source.stat().st_mtime_ns,
+                 }), "h264_qsv", "render", 1, "2026-09-09T00:00:00", "2026-09-09T00:00:00"),
+            )
+            explicit_row = conn.execute("SELECT * FROM jobs WHERE id='job_qsv_explicit'").fetchone()
+
+        async def _broken_render(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+            raise RuntimeError("FFMPEG_FAILED: device failed (-17)")
+
+        monkeypatch.setattr("aivs_core.media.preview_source.render_media", _broken_render)
+        with pytest.raises(RuntimeError, match="FFMPEG_FAILED"):
+            await service.run_proxy_job(explicit_row, asyncio.Event())
+        assert invalidated == []
+
+        # auto 模式但已取消时同样不回退重试
+        cancel_event = asyncio.Event()
+        cancel_event.set()
+        auto_row = {**dict(explicit_row), "encoder_requested": "auto"}
+        with pytest.raises(RuntimeError, match="FFMPEG_FAILED"):
+            await service.run_proxy_job(auto_row, cancel_event)
+        assert invalidated == []
+
 
 class TestJobsDispatch:
     def test_run_media_branches_on_cache_key(

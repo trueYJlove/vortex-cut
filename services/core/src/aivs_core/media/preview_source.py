@@ -39,6 +39,7 @@ from .render import render_media
 
 MODES = ("auto", "original", "proxy")
 PROXY_ALGORITHM_VERSION = 1
+_HARDWARE_ENCODERS = frozenset({"h264_nvenc", "h264_qsv", "h264_amf"})
 
 
 class ProxyBuildError(RuntimeError):
@@ -276,7 +277,8 @@ class PreviewSourceService:
             )
             if work_root is None:
                 return {"cache_key": cache_key, "status": "already-ready"}
-            encoder, fallback = await self.encoders.choose(row["encoder_requested"] or "auto")
+            requested_mode = row["encoder_requested"] or "auto"
+            encoder, fallback = await self.encoders.choose(requested_mode)
             if stage:
                 stage(f"proxy:{encoder}" + (":fallback" if fallback else ""))
             output = work_root / "proxy.mp4"
@@ -285,11 +287,43 @@ class PreviewSourceService:
                 stream["width"], stream["height"], encoder,
                 sar=sar, rotation=stream["rotation"],
             )
-            result = await render_media(
-                self.ffmpeg, self.ffprobe, args, output,
-                int(probe["duration_us"]), cancel_event,
-                progress or (lambda _value: None),
-            )
+            try:
+                result = await render_media(
+                    self.ffmpeg, self.ffprobe, args, output,
+                    int(probe["duration_us"]), cancel_event,
+                    progress or (lambda _value: None),
+                )
+            except RuntimeError as exc:
+                if (
+                    requested_mode != "auto"
+                    or encoder not in _HARDWARE_ENCODERS
+                    or cancel_event.is_set()
+                    or not str(exc).startswith("FFMPEG_FAILED")
+                ):
+                    raise
+                if hasattr(self.encoders, "invalidate_smoke"):
+                    self.encoders.invalidate_smoke(encoder)
+                output.unlink(missing_ok=True)
+                try:
+                    sw_encoder, _ = await self.encoders.choose("software")
+                except RuntimeError as sw_exc:
+                    if str(sw_exc) != "ENCODER_UNAVAILABLE":
+                        raise
+                    sw_encoder, _ = await self.encoders.choose("libx264")
+                fallback = f"hardware encoder {encoder} failed during proxy build; fell back to software"
+                encoder = sw_encoder
+                if stage:
+                    stage(f"proxy:{encoder}:fallback")
+                args = proxy_args(
+                    str(input_path), str(output), profile_id,
+                    stream["width"], stream["height"], encoder,
+                    sar=sar, rotation=stream["rotation"],
+                )
+                result = await render_media(
+                    self.ffmpeg, self.ffprobe, args, output,
+                    int(probe["duration_us"]), cancel_event,
+                    progress or (lambda _value: None),
+                )
             if cancel_event.is_set():
                 raise ProxyBuildError("JOB_CANCELLED", "任务已取消")
             published = self.derived_cache.commit_ready(cache_key, "video_proxy", output)
