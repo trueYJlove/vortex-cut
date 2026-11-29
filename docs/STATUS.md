@@ -83,8 +83,6 @@
 | P196 | 42 份设计门遗留对账收口 | 工作包 | 🟡 5 项已落实，长时线项转 P200 | [`BACKLOG#p196`](BACKLOG.md#p196) |
 | P197 | B13-R `textureBytesOf` 记账口径 | 工作包 | 🟡 显式挂起（待 Chromium 上游修复或自建补丁） | [`BACKLOG#p197`](BACKLOG.md#p197) |
 | P200 | 长时线（~8m+）每 ~10s 冻结退化 | 缺陷修复 | 🟡 7 轮排查已排除 IPC/主线程假说，根因待定位；P237 并行线 B 限期 3 个工作日，未果则降级为已知边界 | [`BACKLOG#p200`](BACKLOG.md#p200) |
-| P203 | iPhone HDR（10-bit HLG HEVC）播放挂死 | 缺陷修复 | 🟡 已走软解兜底不挂死，缺代理就绪复测 | [`BACKLOG#p203`](BACKLOG.md#p203) |
-| P204 | 含 `elst` 偏移素材全帧 `no sample` | 缺陷修复 | 🟡 已修并通过 remux 验证，完整播放受 P203 关联 | [`BACKLOG#p204`](BACKLOG.md#p204) |
 | P207 | 预览代理自动生成与切换边界 | 缺陷修复 | 🟡 主链路已交付，保留两项非阻塞边界 | [`BACKLOG#p207`](BACKLOG.md#p207) |
 | P187/P188 | 响度全片入口 / 预览淡入淡出 | 能力边界 | ⏳ 权威渲染已对齐，Interactive 淡入与全片入口待补 | [`BACKLOG#p187`](BACKLOG.md#p187) |
 | P161 | 中文 CLIP 模型分发与许可（W3.1） | 风险对策 | 🟡 2026-11-28 用户裁决：路线中暂按可用对待，许可核实与托管延后、不阻塞 0.1.0（P237 D1） | [`BACKLOG#p161`](BACKLOG.md#p161) |
@@ -116,7 +114,8 @@
 | `evidence/performance/p200-window-attribution-20261028/ATTRIBUTION_ROUND5.md` | P200 第五轮否证分析 | 改判主因为暂存帧驱逐；未证提高容量即可消除 |
 | `evidence/performance/p200-window-attribution-20261028/ATTRIBUTION_ROUND6.md` | P200 第六轮立项判据复核 | 推翻「长度驱动」假设；未证明触发状态量 |
 | `evidence/performance/p200-window-attribution-20261028/ROUND7_PREREGISTRATION.md` | P200 第七轮重复运行测量 | 三次同配置 = 147/0/0（不确定）；不得引作成因 |
-| `evidence/2026-11-05-p203-recheck/P203_RECHECK_2026-11-05.md` | P203 2026-11-05 复测点时间记录 | 只证走 FFmpeg 不挂死；根因未修、代理就绪未测 |
+| `evidence/2026-11-05-p203-recheck/P203_RECHECK_2026-11-05.md` | P203 2026-11-05 复测点时间记录 | **已被 `2026-11-29-p203-p204-closure` 与 `specs/preview-and-rendering.md` §4.5 取代** |
+| `evidence/2026-11-29-p203-p204-closure/EVIDENCE.md` | P203/P204 闭环验证记录 | 记录确定性锁定、Core 代理硬编失败回退软编及 Run A/B/C 实机指标 |
 
 **活文档清单（过期即修正，不在此表豁免）**：`README.md`、`ARCHITECTURE.md`、`docs/BACKLOG.md`、`docs/guides/branding.md`、`docs/guides/user-manual.md`、`docs/specs/product-baseline.md`、`docs/specs/ai-platform.md` 及 `docs/specs/` 其余活跃规格。
 

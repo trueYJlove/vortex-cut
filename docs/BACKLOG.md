@@ -51,16 +51,6 @@
 - **出处**：`evidence/performance/P196_CROSSWINDOW_30MIN_MEASUREMENT_2026-10-27.md`、`evidence/performance/p200-window-attribution-20261028/`
 - **要点**：14.49 分钟长时线出现 `window_fetch` p50 2512.6ms / p95 8733.1ms 冻结尖峰；已排除 Core/IPC 慢、主线程长任务与 `reanchor → missingStuck` 假设，待进一步隔离触发状态量。P237 并行线 B：限期 3 个工作日定位触发状态量，未果则降级为已知边界并写入规格与用户手册。
 
-### P203 · iPhone HDR（10-bit HLG HEVC）素材播放挂死 {#p203}
-- **类型 / 状态**：缺陷修复｜🟡 **挂死已不复现（走 FFmpeg 软解兜底），但根因未修故未关闭**
-- **出处**：`evidence/2026-11-01-iphone-hevc-blockers/README.md`、`evidence/2026-11-05-p203-recheck/P203_RECHECK_2026-11-05.md`
-- **要点**：Intel Iris Xe D3D11 `p010OverlaySupport: "SOFTWARE"` 导致 WebCodecs 产出 `fmt:null` 坏帧；已交付 HDR 检测告知、`DECODE_FRAME_FORMAT_NULL` 首次降级、`-noautorotate` 与白屏崩溃修复；仍缺「代理就绪后是否仍挂死」与冷却回切安全验证。
-
-### P204 · 含 edit list（`elst`）偏移素材全帧 `no sample` {#p204}
-- **类型 / 状态**：缺陷修复｜🟡 **已修复并由 remux 对照实机验证（首帧 85000→0），完整播放仍待 P203 收口**
-- **出处**：`decode-worker.worker.ts` / `evidence/2026-11-01-iphone-hevc-blockers/README.md`
-- **要点**：根因为 demuxer 未应用 `elst` `media_time` 导致索引首帧 PTS 偏移 0.625s；待结合 P203 完成完整播放闭环验收。
-
 ### P207 · 预览代理自动生成、自然切换与持久化边界 {#p207}
 - **类型 / 状态**：缺陷修复｜🟡 **已交付导入自动生代理与暂停切换，保留两项非阻塞边界**
 - **出处**：`apps/desktop/src/app/App.tsx` / `app/preview/source-resolver.ts`

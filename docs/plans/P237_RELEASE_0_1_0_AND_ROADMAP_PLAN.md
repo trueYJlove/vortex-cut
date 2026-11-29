@@ -36,8 +36,8 @@
 ## 3. 并行线 A：iPhone 素材兼容包（0.1.0 必需）
 
 - [x] **A.1 P216 路线裁决**：推荐“从 `ffprobe.py` 补全 profile/level 生成真实 codec string”为主，保留运行时坏帧降级兜底；实施前确认。（2026-11-29 已闭环：由 `ffprobe.py` `build_codec_string` 推导 H.264/HEVC/AV1 RFC 6381 真实 `codec_string` 并经 IR v11 透传给 Desktop `MediaDecoderFactoryImpl` 精确探测及按字符串隔离降级，代理播放使用 `"auto"`，并保留 `DECODE_FRAME_FORMAT_NULL` 运行时兜底；结论归并入 `specs/preview-and-rendering.md` §4.4）
-- [ ] **A.2 P203** 代理就绪后是否仍挂死的复测 + 冷却回切安全验证，修根因或明确边界。
-- [ ] **A.3 P204** 结合 P203 完成含 `elst` 素材完整播放闭环验收。
+- [x] **A.2 P203** 代理就绪后是否仍挂死的复测 + 冷却回切安全验证，修根因或明确边界。（2026-11-29 已核销：新增 `ffmpegLocked` 锁止确定性 `DECODE_FRAME_FORMAT_NULL`/首建 `ffmpeg` 的冷却回切、保留瞬态 45s 回切、修复 `recreateDecoder` 保持 `preferBackend="ffmpeg"`，并补齐 Core `run_proxy_job` 硬件编码中途失败自动回退软编；实机 Electron Run A/Run B 验证代理就绪后以 `webcodecs` 3.5ms 流畅播放、零报错、主线程不挂死，结论归并入 `specs/preview-and-rendering.md` §4.5）
+- [x] **A.3 P204** 结合 P203 完成含 `elst` 素材完整播放闭环验收。（2026-11-29 已核销：实机 Electron Run C 对 `hevc-elst-offset-640x360.mp4` 验证 `firstPtsUs=0`、`webcodecs` 流畅播放无 `no sample`、播至片尾后无缝切入代理，配合 P203 共同闭环，结论归并入 `specs/preview-and-rendering.md` §4.5）
 - [x] **A.4 P206** 若 0.5 未完成，在此完成。（已在 0.5 完成核销）
 
 ## 4. 并行线 B：P200 限期排查

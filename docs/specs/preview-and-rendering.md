@@ -128,3 +128,15 @@
   - `PreviewSession` 播放非代理原片时把 `input.codec_string`（缺省回退 `"auto"`）注入 `MediaDecoderFactoryImpl`，播放 `videoSource.kind === "proxy"` 时显式使用 `"auto"` 以免 H.264 代理被原片 HEVC `codec_string` 误拒；
   - `MediaDecoderFactoryImpl` 对具体 `codec_string` 调用 `VideoDecoder.isConfigSupported` 并维护按字符串隔离的降级缓存（如 10-bit HEVC `hvc1.2.4.L150.B0` 失败不污染 8-bit `hvc1.1.6.L120.B0` 基线行），同时保持 `decode-capability` 模块对代理域零耦合；
   - 保留 `DecodeWorker` / `PreviewSession` 的 `DECODE_FRAME_FORMAT_NULL` 首次确定性降级至 FFmpeg 与冷却回退路径作为第二道防线，兜底驱动接受配置却产出空格式帧的真机硬件差异。
+
+### 4.5 iPhone 10-bit HLG HEVC 兜底、代理切换与 BMFF `elst` 偏移处理（P203 / P204）
+
+- **HDR 检测与告知（`bmff-demux.ts` / `preview-session.ts`）**：`bmff-demux` 解析 `stsd` sample entry 内的 `colr` 盒（仅 `transfer = 16` PQ / `18` HLG 判 `hdr = true`，缺失按 SDR 保守处理不误报）；`PreviewSession.metrics().hdr_media` 取自 IR 侧 FFprobe 判定，并在对应输入已切换为 8-bit SDR 代理（`proxyDecodedAssets`）后清零，避免代理生效后仍弹 HDR 提示。
+- **确定性 FFmpeg 锁定与冷却回切安全（`preview-session.ts` / `decode-capability.ts`）**：
+  - 当输入首建即由能力表/详细探测选中 `ffmpeg`，或运行时触发确定性坏帧 `DECODE_FRAME_FORMAT_NULL` 时，`InputRig.ffmpegLocked` 置 `true` 且通过 `MediaDecoderFactory.markCodecUnsupported(codec)` 将非基线详细 `codec_string` 写入 `detailedSupportCache`（不污染 8-bit 基线），此后禁止经 `FFMPEG_RETRY_COOLDOWN_MS`（45s）冷却回切到 WebCodecs；仅瞬态超时降级保留 45s 冷却回切快路径能力。
+  - `recreateDecoder()` 在纹理池驱逐重建时对已处于 `preferFfmpeg` 的 rig 显式透传 `preferBackend: "ffmpeg"`，防止重建后恢复坏帧路径。
+  - 平台已知边界：Chromium/D3D11 在 `p010OverlaySupport: "SOFTWARE"` 硬件上对 10-bit HEVC 原片仍受驱动限制（P216 精确探测 + 确定性 FFmpeg 锁定兜底不挂死），由后台自动生成的 8-bit H.264 SDR 代理承担流畅实时预览。
+- **代理转码硬件失败自动回退与自然切换（`preview_source.py` / `SyntheticPreview.tsx`）**：
+  - `PreviewSourceService.run_proxy_job()` 在 `encoder_requested == "auto"` 下若硬件编码器（`h264_nvenc` / `h264_qsv` / `h264_amf`）在全源转码中途抛出非取消 `FFMPEG_FAILED`（如 QSV 对 4K 10-bit 帧报 `device failed (-17)`），自动调用 `invalidate_smoke(encoder)`、清理残留后回退至软件编码器（`libopenh264` / `libx264`）以 `proxy:{encoder}:fallback` 重试完成代理构建。
+  - 代理就绪后通过 `proxyReadyEpoch` 在暂停/自然切换点触发整会话重建，新会话对代理输入传入 `codec = "auto"` 并走 WebCodecs 流畅播放。
+- **BMFF `edts/elst` 偏移保守支持（`bmff-demux.ts`）**：对单 entry 且 `media_time > 0` 的 `elst` 按本 trak `timescale` 换算后自各样本 `dts` 减去 `media_time`（`ctsOffset` 保持相对偏移），确保首帧 PTS 归零而不触发全帧 `no sample`；多 entry 与 empty edit（`media_time <= 0` / `-1`）保守保持原行为。
