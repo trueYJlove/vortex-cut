@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..media.ffprobe import build_codec_string
 from ..performance import measured
 from ..projects import DomainError
 from .interval_index import IntervalLookup, RegionSweep
@@ -42,7 +43,8 @@ IR_SCHEMA = "preview-ir-v1"
 # z 序显式由 tracks 数组序决定、转场仅同轨邻接、兼容层不再按时间序首段分裂。
 # v8（P231 OpenFilm parity follow-up）：隐藏视觉轨不触发整条预览回退；隐藏层不输出像素，仍保留时间线长度。
 # v6 缓存条目包含错误的时长与层顺序，必须整体失效。
-IR_PROJECTOR_VERSION = 10
+# v11（P216）：visual inputs[] 透传可选 RFC 6381 `codec_string`（来自 ffprobe）。
+IR_PROJECTOR_VERSION = 11
 MAX_IR_FRAMES = 27_000  # 15 分钟 @30fps（O2 体量护栏）
 
 ALLOWED_KEYFRAME_PROPS = {"position", "opacity", "scale", "rotate"}
@@ -493,8 +495,15 @@ def project_preview_ir(plan: dict[str, Any], probes: dict[str, dict[str, Any]],
         # 此前**连素材是不是 HDR 都不知道**，无法在点播放前提示用户。
         # 判定只看 transfer（PQ=smpte2084 / HLG=arib-std-b67）；缺失或其它值
         # 一律按 SDR（保守：宁可漏报，不能把 SDR 误报成 HDR 造成虚假告警）。
-        color_transfer = None if not video_required else (
-            ((probes.get(item["asset_id"]) or {}).get("video_streams") or [{}])[0].get("color_transfer")
+        vstream = None if not video_required else (
+            ((probes.get(item["asset_id"]) or {}).get("video_streams") or [None])[0]
+        )
+        color_transfer = vstream.get("color_transfer") if isinstance(vstream, dict) else None
+        raw_codec_string = vstream.get("codec_string") if isinstance(vstream, dict) else None
+        codec_string = (
+            raw_codec_string
+            if isinstance(raw_codec_string, str) and raw_codec_string
+            else (build_codec_string(vstream) if isinstance(vstream, dict) else None)
         )
         inputs.append({
             "input_id": item["input_id"], "asset_id": item["asset_id"],
@@ -503,6 +512,7 @@ def project_preview_ir(plan: dict[str, Any], probes: dict[str, dict[str, Any]],
             "audio_required": bool(item.get("audio_required", item.get("has_audio", False))),
             "has_audio": bool(item.get("has_audio", False)), "geometry": geometry,
             "hdr": color_transfer in ("smpte2084", "arib-std-b67"),
+            **({"codec_string": codec_string} if codec_string else {}),
         })
         geometry_by_input[item["input_id"]] = geometry
     segment_input = {segment["clip_id"]: segment["input_id"] for segment in plan["segments"]}

@@ -49,6 +49,76 @@ def _rotation(stream: dict[str, Any]) -> int:
         return 0
 
 
+_H264_PROFILE_MAP: dict[str, tuple[int, int]] = {
+    "constrained baseline": (0x42, 0xE0),
+    "baseline": (0x42, 0x00),
+    "main": (0x4D, 0x40),
+    "extended": (0x58, 0x00),
+    "high": (0x64, 0x00),
+    "high 10": (0x6E, 0x00),
+    "high 10 intra": (0x6E, 0x00),
+    "high 4:2:2": (0x7A, 0x00),
+    "high 4:2:2 intra": (0x7A, 0x00),
+    "high 4:4:4": (0xF4, 0x00),
+    "high 4:4:4 predictive": (0xF4, 0x00),
+    "high 4:4:4 intra": (0xF4, 0x00),
+}
+
+_HEVC_PROFILE_MAP: dict[str, tuple[int, str]] = {
+    "main": (1, "6"),
+    "main 10": (2, "4"),
+    "main 10 still picture": (2, "4"),
+    "main still picture": (3, "C"),
+    "rext": (4, "10"),
+    "range extensions": (4, "10"),
+}
+
+_AV1_PROFILE_MAP: dict[str, int] = {
+    "main": 0,
+    "high": 1,
+    "professional": 2,
+}
+
+
+def build_codec_string(stream: dict[str, Any]) -> str | None:
+    """从 ffprobe 视频流 metadata 保守推导 RFC 6381 codec string（缺项返回 None）。"""
+    codec_name = str(stream.get("codec_name") or stream.get("codec") or "").strip().lower()
+    profile = str(stream.get("profile") or "").strip().lower()
+    raw_level = stream.get("level")
+    level = raw_level if isinstance(raw_level, int) and not isinstance(raw_level, bool) else None
+    tag = str(stream.get("codec_tag_string") or "").strip().lower()
+    pix_fmt = str(stream.get("pix_fmt") or stream.get("pixel_format") or "").strip().lower()
+
+    if codec_name in {"h264", "avc1", "avc"}:
+        mapped = _H264_PROFILE_MAP.get(profile)
+        if mapped is None or level is None or not 1 <= level <= 255:
+            return None
+        profile_idc, compat = mapped
+        return f"avc1.{profile_idc:02x}{compat:02x}{level:02x}"
+
+    if codec_name in {"hevc", "h265", "hvc1", "hev1"}:
+        mapped_hevc = _HEVC_PROFILE_MAP.get(profile)
+        if mapped_hevc is None or level is None or not 30 <= level <= 255:
+            return None
+        box_tag = tag if tag in {"hvc1", "hev1"} else "hvc1"
+        profile_idc, compat_hex = mapped_hevc
+        return f"{box_tag}.{profile_idc}.{compat_hex}.L{level}.B0"
+
+    if codec_name in {"av1", "av01"}:
+        profile_num = _AV1_PROFILE_MAP.get(profile)
+        if profile_num is None or level is None or not 0 <= level <= 31:
+            return None
+        if "12le" in pix_fmt or "12be" in pix_fmt:
+            bit_depth = "12"
+        elif "10" in pix_fmt or "p010" in pix_fmt:
+            bit_depth = "10"
+        else:
+            bit_depth = "08"
+        return f"av01.{profile_num}.{level:02d}M.{bit_depth}"
+
+    return None
+
+
 def normalize_probe(payload: dict[str, Any], path: Path) -> dict[str, Any]:
     video: list[dict[str, Any]] = []
     audio: list[dict[str, Any]] = []
@@ -56,10 +126,22 @@ def normalize_probe(payload: dict[str, Any], path: Path) -> dict[str, Any]:
         if stream.get("codec_type") == "video":
             num, den = parse_fraction(stream.get("avg_frame_rate") or stream.get("r_frame_rate"))
             sar_num, sar_den = parse_fraction(stream.get("sample_aspect_ratio") or "1/1")
+            raw_level = stream.get("level")
+            normalized_level = (
+                raw_level
+                if isinstance(raw_level, int) and not isinstance(raw_level, bool) and raw_level >= 0
+                else None
+            )
+            profile = stream.get("profile")
+            codec_tag = stream.get("codec_tag_string")
             video.append(
                 {
                     "index": stream.get("index", 0),
                     "codec": stream.get("codec_name"),
+                    "profile": profile if isinstance(profile, str) and profile else None,
+                    "level": normalized_level,
+                    "codec_tag_string": codec_tag if isinstance(codec_tag, str) and codec_tag else None,
+                    "codec_string": build_codec_string(stream),
                     "width": int(stream.get("width") or 0),
                     "height": int(stream.get("height") or 0),
                     "sample_aspect_ratio_num": sar_num,

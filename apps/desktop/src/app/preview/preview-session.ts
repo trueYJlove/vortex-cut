@@ -189,7 +189,7 @@ interface InputRig {
   /** H1/H3：MediaDecoder（webcodecs=DecodeWorker 包装；ffmpeg=decodeFrames 回调）。 */
   worker: MediaDecoder | null;
   /** 超时后降级重试：preferBackend=ffmpeg 的创建参数快照。 */
-  decoderRetry?: { ticket: string; width: number; height: number; cacheCapBytes: number; refreshTicket: () => Promise<string>; decodeFrames?: MediaDecoderFactoryInput["decodeFrames"] };
+  decoderRetry?: { ticket: string; codec?: string; width: number; height: number; cacheCapBytes: number; refreshTicket: () => Promise<string>; decodeFrames?: MediaDecoderFactoryInput["decodeFrames"] };
   /** 连续超时类失败计数（成功解码清零；≥2 才降级 FFmpeg——见 maybeFallBackToFfmpeg）。 */
   timeoutStrikes?: number;
   /** 当前是否落在 FFmpeg 降级路径（用于按冷却期**回退到 WebCodecs 快路径**，
@@ -771,9 +771,10 @@ export class PreviewSession {
               });
             }
           : undefined;
+        const decodeCodec = session.proxyDecodedAssets.has(input.asset_id) ? "auto" : (input.codec_string || "auto");
         const decoder = await factory.create({
           mediaUrl: visualTicket,
-          codec: "auto",
+          codec: decodeCodec,
           width: input.geometry.width,
           height: input.geometry.height,
           cacheCapBytes: rangeCacheBytes,
@@ -786,6 +787,7 @@ export class PreviewSession {
         if (usage) usage.video_rig_created = true;
         rig.decoderRetry = {
           ticket: visualTicket,
+          codec: decodeCodec,
           width: input.geometry.width,
           height: input.geometry.height,
           cacheCapBytes: rangeCacheBytes,
@@ -1345,7 +1347,7 @@ export class PreviewSession {
       try {
         rig.worker?.dispose();
         rig.worker = await factory.create({
-          mediaUrl: retry.ticket, codec: "auto", width: retry.width, height: retry.height,
+          mediaUrl: retry.ticket, codec: retry.codec ?? "auto", width: retry.width, height: retry.height,
           cacheCapBytes: retry.cacheCapBytes, refreshTicket: retry.refreshTicket,
           decodeFrames: retry.decodeFrames, preferBackend: "webcodecs",
         });
@@ -1371,7 +1373,7 @@ export class PreviewSession {
       rig.worker?.dispose();
       rig.worker = await factory.create({
         mediaUrl: retry.ticket,
-        codec: "auto",
+        codec: retry.codec ?? "auto",
         width: retry.width,
         height: retry.height,
         cacheCapBytes: retry.cacheCapBytes,
@@ -1393,7 +1395,7 @@ export class PreviewSession {
       const factory = this.decoderFactory;
       if (!retry || !factory) return;
       const previousWorker = rig.worker;
-      const worker = await factory.create({ mediaUrl: retry.ticket, codec: "auto", width: retry.width, height: retry.height, cacheCapBytes: retry.cacheCapBytes, refreshTicket: retry.refreshTicket, decodeFrames: retry.decodeFrames }, this.lifetime.signal);
+      const worker = await factory.create({ mediaUrl: retry.ticket, codec: retry.codec ?? "auto", width: retry.width, height: retry.height, cacheCapBytes: retry.cacheCapBytes, refreshTicket: retry.refreshTicket, decodeFrames: retry.decodeFrames }, this.lifetime.signal);
       if (this.disposed) { worker.dispose(); return; }
       rig.worker = worker;
       previousWorker?.dispose();

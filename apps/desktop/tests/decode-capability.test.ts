@@ -3,8 +3,10 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  isDetailedCodecString,
   normalizeDecodeCodec,
   probeDecodeCapability,
+  probeWebCodecsCodecString,
   selectCapabilityRow,
   MediaDecoderFactoryImpl,
 } from "../src/app/preview/decode-capability.js";
@@ -292,6 +294,146 @@ describe("P31 色彩矩阵钉死 BT.709", () => {
     } finally {
       if (original === undefined) delete (globalThis as { VideoFrame?: unknown }).VideoFrame;
       else (globalThis as { VideoFrame?: unknown }).VideoFrame = original;
+    }
+  });
+});
+
+describe("P216 真实 RFC codec string 精确探测与隔离降级", () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it("probeWebCodecsCodecString 缺失 VideoDecoder 返回 null，存在时按详细串精确探测", async () => {
+    const original = (globalThis as { VideoDecoder?: unknown }).VideoDecoder;
+    try {
+      delete (globalThis as { VideoDecoder?: unknown }).VideoDecoder;
+      expect(await probeWebCodecsCodecString("hvc1.2.4.L150.B0")).toBeNull();
+      expect(isDetailedCodecString("hvc1.2.4.L150.B0")).toBe(true);
+      expect(isDetailedCodecString("hevc")).toBe(false);
+
+      (globalThis as { VideoDecoder?: unknown }).VideoDecoder = {
+        isConfigSupported: vi.fn(async (config: { codec: string; hardwareAcceleration?: string }) => {
+          if (config.codec === "hvc1.2.4.L150.B0" && config.hardwareAcceleration !== "prefer-hardware") {
+            return { supported: true, config };
+          }
+          return { supported: false };
+        }),
+      };
+      expect(await probeWebCodecsCodecString("hvc1.2.4.L150.B0")).toEqual({
+        webcodecs_supported: true,
+        webcodecs_mode: "no-preference",
+      });
+      expect(await probeWebCodecsCodecString("hvc1.9.9.L180.B0")).toEqual({
+        webcodecs_supported: false,
+        webcodecs_mode: null,
+      });
+    } finally {
+      if (original === undefined) delete (globalThis as { VideoDecoder?: unknown }).VideoDecoder;
+      else (globalThis as { VideoDecoder?: unknown }).VideoDecoder = original;
+    }
+  });
+
+  it("8-bit HEVC Main 通过而 10-bit Main 10 不被支持时，10-bit 直走 ffmpeg 且不污染 8-bit", async () => {
+    const original = (globalThis as { VideoDecoder?: unknown }).VideoDecoder;
+    try {
+      (globalThis as { VideoDecoder?: unknown }).VideoDecoder = {
+        isConfigSupported: vi.fn(async (config: { codec: string }) => ({
+          supported: config.codec === "hvc1.1.6.L120.B0",
+          config,
+        })),
+      };
+      const create = vi.spyOn(DecodeWorker, "create").mockResolvedValue({
+        width: 1920,
+        height: 1080,
+        hardware: "prefer-hardware",
+        dispose: vi.fn(),
+        terminate: vi.fn(),
+      } as never);
+      const factory = new MediaDecoderFactoryImpl(tableWith({
+        codec: "hevc",
+        webcodecs_supported: true,
+        webcodecs_mode: "prefer-hardware",
+        ffmpeg_supported: true,
+      }));
+      const tenBit = await factory.create({
+        mediaUrl: "aivideo://10bit",
+        codec: "hvc1.2.4.L150.B0",
+        width: 3840,
+        height: 2160,
+        decodeFrames: async () => new ArrayBuffer(0),
+      });
+      expect(tenBit.backend).toBe("ffmpeg");
+      expect(create).not.toHaveBeenCalled();
+
+      const eightBit = await factory.create({
+        mediaUrl: "aivideo://8bit",
+        codec: "hvc1.1.6.L120.B0",
+        width: 1920,
+        height: 1080,
+        decodeFrames: async () => new ArrayBuffer(0),
+      });
+      expect(eightBit.backend).toBe("webcodecs");
+      expect(create).toHaveBeenCalledTimes(1);
+    } finally {
+      if (original === undefined) delete (globalThis as { VideoDecoder?: unknown }).VideoDecoder;
+      else (globalThis as { VideoDecoder?: unknown }).VideoDecoder = original;
+    }
+  });
+
+  it("10-bit HEVC 实配 configure 失败仅降级该详细串，不影响 8-bit 基线", async () => {
+    const original = (globalThis as { VideoDecoder?: unknown }).VideoDecoder;
+    try {
+      (globalThis as { VideoDecoder?: unknown }).VideoDecoder = {
+        isConfigSupported: vi.fn(async (config: { codec: string }) => ({ supported: true, config })),
+      };
+      const configureError = Object.assign(new Error("DECODE_CONFIGURE_FAILED: 10bit"), {
+        code: "DECODE_CONFIGURE_FAILED",
+      });
+      const create = vi.spyOn(DecodeWorker, "create")
+        .mockRejectedValueOnce(configureError)
+        .mockResolvedValueOnce({
+          width: 1920,
+          height: 1080,
+          hardware: "prefer-hardware",
+          dispose: vi.fn(),
+          terminate: vi.fn(),
+        } as never);
+      const factory = new MediaDecoderFactoryImpl(tableWith({
+        codec: "hevc",
+        webcodecs_supported: true,
+        webcodecs_mode: "prefer-hardware",
+        ffmpeg_supported: true,
+      }));
+      const first = await factory.create({
+        mediaUrl: "aivideo://hdr",
+        codec: "hvc1.2.4.L150.B0",
+        width: 3840,
+        height: 2160,
+        decodeFrames: async () => new ArrayBuffer(0),
+      });
+      expect(first.backend).toBe("ffmpeg");
+      expect(create).toHaveBeenCalledTimes(1);
+
+      const second = await factory.create({
+        mediaUrl: "aivideo://hdr2",
+        codec: "hvc1.2.4.L150.B0",
+        width: 3840,
+        height: 2160,
+        decodeFrames: async () => new ArrayBuffer(0),
+      });
+      expect(second.backend).toBe("ffmpeg");
+      expect(create).toHaveBeenCalledTimes(1);
+
+      const sdr = await factory.create({
+        mediaUrl: "aivideo://sdr",
+        codec: "hvc1.1.6.L120.B0",
+        width: 1920,
+        height: 1080,
+        decodeFrames: async () => new ArrayBuffer(0),
+      });
+      expect(sdr.backend).toBe("webcodecs");
+      expect(create).toHaveBeenCalledTimes(2);
+    } finally {
+      if (original === undefined) delete (globalThis as { VideoDecoder?: unknown }).VideoDecoder;
+      else (globalThis as { VideoDecoder?: unknown }).VideoDecoder = original;
     }
   });
 });

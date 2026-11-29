@@ -657,3 +657,42 @@ def test_audio_segments_do_not_trigger_split() -> None:
     ])
     ir = project_preview_ir(plan, _probe(plan))
     assert [item["input_id"] for item in ir["inputs"]] == ["I0", "I1"]
+
+
+def test_ir_inputs_propagate_codec_string_for_video_only() -> None:
+    plan = _plan([
+        _segment("v0", 0, 2 * US, 0, 2 * US, asset_idx=0),
+        _audio_segment("a1_clip", 0, 2 * US, asset_idx=1),
+    ])
+    plan["inputs"][0]["video_required"] = True
+    plan["inputs"][1]["video_required"] = False
+    plan["inputs"][1]["has_audio"] = True
+    plan["inputs"][1]["audio_required"] = True
+    probes = {
+        "asset0": {
+            "video_streams": [{
+                "width": 1920,
+                "height": 1080,
+                "codec": "hevc",
+                "profile": "Main 10",
+                "level": 150,
+                "codec_tag_string": "hvc1",
+                "pixel_format": "yuv420p10le",
+                "color_transfer": "arib-std-b67",
+            }],
+        },
+        "asset1": {
+            "video_streams": [{
+                "width": 3840,
+                "height": 2160,
+                "codec": "hevc",
+                "codec_string": "hvc1.2.4.L150.B0",
+            }],
+        },
+    }
+    ir = project_preview_ir(plan, probes)
+    by_id = {item["input_id"]: item for item in ir["inputs"]}
+    assert by_id["I0"]["codec_string"] == "hvc1.2.4.L150.B0"
+    assert by_id["I0"]["hdr"] is True
+    assert "codec_string" not in by_id["I1"]
+    assert by_id["I1"]["hdr"] is False
