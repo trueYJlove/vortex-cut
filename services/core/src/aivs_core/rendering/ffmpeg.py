@@ -1090,7 +1090,7 @@ def _pip_overlay_chain(
     （裁切填满）与重构图仍为满画布盒。旋转/透明度走 rgba（角落透明，不遮挡下层）。
 
     返回子句列表；外层以分号连接并持久复用 [MAINPIP] 标签。enable 的 t 是主输出
-    时间，故用 setpts=PTS+start 把覆盖流对齐到主时间轴。
+    时间，故用 setpts=PTS+start/TB 把覆盖流对齐到主时间轴。
     """
     transform = segment.get("transform") or {}
     try:
@@ -1249,7 +1249,7 @@ def _pip_overlay_chain(
         faded_label = f"{label}picturefade"
         alpha_clause.append(f"[{align_label}]{','.join(fade_chain)}[{faded_label}]")
         align_label = faded_label
-    align = f"[{align_label}]setpts=PTS+{enable_start_us / 1_000_000:.6f}[{label}a]"
+    align = f"[{align_label}]setpts=PTS+{enable_start_us / 1_000_000:.6f}/TB[{label}a]"
     # transform.x/y 为「中心点归一化位置」（0..1，与 contracts 注释及交互预览
     # translate(-50%,-50%) 语义一致）：overlay 左上角 = 中心点像素 − PIP 尺寸一半。
     # 负值表示 PIP 部分出画（overlay 自动裁剪），与预览画布 overflow 裁剪行为对齐。

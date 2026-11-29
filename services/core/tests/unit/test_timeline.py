@@ -2269,3 +2269,148 @@ def test_shared_openfilm_transition_projection_fixture() -> None:
     stale = cases["stale_compatibility"]
     assert _project_active_transitions(stale["before_document"]) == []
     assert _project_active_transitions(stale["after_document"]) == stale["expected_after_active_transitions"]
+
+
+def test_legacy_document_reader_normalizes_missing_incoming_clip_id_to_null(tmp_path: Path) -> None:
+    service, database = _service(tmp_path)
+    state = _create(service, {"kind": "full_asset", "asset_id": "v1"})
+    c1 = state["current_revision"]["document"]["clips"][0]["clip_id"]
+    state = _patch(service, state, [{"op": "insert_asset_clip", "asset_id": "v2", "at_index": 1}])
+    state = _patch(service, state, [{"op": "add_transition", "after_clip_id": c1, "kind": "fade", "duration_us": 500_000}])
+    rev = state["current_revision"]
+    stripped_doc = copy.deepcopy(rev["document"])
+    stripped_doc["transitions"][0].pop("incoming_clip_id")
+    raw = json_dumps(stripped_doc)
+    with database.connection() as db:
+        db.execute("DROP TRIGGER IF EXISTS timeline_revisions_no_update")
+        try:
+            db.execute(
+                "UPDATE timeline_revisions SET document_json=? WHERE id=?",
+                (raw, rev["timeline_revision_id"]),
+            )
+            db.execute(
+                "INSERT INTO timeline_drafts(project_id,base_revision_id,document_json,updated_at) VALUES (?,?,?,?)",
+                ("p1", rev["timeline_revision_id"], raw, "now"),
+            )
+        finally:
+            db.execute(
+                "CREATE TRIGGER IF NOT EXISTS timeline_revisions_no_update "
+                "BEFORE UPDATE ON timeline_revisions "
+                "BEGIN SELECT RAISE(ABORT, 'timeline revisions are immutable'); END;"
+            )
+    loaded = service.get_state("p1")
+    assert loaded["current_revision"]["document"]["transitions"][0]["incoming_clip_id"] is None
+    assert loaded["draft"]["document"]["transitions"][0]["incoming_clip_id"] is None
+    assert loaded["active_transitions"] == []
+
+
+def test_split_inside_active_dissolve_clamps_fades_and_goes_dormant_without_error(tmp_path: Path) -> None:
+    service, _ = _service(tmp_path)
+    state = service.create("p1", {
+        "schema_version": 1, "source": {"kind": "empty"},
+        "default_layout": "fit", "caption_preset_id": "default-bottom",
+    })
+    state = _patch(service, state, [
+        {"op": "add_track", "kind": "video", "track_id": "V2"},
+        {"op": "insert_asset_clip", "asset_id": "v1", "at_index": 0, "track_id": "V2", "source_start_us": 0, "source_end_us": 3_000_000},
+        {"op": "insert_asset_clip", "asset_id": "v1", "at_index": 0, "track_id": "V1", "source_start_us": 0, "source_end_us": 3_000_000, "timeline_start_us": 2_000_000, "edit_mode": "overwrite"},
+    ])
+    v2_clip = next(c for c in state["current_revision"]["document"]["clips"] if c["track_id"] == "V2")
+    v1_clip = next(c for c in state["current_revision"]["document"]["clips"] if c["track_id"] == "V1")
+    state = _patch(service, state, [
+        {"op": "set_clip_transition_facts", "clip_id": v2_clip["clip_id"], "picture_fade_out_us": 1_000_000},
+        {"op": "set_clip_transition_facts", "clip_id": v1_clip["clip_id"], "picture_fade_in_us": 1_000_000},
+    ])
+    assert len(state["active_transitions"]) == 1
+    assert state["active_transitions"][0]["kind"] == "dissolve"
+    state = _patch(service, state, [{
+        "op": "split_timeline_clips",
+        "clip_ids": [v2_clip["clip_id"], v1_clip["clip_id"]],
+        "caption_ids": [],
+        "timeline_time_us": 2_500_000,
+    }])
+    assert state["active_transitions"] == []
+    clips_by_track_start = {
+        (c["track_id"], c["timeline_start_us"]): c
+        for c in state["current_revision"]["document"]["clips"]
+    }
+    assert "picture_fade_out_us" not in clips_by_track_start[("V2", 0)]
+    assert clips_by_track_start[("V2", 2_500_000)]["picture_fade_out_us"] == 500_000
+    assert clips_by_track_start[("V1", 2_000_000)]["picture_fade_in_us"] == 500_000
+    assert "picture_fade_in_us" not in clips_by_track_start[("V1", 2_500_000)]
+
+
+def test_overwrite_track_range_preserves_right_transition_facts_and_remaps_middle_split(tmp_path: Path) -> None:
+    service, _ = _service(tmp_path)
+    state = _create(service, {"kind": "full_asset", "asset_id": "v1"})
+    c1 = state["current_revision"]["document"]["clips"][0]["clip_id"]
+    state = _patch(service, state, [
+        {"op": "insert_asset_clip", "asset_id": "i1", "at_index": 1, "duration_us": 1_000_000},
+        {"op": "set_clip_transition_facts", "clip_id": c1, "picture_fade_in_us": 1_000_000, "picture_fade_out_us": 1_000_000},
+    ])
+    state = _patch(service, state, [
+        {"op": "add_transition", "after_clip_id": c1, "kind": "fade", "duration_us": 400_000},
+    ])
+    # Overwrite left edge [0..1s] -> keeps right half [1..5s], clears fade-in, retains fade-out.
+    state = _patch(service, state, [{
+        "op": "insert_asset_clip", "asset_id": "i1", "at_index": 0, "duration_us": 1_000_000,
+        "track_id": "V1", "timeline_start_us": 0, "edit_mode": "overwrite",
+    }])
+    rem = next(c for c in state["current_revision"]["document"]["clips"] if c["clip_id"] == c1)
+    assert (rem["timeline_start_us"], rem["timeline_end_us"]) == (1_000_000, 5_000_000)
+    assert "picture_fade_in_us" not in rem
+    assert rem["picture_fade_out_us"] == 1_000_000
+
+    # Overwrite middle [2..3s] -> splits into left [1..2s] and right [3..5s], remapping anchor to right.
+    state = _patch(service, state, [{
+        "op": "insert_asset_clip", "asset_id": "i1", "at_index": 1, "duration_us": 1_000_000,
+        "track_id": "V1", "timeline_start_us": 2_000_000, "edit_mode": "overwrite",
+    }])
+    left_v1 = next(c for c in state["current_revision"]["document"]["clips"] if c["clip_id"] == c1)
+    right_v1 = next(c for c in state["current_revision"]["document"]["clips"] if c["track_id"] == "V1" and c["timeline_start_us"] == 3_000_000)
+    assert "picture_fade_out_us" not in left_v1
+    assert right_v1["picture_fade_out_us"] == 1_000_000
+    assert state["current_revision"]["document"]["transitions"][0]["after_clip_id"] == right_v1["clip_id"]
+
+
+def test_duplicate_and_shorten_transition_facts_reproject_cleanly(tmp_path: Path) -> None:
+    service, _ = _service(tmp_path)
+    state = service.create("p1", {
+        "schema_version": 1, "source": {"kind": "empty"},
+        "default_layout": "fit", "caption_preset_id": "default-bottom",
+    })
+    state = _patch(service, state, [
+        {"op": "add_track", "kind": "video", "track_id": "V2"},
+        {"op": "insert_asset_clip", "asset_id": "v1", "at_index": 0, "track_id": "V1", "source_start_us": 0, "source_end_us": 2_000_000},
+        {"op": "insert_asset_clip", "asset_id": "v2", "at_index": 0, "track_id": "V2", "timeline_start_us": 1_500_000, "edit_mode": "overwrite"},
+    ])
+    c1 = next(c for c in state["current_revision"]["document"]["clips"] if c["track_id"] == "V1")["clip_id"]
+    c2 = next(c for c in state["current_revision"]["document"]["clips"] if c["track_id"] == "V2")["clip_id"]
+    state = _patch(service, state, [
+        {"op": "set_clip_transition_facts", "clip_id": c1, "picture_fade_in_us": 800_000, "picture_fade_out_us": 500_000},
+        {"op": "set_clip_transition_facts", "clip_id": c2, "picture_fade_in_us": 500_000},
+    ])
+    assert len(state["active_transitions"]) == 1
+
+    # Duplicate projected pair elsewhere; facts project a second active dissolve on the cloned layout.
+    state = _patch(service, state, [{
+        "op": "duplicate_timeline_items",
+        "copies": [
+            {"item_kind": "clip", "source_id": c1, "copy_id": "clip_copy1", "track_id": "V1", "timeline_start_us": 5_000_000},
+            {"item_kind": "clip", "source_id": c2, "copy_id": "clip_copy2", "track_id": "V2", "timeline_start_us": 6_500_000},
+        ],
+    }])
+    assert len(state["active_transitions"]) == 2
+
+    # Shortening clip_copy1 via set_speed (2x -> 1_000_000 duration) and trim_clip (to 500_000) clamps fades cleanly.
+    state = _patch(service, state, [
+        {"op": "set_speed", "clip_id": "clip_copy1", "speed_milli": 2000, "ripple": False},
+    ])
+    shortened = next(c for c in state["current_revision"]["document"]["clips"] if c["clip_id"] == "clip_copy1")
+    assert shortened["picture_fade_in_us"] + shortened["picture_fade_out_us"] <= 1_000_000
+
+    state = _patch(service, state, [
+        {"op": "trim_clip", "clip_id": c2, "source_start_us": 0, "source_end_us": 300_000},
+    ])
+    trimmed = next(c for c in state["current_revision"]["document"]["clips"] if c["clip_id"] == c2)
+    assert trimmed["picture_fade_in_us"] == 300_000

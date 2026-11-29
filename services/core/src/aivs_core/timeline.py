@@ -414,6 +414,67 @@ def _normalize_transition_facts(clip: dict[str, Any]) -> None:
         raise DomainError("TIMELINE_TRANSITION_INVALID", "画面淡入淡出总时长不得超过片段时长")
 
 
+def _clamp_transition_facts_to_duration(clip: dict[str, Any]) -> None:
+    """Keep clip-local transition facts valid when editing operations change clip duration."""
+    if clip.get("asset_kind") == "audio":
+        for field in ("picture_fade_in_us", "picture_fade_out_us", "move_in", "move_out"):
+            clip.pop(field, None)
+        return
+    duration = max(int(clip.get("timeline_end_us", 0)) - int(clip.get("timeline_start_us", 0)), 0)
+    for field in ("picture_fade_in_us", "picture_fade_out_us"):
+        value = clip.get(field)
+        if not isinstance(value, int) or isinstance(value, bool):
+            clip.pop(field, None)
+            continue
+        clamped = min(value, duration)
+        if clamped <= 0:
+            clip.pop(field, None)
+        else:
+            clip[field] = clamped
+    fade_in = clip.get("picture_fade_in_us", 0)
+    fade_out = clip.get("picture_fade_out_us", 0)
+    if fade_in + fade_out > duration:
+        if duration <= 0:
+            clip.pop("picture_fade_in_us", None)
+            clip.pop("picture_fade_out_us", None)
+        else:
+            total = fade_in + fade_out
+            new_in = (fade_in * duration) // total
+            new_out = duration - new_in
+            if new_in > 0:
+                clip["picture_fade_in_us"] = new_in
+            else:
+                clip.pop("picture_fade_in_us", None)
+            if new_out > 0:
+                clip["picture_fade_out_us"] = new_out
+            else:
+                clip.pop("picture_fade_out_us", None)
+    for field in ("move_in", "move_out"):
+        move = clip.get(field)
+        if not isinstance(move, dict):
+            clip.pop(field, None)
+            continue
+        move_dur = move.get("duration_us")
+        if not isinstance(move_dur, int) or isinstance(move_dur, bool):
+            clip.pop(field, None)
+            continue
+        clamped = min(move_dur, duration)
+        if clamped <= 0:
+            clip.pop(field, None)
+        elif clamped != move_dur:
+            clip[field] = {**move, "duration_us": clamped}
+
+
+def _normalize_legacy_transition_identities(document: dict[str, Any]) -> None:
+    """Ensure legacy transitions missing `incoming_clip_id` surface explicitly as null/dormant."""
+    transitions = document.get("transitions")
+    if not isinstance(transitions, list):
+        return
+    for item in transitions:
+        if isinstance(item, dict) and "incoming_clip_id" not in item:
+            item["incoming_clip_id"] = None
+
+
 def _empty_track(track_id: str, kind: str) -> dict[str, Any]:
     return {
         "id": track_id,
@@ -1595,6 +1656,7 @@ class TimelineService:
             clip["timeline_end_us"] = retained_start + _clip_timeline_duration_us(
                 new_start, new_end, speed
             )
+            _clamp_transition_facts_to_duration(clip)
             if clip["asset_kind"] == "video":
                 # 绑定字幕直接钳制进新窗口（不再按"重打包回零"的位移回移）。
                 self._trim_bound_captions(
@@ -1643,6 +1705,7 @@ class TimelineService:
                     member["source_end_us"] = member_new_end
                     member["timeline_start_us"] = retained_start
                     member["timeline_end_us"] = retained_end
+                    _clamp_transition_facts_to_duration(member)
                     if member["asset_kind"] == "video":
                         self._trim_bound_captions(
                             document, member["clip_id"], retained_start, retained_end, 0
@@ -1698,6 +1761,7 @@ class TimelineService:
                 member["source_end_us"] = new_end
                 member["timeline_start_us"] = timeline_start
                 member["timeline_end_us"] = timeline_end
+                _clamp_transition_facts_to_duration(member)
                 if anchor != "timeline" and member["asset_kind"] == "video":
                     self._trim_bound_captions(
                         document, member["clip_id"], timeline_start, timeline_end, 0
@@ -2045,6 +2109,7 @@ class TimelineService:
                 )
                 clip["timeline_start_us"] = clip["timeline_end_us"] - new_duration
                 _remap_clip_keyframes(clip, old_duration, new_duration)
+            _clamp_transition_facts_to_duration(clip)
         elif op == "set_reverse_playback":
             _exact_keys(operation, {"op", "clip_id", "reverse_playback"})
             clip = _clip(document, operation.get("clip_id"))
@@ -2068,6 +2133,7 @@ class TimelineService:
             # 同轨后续片段（V1 轨 = 同轨特例，行为不变）。
             self._ripple_track_right(clips, captions, clip)
             _remap_clip_keyframes(clip, old_duration, duration)
+            _clamp_transition_facts_to_duration(clip)
         elif op == "add_caption":
             _exact_keys(
                 operation,
@@ -2637,6 +2703,7 @@ class TimelineService:
         if source_kind == "audio":
             for field in ("keyframes", "transform", "mask", "keying"):
                 replacement.pop(field, None)
+        _clamp_transition_facts_to_duration(replacement)
         clip.clear()
         clip.update(replacement)
 
@@ -3286,6 +3353,7 @@ class TimelineService:
                 clip["source_end_us"] = new_source_end
             clip["timeline_start_us"] = segment_start
             clip["timeline_end_us"] = segment_end
+            _clamp_transition_facts_to_duration(clip)
             if clip["asset_kind"] in ("video", "audio") and (
                 _clip_timeline_duration_us(
                     clip["source_start_us"], clip["source_end_us"], _clip_speed(clip)
@@ -3315,6 +3383,7 @@ class TimelineService:
                 _split_fade_pair(clip, middle)
                 _split_clip_keyframes(middle, right, removed_duration)
                 _split_fade_pair(middle, right)
+                _remap_transition_outgoing_after_split(document, clip["clip_id"], right["clip_id"])
                 self._split_bound_captions(document, clip["clip_id"], right["clip_id"], cut_start)
                 self._trim_bound_captions(document, clip["clip_id"], old_start, cut_start, 0)
                 self._trim_bound_captions(document, right["clip_id"], cut_end, old_end, 0)
@@ -3338,6 +3407,11 @@ class TimelineService:
                 else:
                     clip.pop("keyframes", None)
                 clip["audio"] = temp_right["audio"]
+                for field in ("picture_fade_in_us", "picture_fade_out_us", "move_in", "move_out"):
+                    if field in temp_right:
+                        clip[field] = temp_right[field]
+                    else:
+                        clip.pop(field, None)
                 apply_segment(clip, cut_end, old_end)
 
     def _place_clip_on_track(
@@ -4165,6 +4239,7 @@ class TimelineService:
             raise DomainError("TIMELINE_NOT_FOUND", "Timeline Revision 不存在")
         document = json_loads(row["document_json"])
         document.setdefault("locked_elements", [])
+        _normalize_legacy_transition_identities(document)
         return {
             "timeline_revision_id": row["id"],
             "project_id": row["project_id"],
@@ -4204,10 +4279,12 @@ class TimelineService:
 
     @staticmethod
     def _draft_dto(row: sqlite3.Row, current_revision_id: str) -> dict[str, Any]:
+        document = json_loads(row["document_json"])
+        _normalize_legacy_transition_identities(document)
         return {
             "project_id": row["project_id"],
             "base_revision_id": row["base_revision_id"],
-            "document": json_loads(row["document_json"]),
+            "document": document,
             "updated_at": row["updated_at"],
             "conflict": row["base_revision_id"] != current_revision_id,
         }
@@ -4319,6 +4396,8 @@ def _split_fade_pair(left: dict[str, Any], right: dict[str, Any]) -> None:
     right.pop("picture_fade_in_us", None)
     left.pop("move_out", None)
     right.pop("move_in", None)
+    _clamp_transition_facts_to_duration(left)
+    _clamp_transition_facts_to_duration(right)
 
 
 def _remap_transition_outgoing_after_split(

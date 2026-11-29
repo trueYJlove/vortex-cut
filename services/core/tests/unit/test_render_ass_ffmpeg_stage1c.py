@@ -775,7 +775,7 @@ def test_builder_composes_pip_overlay_for_track_v2() -> None:
     assert "[1:v:0]" in graph
     assert "scale=216:384" in graph            # 540*0.4=216, 960*0.4=384
     assert "rotate='15.0000*PI/180'" in graph  # 度数语义：rotate 滤镜参数为弧度
-    assert "setpts=PTS+0.500000" in graph
+    assert "setpts=PTS+0.500000/TB" in graph
     assert "enable='between(t,0.500000,1.500000)'" in graph
     # overlay 复用 [MAINPIP] 作为输入与输出（多覆盖段可继续叠加）。
     # 坐标为中心点语义：x 左上角 = 0.7*540 − 216/2 = 270.0；y = 0.2*960 − 384/2 = 0.0。
@@ -903,7 +903,7 @@ def test_builder_composes_mask_alpha_for_track_v2(tmp_path: Path) -> None:
     # rgba-geq：a 表达式 = 椭圆硬边式/feather（0.05 过渡窗口），RGB 通道恒等。
     assert "format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a=" in graph
     assert ")/0.0500" in graph  # feather 过渡窗口
-    assert "[pip1vis]setpts=PTS+0.500000" in graph
+    assert "[pip1vis]setpts=PTS+0.500000/TB" in graph
     # overlay 仍复用 [MAINPIP]（时间窗合成）。
     assert "[MAINPIP][pip1a]overlay=" in graph
     # 无蒙版时不应出现 geq（回归）。
@@ -942,7 +942,7 @@ def test_builder_composes_chroma_keying_for_track_v2(tmp_path: Path) -> None:
     # 色距斜坡：dist01 - sim / blend × 255（255√3 = 441.67 归一常数）。
     assert "pow(g(X,Y)-255,2)" in graph
     assert "-0.4000)/0.1000*255" in graph
-    assert "[pip1vis]setpts=PTS+0.500000" in graph
+    assert "[pip1vis]setpts=PTS+0.500000/TB" in graph
     assert "[MAINPIP][pip1a]overlay=" in graph
 
     # 蒙版 + 抠像组合：a 表达式 = mask × key（0..255 域乘积 /255）。
