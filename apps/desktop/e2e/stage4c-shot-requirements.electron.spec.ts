@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
-import { openProjectManagement, selectProject } from "./project-switcher";
+import { createProjectInDialog, openBrandMenuAction, openProjectManagement, selectProject } from "./project-switcher";
 
 const require = createRequire(import.meta.url);
 const playwright = require(require.resolve("playwright", { paths: [dirname(require.resolve("@playwright/test"))] })) as { _electron: { launch: (options: Record<string, unknown>) => Promise<any> } };
@@ -68,8 +68,7 @@ async function ready(app: any) {
 }
 
 async function openWorkbench(page: any) {
-  await page.getByRole("button", { name: "工具" }).click();
-  await page.getByRole("menuitem", { name: "镜头需求" }).click();
+  await openBrandMenuAction(page, "工具", "镜头需求");
   await expect(page.getByRole("heading", { name: "镜头与资产需求清单" })).toBeVisible();
   await expect(page.getByText("人工规划素材需求；不会调用 Provider、不会生成媒体、不会写入时间线。")).toBeVisible();
 }
@@ -173,8 +172,10 @@ async function generatedMediaCount(path: string): Promise<number> {
   async function walk(dir: string) {
     for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
       const full = join(dir, entry.name);
-      if (entry.isDirectory()) await walk(full);
-      else if (media.has(entry.name.slice(entry.name.lastIndexOf(".")).toLowerCase())) count += 1;
+      if (entry.isDirectory()) {
+        if (entry.name === "derived" && dir.endsWith("cache")) continue;
+        await walk(full);
+      } else if (media.has(entry.name.slice(entry.name.lastIndexOf(".")).toLowerCase())) count += 1;
     }
   }
   await walk(path);
@@ -233,8 +234,7 @@ test("Gate 4C-4 真实 Electron/安装版本 Shot List、v11 升级与重启恢�
       await selectProject(page, projectId);
     } else {
       await openProjectManagement(page);
-      await page.getByLabel("新项目名称").fill(`Stage 4C ${mode}`);
-      await page.getByRole("button", { name: "创建项目" }).click();
+      await createProjectInDialog(page, `Stage 4C ${mode}`);
       projectId = await page.evaluate(async modeName => {
         const projects = await window.desktop.listProjects({ limit: 100 });
         return projects.items.find(item => item.name === `Stage 4C ${modeName}`)!.project_id;
@@ -322,8 +322,7 @@ test("Gate 4C-4 真实 Electron/安装版本 Shot List、v11 升级与重启恢�
 
     await page.getByRole("button", { name: "关闭镜头需求工作台" }).click();
     await openProjectManagement(page);
-    await page.getByLabel("新项目名称").fill(`Stage 4C Switch ${mode}`);
-    await page.getByRole("button", { name: "创建项目" }).click();
+    await createProjectInDialog(page, `Stage 4C Switch ${mode}`);
     const switchProjectName = `Stage 4C Switch ${mode}`;
     await expect.poll(async () => page.evaluate(async name => {
       const projects = await window.desktop.listProjects({ limit: 100 });

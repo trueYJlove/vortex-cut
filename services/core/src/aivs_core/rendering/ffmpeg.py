@@ -35,11 +35,12 @@ def _effective_duration_us(segments: list[dict[str, Any]], index: int) -> int:
     return total - _transition_tail_us(segments[index]) - _transition_head_us(segments, index)
 
 
-def _lerp_expression(track: dict[str, Any], scalar: bool) -> str:
+def _lerp_expression(track: dict[str, Any], scalar: bool, time_var: str = "t") -> str:
     """B3：关键帧轨道 → 段内相对秒 t 的 FFmpeg 表达式（分段线性）。
 
     帧升序唯一（core 已校验）；窗口外取边界值。position 展开 x/y 两段，
-    其余属性展开标量 v。
+    其余属性展开标量 v。time_var 默认 "t"；overlay 滤镜时间为全局 t，
+    传入 "(t-start_s)" 可转换为段内相对时间。
     """
     frames = track["frames"]
 
@@ -54,11 +55,11 @@ def _lerp_expression(track: dict[str, Any], scalar: bool) -> str:
                 v0 = frames[low][pick]
                 v1 = frames[high][pick]
                 span = t1 - frames[low]["t_us"] / 1_000_000
-                lerp = f"({v0:.6f}+((t-{frames[low]['t_us'] / 1_000_000:.6f})*{v1 - v0:.6f}/{span:.6f}))"
-                return f"if(lt(t,{t1:.6f}),{lerp},{v1:.6f})"
+                lerp = f"({v0:.6f}+(({time_var}-{frames[low]['t_us'] / 1_000_000:.6f})*{v1 - v0:.6f}/{span:.6f}))"
+                return f"if(lt({time_var},{t1:.6f}),{lerp},{v1:.6f})"
             mid = (low + high) // 2
             # 二分分段：左半管 [low, mid)，右半递归；不影响线性语义（嵌套 if 按 t 分派）。
-            return f"if(lt(t,{frames[mid]['t_us'] / 1_000_000:.6f}),{build(low, mid)},{build(mid, high)})"
+            return f"if(lt({time_var},{frames[mid]['t_us'] / 1_000_000:.6f}),{build(low, mid)},{build(mid, high)})"
 
         return build(0, len(frames) - 1)
 
@@ -67,6 +68,24 @@ def _lerp_expression(track: dict[str, Any], scalar: bool) -> str:
     x_expr = channel("x")
     y_expr = channel("y")
     return x_expr, y_expr
+
+
+def _base_segment_uses_overlay(
+    segment: dict[str, Any],
+    probe: dict[str, Any] | None,
+    multi_track: bool,
+    in_transition: bool,
+) -> bool:
+    """判断基底轨片段是否改为在 _pip_overlay_chain 单绘（避免与 [vcat] 双绘）。"""
+    if in_transition:
+        return False
+    if (isinstance(segment.get("mask"), dict) and segment["mask"]) or (
+        isinstance(segment.get("keying"), dict) and segment["keying"]
+    ):
+        return True
+    if isinstance(segment.get("transform"), dict) and segment["transform"]:
+        return multi_track or bool((probe or {}).get("video_streams"))
+    return False
 
 
 def _keyframe_animation_filters(
@@ -142,6 +161,34 @@ def _keyframe_animation_filters(
     return clauses
 
 
+def _probe_duration_us(probe: dict[str, Any] | None) -> int | None:
+    if not isinstance(probe, dict):
+        return None
+    value = probe.get("duration_us")
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        return None
+    return value
+
+
+def _source_starts_past_eof(segment: dict[str, Any], probe: dict[str, Any] | None) -> bool:
+    probe_dur = _probe_duration_us(probe)
+    return probe_dur is not None and int(segment.get("source_start_us") or 0) >= probe_dur
+
+
+def _video_needs_eof_pad(
+    segment: dict[str, Any],
+    probe: dict[str, Any] | None,
+    plan_input_duration_us: int | None = None,
+) -> bool:
+    if segment.get("asset_kind") != "video":
+        return False
+    source_end_us = int(segment.get("source_end_us") or 0)
+    if isinstance(probe, dict) and "duration_us" in probe:
+        probe_dur = _probe_duration_us(probe)
+        return probe_dur is None or probe_dur < source_end_us
+    return plan_input_duration_us == 0
+
+
 def build_timeline_args(
     plan: dict[str, Any],
     segment_paths: list[Path],
@@ -200,7 +247,7 @@ def build_timeline_args(
         (int(segment["timeline_end_us"]) for segment in segments),
         default=0,
     )
-    visual_items = [
+    all_visual_items = [
         (index, segment)
         for index, segment in enumerate(segments)
         if (
@@ -208,13 +255,24 @@ def build_timeline_args(
             and not segment.get("track_hidden", False)
         )
     ]
+    visual_total_us = max(
+        (int(segment["timeline_end_us"]) for _index, segment in all_visual_items),
+        default=0,
+    )
     # P231 修复：时间轴基底只走最下层视觉轨的同轨时间链；其它轨经下方
-    # overlay 盒链按真实时间窗叠加。旧实现把跨轨同时段一起串进 concat，
-    # 输出时长会翻倍且与 IR 合成帧不一致（A2）。无 track_index 的旧夹具
-    # 保持单链逐字节兼容。
-    if any(int(segment.get("track_index", 0)) != 0 for _index, segment in visual_items):
-        bottom_index = max(int(segment.get("track_index", 0)) for _index, segment in visual_items)
-        visual_items = [item for item in visual_items if int(item[1].get("track_index", 0)) == bottom_index]
+    # overlay 盒链按真实时间窗叠加。缺 track_index 的多轨计划回退 V1
+    # （若无 V1 取排序首轨），单轨旧夹具保持逐字节兼容。
+    has_track_index = any(int(segment.get("track_index", 0)) != 0 for _index, segment in all_visual_items)
+    distinct_track_ids = {str(segment.get("track_id", "V1")) for _index, segment in all_visual_items}
+    multi_track = has_track_index or len(distinct_track_ids) > 1
+    if has_track_index:
+        bottom_index = max(int(segment.get("track_index", 0)) for _index, segment in all_visual_items)
+        visual_items = [item for item in all_visual_items if int(item[1].get("track_index", 0)) == bottom_index]
+    elif len(distinct_track_ids) > 1:
+        bottom_track_id = "V1" if "V1" in distinct_track_ids else sorted(distinct_track_ids)[0]
+        visual_items = [item for item in all_visual_items if str(item[1].get("track_id", "V1")) == bottom_track_id]
+    else:
+        visual_items = list(all_visual_items)
     visual_items.sort(key=lambda item: int(item[1]["timeline_start_us"]))
 
     # 图项序列：黑底填充（kind=black）与视觉段（kind=segment）交错；段的
@@ -247,14 +305,25 @@ def build_timeline_args(
         # （音频保持各段静音占位）。
         graph_items.append({"kind": "black", "duration_us": timeline_total_us})
 
+    base_overlay_indices: set[int] = set()
+    for pos, gi in enumerate(graph_items):
+        if gi["kind"] != "segment":
+            continue
+        in_trans = isinstance(gi.get("transition_in"), dict) or (
+            pos > 0 and isinstance(graph_items[pos - 1].get("transition_in"), dict)
+        )
+        idx = gi["input_index"]
+        if _base_segment_uses_overlay(gi["segment"], segment_probes[idx], multi_track, in_trans):
+            base_overlay_indices.add(idx)
+
     # B3：position/opacity 动画需要一个黑底 lavfi 输入（blend/overlay 用）。
     needs_black_input = any(
         item["kind"] == "segment"
+        and item["input_index"] not in base_overlay_indices
         and isinstance(item["segment"].get("keyframes"), dict)
         and ({"position", "opacity"} & set(item["segment"]["keyframes"]))
         for item in graph_items
     )
-    black_input_index = len(segments) if needs_black_input else -1
     width = int(plan["output"]["width"])
     height = int(plan["output"]["height"])
     # 帧率档（导出可选 24/25/30/60；预览恒 30）：plan["output"] 是唯一来源，
@@ -280,7 +349,21 @@ def build_timeline_args(
                     f"（{est_bytes / (1 << 30):.1f}GiB > 预算），请缩短片段或拆分倒放",
                 )
     args = ["-hide_banner", "-nostdin", "-y"]
+    ffmpeg_index_of: dict[int, int] = {}
+    next_input_index = 0
     for position, (segment, path) in enumerate(zip(segments, segment_paths, strict=True)):
+        probe = segment_probes[position]
+        is_silent_audio_role = segment.get("asset_kind") == "audio" and (
+            not segment.get("audio_enabled", True)
+            or bool(segment.get("reverse_playback"))
+            or not probe.get("audio_streams")
+            or _source_starts_past_eof(segment, probe)
+        )
+        if is_silent_audio_role:
+            # 静音音频段全部由 anullsrc 合成，彻底不打开源文件。
+            continue
+        ffmpeg_index_of[position] = next_input_index
+        next_input_index += 1
         # Video-backed audio clips each get an independent audio-role input.
         # Disable video at that input so FFmpeg never submits visual frames to
         # a decoder; a separate visual-role segment keeps its normal input/map.
@@ -295,7 +378,7 @@ def build_timeline_args(
             if window is not None and getattr(window, "eligible", False):
                 args += ["-ss", _seconds(int(window.seek_us))]
         args += ["-i", str(path)]
-    next_input_index = len(segments)
+    black_input_index = next_input_index if needs_black_input else -1
     if needs_black_input:
         # 与黑底填充段一致：给无限 color 源显式时长，避免 concat 图 EOF 死锁。
         black_duration = _seconds(max(timeline_total_us, 1))
@@ -319,6 +402,11 @@ def build_timeline_args(
     filters: list[str] = []
     concat_inputs = []
     label_seq = [0]
+    input_duration_by_id = {
+        item["input_id"]: item.get("duration_us")
+        for item in plan.get("inputs", [])
+        if isinstance(item, dict) and "input_id" in item
+    }
 
     def visual_chain(
         segment: dict[str, Any], input_index: int, out_label: str,
@@ -341,28 +429,39 @@ def build_timeline_args(
         reverse = bool(segment.get("reverse_playback", False))
         duration_us = segment["timeline_end_us"] - segment["timeline_start_us"]
         duration = _seconds(duration_us)
-        if segment["asset_kind"] == "video":
-            head_us, tail_us = window_us if window_us is not None else (0, 0)
-            # C21a：精裁坐标回移——源绝对坐标减 seek 偏移（-ss 后流上的
-            # 相对坐标；0 时与旧图逐字符一致）。
-            start = _seconds(max(int(segment["source_start_us"]) + round(head_us * speed_milli / 1000) - seek_shift_us, 0))
-            end = _seconds(max(int(segment["source_end_us"]) - round(tail_us * speed_milli / 1000) - seek_shift_us, 0))
-            source = f"[{input_index}:v:0]trim=start={start}:end={end},setpts=PTS-STARTPTS"
-            if reverse:
-                # 倒放：先反转帧序列；setpts 重置为从 0 起始的时间戳。
-                source += ",reverse,setpts=PTS-STARTPTS"
-            if speed != 1.0:
-                # 变速：PTS 除以速度倍率（>1 加速）。
-                source += f",setpts=PTS/{speed:.6f}"
-        else:
-            source = f"[{input_index}:v:0]trim=duration={duration},setpts=PTS-STARTPTS"
-        reframe = segment.get("reframe")
-        visual = (
-            _reframe_crop_filter(width, height, reframe["crop_x"], reframe["crop_y"])
-            if isinstance(reframe, dict)
-            else _visual_filter(segment["layout"], width, height, label_id)
+        window_duration_us = (
+            duration_us if window_us is None else max(1, duration_us - int(window_us[0]) - int(window_us[1]))
         )
-        base = f"{source},{_square_pixel_filter()},{visual},setsar=1,fps={fps},format=yuv420p"
+        window_duration = _seconds(window_duration_us)
+        input_probe = segment_probes[input_index]
+        if segment["asset_kind"] == "video" and _source_starts_past_eof(segment, input_probe):
+            base = f"color=c=black:s={width}x{height}:r={fps}:d={window_duration},setsar=1,fps={fps},format=yuv420p"
+        else:
+            ff_idx = ffmpeg_index_of[input_index]
+            if segment["asset_kind"] == "video":
+                head_us, tail_us = window_us if window_us is not None else (0, 0)
+                # C21a：精裁坐标回移——源绝对坐标减 seek 偏移（-ss 后流上的
+                # 相对坐标；0 时与旧图逐字符一致）。
+                start = _seconds(max(int(segment["source_start_us"]) + round(head_us * speed_milli / 1000) - seek_shift_us, 0))
+                end = _seconds(max(int(segment["source_end_us"]) - round(tail_us * speed_milli / 1000) - seek_shift_us, 0))
+                source = f"[{ff_idx}:v:0]trim=start={start}:end={end},setpts=PTS-STARTPTS"
+                if reverse:
+                    # 倒放：先反转帧序列；setpts 重置为从 0 起始的时间戳。
+                    source += ",reverse,setpts=PTS-STARTPTS"
+                if speed != 1.0:
+                    # 变速：PTS 除以速度倍率（>1 加速）。
+                    source += f",setpts=PTS/{speed:.6f}"
+            else:
+                source = f"[{ff_idx}:v:0]trim=duration={duration},setpts=PTS-STARTPTS"
+            reframe = segment.get("reframe")
+            visual = (
+                _reframe_crop_filter(width, height, reframe["crop_x"], reframe["crop_y"])
+                if isinstance(reframe, dict)
+                else _visual_filter(segment["layout"], width, height, label_id)
+            )
+            base = f"{source},{_square_pixel_filter()},{visual},setsar=1,fps={fps},format=yuv420p"
+            if _video_needs_eof_pad(segment, input_probe, input_duration_by_id.get(segment.get("input_id"))):
+                base += f",tpad=stop_mode=add:stop_duration={window_duration}:color=black,trim=duration={window_duration},setpts=PTS-STARTPTS"
         # P1 扩展：静态画面变换（transform，中心点语义）对主轨（V1）与所有视觉
         # 片段生效——缩放至目标尺寸（可选旋转）后叠到全幅黑底；透明度 <1 时走
         # rgba + colorchannelmixer。变换先后：关键帧动画在前，静态变换在后
@@ -452,19 +551,26 @@ def build_timeline_args(
             graph_items[position - 1].get("transition_in"), dict
         )
         if not is_transition_right:
-            filters.extend(
-                visual_chain(
-                    segment, item["input_index"], f"v{position}",
-                    black_input_index=black_input_index,
-                    seek_shift_us=seek_shift_us,
+            if item["input_index"] in base_overlay_indices:
+                filters.append(
+                    f"color=c=black:s={width}x{height}:r={fps}:d={duration},"
+                    f"setsar=1,fps={fps},format=yuv420p[v{position}]"
                 )
-            )
+            else:
+                filters.extend(
+                    visual_chain(
+                        segment, item["input_index"], f"v{position}",
+                        black_input_index=black_input_index,
+                        seek_shift_us=seek_shift_us,
+                    )
+                )
         has_audio = bool(probe.get("audio_streams"))
         if (
             segment["asset_kind"] == "video"
             and has_audio
             and segment["audio_enabled"]
             and not reverse
+            and not _source_starts_past_eof(segment, probe)
         ):
             # C21a：音频精裁坐标与视频同一窗口回移（实证对拍：A/V 偏差不变）。
             start = _seconds(max(int(segment["source_start_us"]) - seek_shift_us, 0))
@@ -483,8 +589,9 @@ def build_timeline_args(
                     remaining /= 0.5
                 factors.append(remaining)
                 tempo_chain = ",".join(f"atempo={factor:.6f}" for factor in factors) + ","
+            ff_idx = ffmpeg_index_of[item["input_index"]]
             filters.append(
-                f"[{item['input_index']}:a:0]atrim=start={start}:end={end},asetpts=PTS-STARTPTS,"
+                f"[{ff_idx}:a:0]atrim=start={start}:end={end},asetpts=PTS-STARTPTS,"
                 "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
                 f"{tempo_chain}volume={gain:.3f}dB{_fade_chain(segment, duration_us)},"
                 f"apad,atrim=duration={duration}[a{position}]"
@@ -512,8 +619,14 @@ def build_timeline_args(
         segment = item["segment"]
         return int(segment["timeline_end_us"]) - int(segment["timeline_start_us"])
 
+    base_borrow_us = sum(
+        int(item["transition_in"]["duration_us"])
+        for item in graph_items
+        if item["kind"] == "segment" and isinstance(item.get("transition_in"), dict)
+    )
     if not has_active_transitions:
         filters.append(f"{''.join(concat_inputs)}concat=n={len(graph_items)}:v=1:a=1[vcat][acat]")
+        base_video_us = sum(_item_span_us(item) for item in graph_items)
     else:
         # B2 借用式重叠（实测 FFmpeg xfade 语义：输出在 offset+duration 处结束，
         # 右输入对齐到 offset 且超出 duration 的部分被丢弃）。因此：
@@ -602,6 +715,44 @@ def build_timeline_args(
                 audio_label_prev = f"ax{step}"
                 accumulated_us += _item_span_us(item)
         filters.append(f"[{video_label_prev}]null[vcat];[{audio_label_prev}]anull[acat]")
+        base_video_us = accumulated_us
+
+    target_visual_us = max(base_video_us, visual_total_us - base_borrow_us)
+    # P231 统一盒模型：所有可见视觉段按**轨道序**（下层先画、上层后画）
+    # 逐层叠加到时间序基底上——上层轨道盖下层（剪映/OpenFilm 同语义）。
+    overlay_segments = [
+        (index, segment)
+        for index, segment in enumerate(segments)
+        if (
+            segment["asset_kind"] != "audio"
+            and not segment.get("track_hidden", False)
+        )
+    ]
+    # P231 修复：与 IR layers 同一 z 序——track_index 降序（下层先画、
+    # 上层后画），缺 track_index 时 V1 排最下层，同轨按时间排序。
+    overlay_segments.sort(
+        key=lambda item: (
+            -int(item[1].get("track_index", 0)),
+            0 if (not has_track_index and str(item[1].get("track_id", "V1")) == "V1") else 1,
+            int(item[1]["timeline_start_us"]),
+        )
+    )
+    base_index_set = {index for index, _segment in visual_items}
+    if multi_track:
+        overlay_segments = [
+            (index, segment) for index, segment in overlay_segments
+            if index not in base_index_set or index in base_overlay_indices
+        ]
+    else:
+        overlay_segments = [
+            (index, segment) for index, segment in overlay_segments
+            if not (
+                index in base_index_set
+                and index not in base_overlay_indices
+                and isinstance(segment.get("transform"), dict)
+            )
+        ]
+    needs_tail_extend = bool(overlay_segments) and target_visual_us > base_video_us
 
     # A1 音频混音（M3-3 第一段）：纯音频段（asset_kind=audio）此前被整图
     # 跳过——预览侧 syncAudio 对 A1 出声而导出无声（预览≠导出）。各 A1 段
@@ -640,7 +791,11 @@ def build_timeline_args(
                 tempo_chain = ",".join(f"atempo={factor:.6f}" for factor in factors) + ","
             delay_ms = int(segment["timeline_start_us"]) // 1000
             a1_duration_us = int(segment["timeline_end_us"]) - int(segment["timeline_start_us"])
-            if segment.get("reverse_playback") or not probe.get("audio_streams"):
+            if (
+                segment.get("reverse_playback")
+                or not probe.get("audio_streams")
+                or _source_starts_past_eof(segment, probe)
+            ):
                 # 倒放/无音轨：静音占位（保证 amix 输入数稳定）。
                 filters.append(
                     "anullsrc=channel_layout=stereo:sample_rate=48000,"
@@ -650,8 +805,9 @@ def build_timeline_args(
             else:
                 # 淡入/淡出插在 volume 之后、apad 之前：afade 的 st/d 以本段
                 # 时间轴为准，apad 补长与 atrim 钉死都不改变已成的包络。
+                ff_idx = ffmpeg_index_of[index]
                 filters.append(
-                    f"[{index}:a:0]atrim=start={start}:end={end},asetpts=PTS-STARTPTS,"
+                    f"[{ff_idx}:a:0]atrim=start={start}:end={end},asetpts=PTS-STARTPTS,"
                     "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
                     f"{tempo_chain}volume={gain:.3f}dB{_fade_chain(segment, a1_duration_us)},"
                     f"apad,atrim=duration={_seconds(a1_duration_us)},"
@@ -662,48 +818,23 @@ def build_timeline_args(
             f"{''.join(mix_inputs)}amix=inputs={len(mix_inputs)}:normalize=0:duration=longest[mixed]"
         )
         filters.append(f"[mixed]atrim=duration={_seconds(timeline_total_us)},asetpts=PTS-STARTPTS[aout]")
+    elif needs_tail_extend:
+        filters.append(
+            f"[acat]apad,atrim=duration={_seconds(target_visual_us)},asetpts=PTS-STARTPTS[aout]"
+        )
     else:
         filters.append("[acat]anull[aout]")
     video_label = "vcat"
-    # P231 统一盒模型：所有可见视觉段按**轨道序**（下层先画、上层后画）
-    # 逐层叠加到时间序基底上——上层轨道盖下层（剪映/OpenFilm 同语义）。
-    # 时间序基底（concat/xfade）只由最下层视觉轨构成；其余轨以及带
-    # transform/mask/keying 的基底段走 [MAINPIP] 链式 overlay。
-    #
-    # 例外：首段（时间序第一个视觉段）若无 transform/mask/keying，直通
-    # concat 路径（旧图逐字节不变，回归锁）；否则首段也进 overlay 链
-    # （其 concat [vN] 悬空由 visual_chain 仍生成保证标签存在）。
-    overlay_segments = [
-        (index, segment)
-        for index, segment in enumerate(segments)
-        if (
-            segment["asset_kind"] != "audio"
-            and not segment.get("track_hidden", False)
-        )
-    ]
-    # P231 修复：与 IR layers 同一 z 序——track_index 降序（下层先画、
-    # 上层后画），同轨按时间排序；overlay 链后叠加的段覆盖先叠加的段。
-    overlay_segments.sort(
-        key=lambda item: (
-            -int(item[1].get("track_index", 0)),
-            int(item[1]["timeline_start_us"]),
-        )
-    )
-    # P231 修复：基底轨里「无 transform/mask/keying、且不是转场左右段」的
-    # 段已由 concat/xfade 直画，不再进 overlay 链——旧实现会对同一段画两遍，
-    # 且两条链的盒坐标/alpha 口径不同（A2 破）。
-    multi_track = any(int(segment.get("track_index", 0)) != 0 for _index, segment in visual_items)
-    base_indices = {index for index, _segment in visual_items} if multi_track else set()
-    overlay_segments = [
-        (index, segment) for index, segment in overlay_segments
-        if index not in base_indices
-        or isinstance(segment.get("transform"), dict)
-        or isinstance(segment.get("mask"), dict)
-        or isinstance(segment.get("keying"), dict)
-    ]
     if overlay_segments:
         main_label = "MAINPIP"
-        filters.append(f"[vcat]null[{main_label}]")
+        if needs_tail_extend:
+            filters.append(
+                f"color=c=black:s={width}x{height}:r={fps}:d={_seconds(target_visual_us)},"
+                f"setsar=1,format=yuv420p[tailbg]"
+            )
+            filters.append(f"[tailbg][vcat]overlay=eof_action=pass:format=auto[{main_label}]")
+        else:
+            filters.append(f"[vcat]null[{main_label}]")
         first_visual_clip = graph_items[0]["segment"]["clip_id"] if graph_items and graph_items[0]["kind"] == "segment" else None
         for index, segment in overlay_segments:
             # 首段（时间序首段）无 transform/mask/keying → 已在 concat 基底
@@ -736,6 +867,7 @@ def build_timeline_args(
                         if pip_window is not None and getattr(pip_window, "eligible", False)
                         else 0
                     ),
+                    ffmpeg_index=ffmpeg_index_of[index],
                 )
             )
         video_label = main_label
@@ -948,7 +1080,7 @@ def _mask_invert(expr, invert):
 
 def _pip_overlay_chain(
     segment, input_index, width, height, *, probe=None, enable_start_us, enable_end_us, main_label="MAINPIP",
-    seek_shift_us: int = 0,
+    seek_shift_us: int = 0, ffmpeg_index: int | None = None,
 ):
     """覆盖轨（画中画）片段子句：源取帧 -> 内容盒 -> transform(缩放/旋转) -> PTS 对齐
     -> overlay 时间窗叠加。
@@ -958,7 +1090,7 @@ def _pip_overlay_chain(
     （裁切填满）与重构图仍为满画布盒。旋转/透明度走 rgba（角落透明，不遮挡下层）。
 
     返回子句列表；外层以分号连接并持久复用 [MAINPIP] 标签。enable 的 t 是主输出
-    时间，故用 setpts=PTS+start 把覆盖流对齐到主时间轴。
+    时间，故用 setpts=PTS+start/TB 把覆盖流对齐到主时间轴。
     """
     transform = segment.get("transform") or {}
     try:
@@ -977,16 +1109,24 @@ def _pip_overlay_chain(
         rotate_val = float(transform.get("rotate", 0.0))
     except (TypeError, ValueError):
         rotate_val = 0.0
+    try:
+        opacity = float(transform.get("opacity", 1.0))
+    except (TypeError, ValueError):
+        opacity = 1.0
     cx = min(max(cx, 0.0), 1.0)
     cy = min(max(cy, 0.0), 1.0)
     scale_val = min(max(scale_val, 0.05), 5.0)
+    opacity = min(max(opacity, 0.0), 1.0)
+    keyframes = segment.get("keyframes") if isinstance(segment.get("keyframes"), dict) else None
     # 内容盒尺寸：fit / blurred_background 按素材宽高比等比适配进画布（SAR 归一）；
     # crop_fill 与未知尺寸回退满画布。
     streams = (probe or {}).get("video_streams") or []
     content_only = segment["layout"] in ("fit", "blurred_background") and bool(streams) and "reframe" not in segment
     if content_only:
-        coded_w = int(streams[0].get("width") or width)
-        coded_h = int(streams[0].get("height") or height)
+        raw_w = int(streams[0].get("width") or width)
+        raw_h = int(streams[0].get("height") or height)
+        rot = int(streams[0].get("rotation") or 0) % 360
+        coded_w, coded_h = (raw_h, raw_w) if rot in (90, 270) else (raw_w, raw_h)
         sar_text = str(streams[0].get("sample_aspect_ratio") or "1:1")
         try:
             sar_num, sar_den = sar_text.split(":")
@@ -1005,30 +1145,42 @@ def _pip_overlay_chain(
     speed_milli = int(segment.get("speed_milli", 1000))
     speed = speed_milli / 1000
     reverse = bool(segment.get("reverse_playback", False))
-    if segment["asset_kind"] == "video":
-        # C21b：PiP 源精裁坐标同主轨语义回移（-ss 后流上的相对坐标；0 = 旧图）。
-        start = _seconds(max(int(segment["source_start_us"]) - seek_shift_us, 0))
-        end = _seconds(max(int(segment["source_end_us"]) - seek_shift_us, 0))
-        source = f"[{input_index}:v:0]trim=start={start}:end={end},setpts=PTS-STARTPTS"
-        if reverse:
-            source += ",reverse,setpts=PTS-STARTPTS"
-        if speed != 1.0:
-            source += f",setpts=PTS/{speed:.6f}"
-    else:
-        source = f"[{input_index}:v:0]trim=duration={_seconds(duration_us)},setpts=PTS-STARTPTS"
-    reframe = segment.get("reframe")
-    if content_only:
-        # 内容即元素：等比缩放到内容盒（无底、无黑边），区域外透明。
-        visual = f"scale={content_w}:{content_h}:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1"
-    else:
-        visual = (
-            _reframe_crop_filter(width, height, reframe["crop_x"], reframe["crop_y"])
-            if isinstance(reframe, dict)
-            else _visual_filter(segment["layout"], width, height, 901 + input_index)
-        )
     label = f"pip{input_index}"
-    head = f"{source},{_square_pixel_filter()},{visual},scale={pip_w}:{pip_h}:force_divisible_by=2"
-    if rotate_val != 0.0:
+    if segment["asset_kind"] == "video" and _source_starts_past_eof(segment, probe):
+        head = f"color=c=black@0:s={pip_w}x{pip_h}:r=30:d={_seconds(duration_us)},format=rgba"
+    else:
+        ff_idx = input_index if ffmpeg_index is None else ffmpeg_index
+        if segment["asset_kind"] == "video":
+            # C21b：PiP 源精裁坐标同主轨语义回移（-ss 后流上的相对坐标；0 = 旧图）。
+            start = _seconds(max(int(segment["source_start_us"]) - seek_shift_us, 0))
+            end = _seconds(max(int(segment["source_end_us"]) - seek_shift_us, 0))
+            source = f"[{ff_idx}:v:0]trim=start={start}:end={end},setpts=PTS-STARTPTS"
+            if reverse:
+                source += ",reverse,setpts=PTS-STARTPTS"
+            if speed != 1.0:
+                source += f",setpts=PTS/{speed:.6f}"
+        else:
+            source = f"[{ff_idx}:v:0]trim=duration={_seconds(duration_us)},setpts=PTS-STARTPTS"
+        reframe = segment.get("reframe")
+        if content_only:
+            # 内容即元素：等比缩放到内容盒（无底、无黑边），区域外透明。
+            visual = f"scale={content_w}:{content_h}:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1"
+        else:
+            visual = (
+                _reframe_crop_filter(width, height, reframe["crop_x"], reframe["crop_y"])
+                if isinstance(reframe, dict)
+                else _visual_filter(segment["layout"], width, height, 901 + input_index)
+            )
+        head = f"{source},{_square_pixel_filter()},{visual},scale={pip_w}:{pip_h}:force_divisible_by=2"
+        if _video_needs_eof_pad(segment, probe):
+            head += f",tpad=stop_mode=add:stop_duration={_seconds(duration_us)}:color=black,trim=duration={_seconds(duration_us)},setpts=PTS-STARTPTS"
+    has_rotate_kf = bool(keyframes and "rotate" in keyframes)
+    has_rotate = rotate_val != 0.0 or has_rotate_kf
+    if has_rotate_kf:
+        rot_expr = _lerp_expression(keyframes["rotate"], True).replace(",", "\\,")
+        angle_expr = f"({rotate_val:.4f}+({rot_expr}))*PI/180" if rotate_val != 0.0 else f"({rot_expr})*PI/180"
+        head += f",format=rgba,rotate='{angle_expr}':fillcolor=black@0:ow=iw:oh=ih"
+    elif rotate_val != 0.0:
         # 浮层旋转的角落必须透明（露出下层），走 rgba + 黑透明填充。
         # 度数语义（contracts -180..180°）→ rotate 滤镜弧度参数，与关键帧 rotate 路径一致。
         head += ",format=rgba,rotate='{}*PI/180':fillcolor=black@0:ow=iw:oh=ih".format(f"{rotate_val:.4f}")
@@ -1054,6 +1206,8 @@ def _pip_overlay_chain(
             parts.append(f"({key_expr})")
         joined = "*".join(parts)
         a_expr = joined if len(parts) == 1 else f"{joined}/255"
+        if has_rotate:
+            a_expr = f"({a_expr})*alpha(X,Y)/255"
         alpha_clause: list[str] = [
             f"[{label}]format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='{a_expr}'[{label}vis]"
         ]
@@ -1061,6 +1215,20 @@ def _pip_overlay_chain(
     else:
         alpha_clause = []
         align_label = label
+    if opacity < 1.0:
+        op_label = f"{label}op"
+        alpha_clause.append(
+            f"[{align_label}]format=rgba,colorchannelmixer=aa={opacity:.6f}[{op_label}]"
+        )
+        align_label = op_label
+    if keyframes and "opacity" in keyframes:
+        d_us = int(keyframes["opacity"]["frames"][-1]["t_us"])
+        if d_us > 0:
+            kop_label = f"{label}kop"
+            alpha_clause.append(
+                f"[{align_label}]format=rgba,fade=alpha=1:st=0.000000:d={_seconds(d_us)}[{kop_label}]"
+            )
+            align_label = kop_label
     picture_fade_in = max(int(segment.get("picture_fade_in_us") or 0), 0)
     picture_fade_out = max(int(segment.get("picture_fade_out_us") or 0), 0)
     if picture_fade_in or picture_fade_out:
@@ -1081,12 +1249,22 @@ def _pip_overlay_chain(
         faded_label = f"{label}picturefade"
         alpha_clause.append(f"[{align_label}]{','.join(fade_chain)}[{faded_label}]")
         align_label = faded_label
-    align = f"[{align_label}]setpts=PTS+{enable_start_us / 1_000_000:.6f}[{label}a]"
+    align = f"[{align_label}]setpts=PTS+{enable_start_us / 1_000_000:.6f}/TB[{label}a]"
     # transform.x/y 为「中心点归一化位置」（0..1，与 contracts 注释及交互预览
     # translate(-50%,-50%) 语义一致）：overlay 左上角 = 中心点像素 − PIP 尺寸一半。
     # 负值表示 PIP 部分出画（overlay 自动裁剪），与预览画布 overflow 裁剪行为对齐。
-    x_expr = f"{cx * width - pip_w / 2:.1f}"
-    y_expr = f"{cy * height - pip_h / 2:.1f}"
+    base_x = cx * width - pip_w / 2
+    base_y = cy * height - pip_h / 2
+    if keyframes and "position" in keyframes:
+        local_t = f"(t-{enable_start_us / 1_000_000:.6f})"
+        kx_expr, ky_expr = _lerp_expression(keyframes["position"], False, time_var=local_t)
+        kx_esc = kx_expr.replace(",", "\\,")
+        ky_esc = ky_expr.replace(",", "\\,")
+        x_expr = f"{base_x:.1f}+({kx_esc})*({width / 2 * scale_val:.6f})"
+        y_expr = f"{base_y:.1f}+({ky_esc})*({height / 2 * scale_val:.6f})"
+    else:
+        x_expr = f"{base_x:.1f}"
+        y_expr = f"{base_y:.1f}"
     overlay = (
         f"[{main_label}][{label}a]overlay=x='{x_expr}':y='{y_expr}':"
         f"enable='between(t,{_seconds(enable_start_us)},{_seconds(enable_end_us)})':"

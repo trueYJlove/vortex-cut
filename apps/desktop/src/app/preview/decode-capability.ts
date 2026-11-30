@@ -40,19 +40,37 @@ function mapHardware(value: string | null | undefined): WebCodecsDecodeMode | nu
   return null;
 }
 
+export function isDetailedCodecString(codec: string): boolean {
+  return /^(avc1|avc3|hvc1|hev1|av01)\./i.test(codec.trim());
+}
+
+export async function probeWebCodecsCodecString(
+  codecString: string,
+): Promise<Pick<DecodeCapabilityRow, "webcodecs_supported" | "webcodecs_mode"> | null> {
+  if (typeof VideoDecoder === "undefined" || typeof VideoDecoder.isConfigSupported !== "function") {
+    return null;
+  }
+  try {
+    const preferred = await VideoDecoder.isConfigSupported({
+      codec: codecString,
+      hardwareAcceleration: "prefer-hardware",
+    });
+    if (preferred.supported) return { webcodecs_supported: true, webcodecs_mode: "prefer-hardware" };
+    const soft = await VideoDecoder.isConfigSupported({ codec: codecString });
+    if (soft.supported) return { webcodecs_supported: true, webcodecs_mode: "no-preference" };
+  } catch {
+    // 探测异常视为该具体 codec string 不受 WebCodecs 支持
+  }
+  return { webcodecs_supported: false, webcodecs_mode: null };
+}
+
 async function probeWebCodecsRow(codec: DecodeCapabilityCodec): Promise<Pick<DecodeCapabilityRow, "webcodecs_supported" | "webcodecs_mode">> {
   if (typeof VideoDecoder === "undefined" || typeof VideoDecoder.isConfigSupported !== "function") {
     return { webcodecs_supported: false, webcodecs_mode: null };
   }
   for (const codecString of PROBE_CODEC_STRINGS[codec]) {
-    try {
-      const preferred = await VideoDecoder.isConfigSupported({ codec: codecString, hardwareAcceleration: "prefer-hardware" });
-      if (preferred.supported) return { webcodecs_supported: true, webcodecs_mode: "prefer-hardware" };
-      const soft = await VideoDecoder.isConfigSupported({ codec: codecString });
-      if (soft.supported) return { webcodecs_supported: true, webcodecs_mode: "no-preference" };
-    } catch {
-      // 探测异常视为该 codec string 不可用；继续下一候选
-    }
+    const probed = await probeWebCodecsCodecString(codecString);
+    if (probed?.webcodecs_supported) return probed;
   }
   return { webcodecs_supported: false, webcodecs_mode: null };
 }
@@ -150,7 +168,21 @@ class WebCodecsMediaDecoder implements MediaDecoder {
 }
 
 export class MediaDecoderFactoryImpl implements MediaDecoderFactory {
+  private readonly detailedSupportCache = new Map<
+    string,
+    Pick<DecodeCapabilityRow, "webcodecs_supported" | "webcodecs_mode">
+  >();
+
   constructor(private readonly table: DecodeCapabilityTable) {}
+
+  markCodecUnsupported(codec: string): void {
+    const detailedKey = codec.trim();
+    if (!isDetailedCodecString(detailedKey)) return;
+    const row = selectCapabilityRow(this.table, detailedKey);
+    if (!row) return;
+    if (PROBE_CODEC_STRINGS[row.codec].includes(detailedKey)) return;
+    this.detailedSupportCache.set(detailedKey, { webcodecs_supported: false, webcodecs_mode: null });
+  }
 
   async create(input: MediaDecoderFactoryInput, signal?: AbortSignal): Promise<MediaDecoder> {
     // codec="auto"：调用方未知编码（demux 会发现）——依次尝试 A/B。
@@ -185,20 +217,44 @@ export class MediaDecoderFactoryImpl implements MediaDecoderFactory {
         code: "BMFF_CODEC_UNSUPPORTED",
       });
     }
-    const order: DecodeBackendId[] = row.preferred === "ffmpeg"
-      ? ["ffmpeg", "webcodecs"]
-      : ["webcodecs", "ffmpeg"];
+    const detailedKey = isDetailedCodecString(input.codec) ? input.codec.trim() : null;
+    const isBaselineCodec = detailedKey !== null && PROBE_CODEC_STRINGS[row.codec].includes(detailedKey);
+    let webcodecsAllowed = row.webcodecs_supported;
+    let resolvedByProbe = false;
+    if (detailedKey) {
+      const cached = this.detailedSupportCache.get(detailedKey);
+      if (cached !== undefined) {
+        webcodecsAllowed = cached.webcodecs_supported;
+        resolvedByProbe = true;
+      } else {
+        const probed = await probeWebCodecsCodecString(detailedKey);
+        if (probed !== null) {
+          this.detailedSupportCache.set(detailedKey, probed);
+          webcodecsAllowed = probed.webcodecs_supported;
+          resolvedByProbe = true;
+        }
+      }
+    }
+    const order: DecodeBackendId[] = webcodecsAllowed
+      ? (resolvedByProbe ? ["webcodecs", "ffmpeg"] : (row.preferred === "ffmpeg" ? ["ffmpeg", "webcodecs"] : ["webcodecs", "ffmpeg"]))
+      : ["ffmpeg"];
     let lastError: unknown = null;
     for (const backend of order) {
       if (backend === "ffmpeg" && !row.ffmpeg_supported) continue;
-      if (backend === "webcodecs" && !row.webcodecs_supported) continue;
+      if (backend === "webcodecs" && !webcodecsAllowed) continue;
       try {
         return await this.createBackend(backend, input, signal);
       } catch (error) {
         lastError = error;
         // P28：实配失败回写降级（防每素材反复试错）。只降级确定性的
         // configure 拒绝；瞬态失败（票据/网络/超时）不污染能力表。
-        if (isDecodeConfigureFailure(error)) this.downgradeRow(row, backend);
+        if (isDecodeConfigureFailure(error)) {
+          if (backend === "webcodecs" && detailedKey && !isBaselineCodec && this.detailedSupportCache.has(detailedKey)) {
+            this.detailedSupportCache.set(detailedKey, { webcodecs_supported: false, webcodecs_mode: null });
+          } else {
+            this.downgradeRow(row, backend);
+          }
+        }
       }
     }
     if (lastError) throw lastError;

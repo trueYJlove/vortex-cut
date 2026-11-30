@@ -133,11 +133,11 @@ test("E8 响度统一：真实 ffmpeg 测量 → 提案 → 采纳 → Timeline 
     await ensureProject(page, projectName);
     await expect(page.getByRole("button", { name: /Clip 1 video/ })).toBeVisible({ timeout: 60_000 });
 
-    // 选中片段（点预览画面 = 选中播放头处片段），再切到「音频」页签
-    await page.locator(".preview-frame").click();
+    // 选中片段，再切到「声音」页签
+    await page.getByRole("button", { name: /Clip 1 video/ }).press("Enter");
     const panel = page.locator('fieldset.pp-panel[aria-label="片段属性"]');
     await expect(panel).toBeVisible({ timeout: 15_000 });
-    await panel.getByRole("tab", { name: /^音频/ }).click();
+    await panel.getByRole("tab", { name: /^声音/ }).click();
     await expect(loudnessRow(page)).toBeVisible({ timeout: 15_000 });
 
     // ── 1. 点「响度统一」开关 → 真实 ffmpeg 测量 ─────────────────────────────

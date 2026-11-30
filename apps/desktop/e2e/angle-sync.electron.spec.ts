@@ -12,6 +12,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { existsSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
+import { openBrandMenuAction } from "./project-switcher";
 
 const require = createRequire(import.meta.url);
 const playwright = require(require.resolve("playwright", { paths: [dirname(require.resolve("@playwright/test"))] })) as {
@@ -97,8 +98,7 @@ test("W2.1 机位同步：真机面板全链路（建组 → 同步 → 偏移�
     await expect(page.getByText(/Core 已连接/)).toBeVisible({ timeout: 60_000 });
     await ensureProject(page, projectName);
 
-    await page.getByRole("button", { name: "工具", exact: true }).click();
-    await page.getByRole("menuitem", { name: "机位同步" }).click();
+    await openBrandMenuAction(page, "工具", "机位同步");
     const dialog = page.getByRole("dialog", { name: "机位同步" });
     await expect(dialog).toBeVisible({ timeout: 15_000 });
 

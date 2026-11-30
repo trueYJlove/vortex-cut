@@ -345,20 +345,23 @@ export function useAssetAndMediaLibrary({
     }
     let resolvedIntent = intent;
     if (intent) {
+      const bootstrappedEmpty = !timeline && !intent.hitTrackId;
       resolvedIntent = resolveTimelineAssetDropIntent({
-        hit: {
-          trackId: intent.hitTrackId,
-          band: intent.band,
-          clipId: intent.targetClipId,
-          zone: intent.boundary ?? (intent.zone === "center" ? "replace" : null),
-        },
+        hit: bootstrappedEmpty
+          ? { trackId: "V1", band: "body", clipId: null, zone: null }
+          : {
+              trackId: intent.hitTrackId,
+              band: intent.band,
+              clipId: intent.targetClipId,
+              zone: intent.boundary ?? (intent.zone === "center" ? "replace" : null),
+            },
         clips: latestDocument.clips,
         tracks,
         lockedClipIds: latestDocument.locked_elements,
         assetKinds: incoming.map(asset => asset.kind),
         itemCount: incoming.length,
         canReplace: true,
-        pointerUs: intent.pointerUs,
+        pointerUs: bootstrappedEmpty ? 0 : intent.pointerUs,
         fpsNum: latestDocument.canvas.fps_num,
         fpsDen: latestDocument.canvas.fps_den,
         hasCoordinates: intent.hasCoordinates,

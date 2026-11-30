@@ -39,6 +39,19 @@ import { mediaRateIsPlayable } from "./media-rate.js";
  *  与导出侧 afade 同口径，语义见 audio-fade.ts。 */
 export interface SegmentAudioConfig { enabled: boolean; gainDb: number; fadeInUs?: number; fadeOutUs?: number }
 
+/** 判断合成器采样时是否需交换 UV 轴（P206/P212：原片 display_* 与 coded 宽高互换时交换；代理已烘焙方向，无需交换）。 */
+export function needsTextureAxisSwap(
+  geom: { width: number; height: number; display_width?: number; display_height?: number },
+  hasProxy: boolean,
+): boolean {
+  if (hasProxy) return false;
+  return geom.display_width !== undefined
+    && geom.display_height !== undefined
+    && geom.display_width === geom.height
+    && geom.display_height === geom.width
+    && geom.width !== geom.height;
+}
+
 /** 片段音频装备：worklet = 变速不变调（OLA 时域拉伸，M3-2.2 验收"声音变了"
  *  对齐项——交互预览 HTMLMediaElement preservesPitch 默认 true，合成预览
  *  playbackRate 直调变调）；legacy = playbackRate 直调（AudioWorklet 不可用
@@ -176,12 +189,15 @@ interface InputRig {
   /** H1/H3：MediaDecoder（webcodecs=DecodeWorker 包装；ffmpeg=decodeFrames 回调）。 */
   worker: MediaDecoder | null;
   /** 超时后降级重试：preferBackend=ffmpeg 的创建参数快照。 */
-  decoderRetry?: { ticket: string; width: number; height: number; cacheCapBytes: number; refreshTicket: () => Promise<string>; decodeFrames?: MediaDecoderFactoryInput["decodeFrames"] };
+  decoderRetry?: { ticket: string; codec?: string; width: number; height: number; cacheCapBytes: number; refreshTicket: () => Promise<string>; decodeFrames?: MediaDecoderFactoryInput["decodeFrames"] };
   /** 连续超时类失败计数（成功解码清零；≥2 才降级 FFmpeg——见 maybeFallBackToFfmpeg）。 */
   timeoutStrikes?: number;
   /** 当前是否落在 FFmpeg 降级路径（用于按冷却期**回退到 WebCodecs 快路径**，
    *  避免一次瞬时抖把整个输入永久钉死在 ~180ms/帧的 IPC 软解上）。 */
   preferFfmpeg?: boolean;
+  /** 是否因硬件/能力确定性原因锁定在 FFmpeg（首建即选 ffmpeg 或运行时 DECODE_FRAME_FORMAT_NULL），
+   *  锁定后禁止经 FFMPEG_RETRY_COOLDOWN_MS 冷却回切到 WebCodecs。 */
+  ffmpegLocked?: boolean;
   /** 进入 FFmpeg 路径的时刻（冷却期计时起点）。 */
   ffmpegSince?: number;
   /** 播放/seek 共用的环形簿记：槽位按 ringSeq 轮转，srcN=-1 表示空。 */
@@ -661,12 +677,7 @@ export class PreviewSession {
         // display matrix 换轴——用 IR geometry 判断（display_* 与 width/height
         // 互换即代表相差 90°）。
         const geom = input.geometry;
-        const planeSwapped = geom.display_width !== undefined
-          && geom.display_height !== undefined
-          && geom.display_width === geom.height
-          && geom.display_height === geom.width
-          && geom.width !== geom.height;
-        const texSwap = proxy ? false : planeSwapped;
+        const texSwap = needsTextureAxisSwap(geom, Boolean(proxy));
         return {
           inputId: input.input_id,
           sourceWidth: srcW,
@@ -763,9 +774,10 @@ export class PreviewSession {
               });
             }
           : undefined;
+        const decodeCodec = session.proxyDecodedAssets.has(input.asset_id) ? "auto" : (input.codec_string || "auto");
         const decoder = await factory.create({
           mediaUrl: visualTicket,
-          codec: "auto",
+          codec: decodeCodec,
           width: input.geometry.width,
           height: input.geometry.height,
           cacheCapBytes: rangeCacheBytes,
@@ -774,10 +786,16 @@ export class PreviewSession {
         }, signal);
         if (session.disposed || signal?.aborted) { decoder.dispose(); throw new DOMException("Session disposed", "AbortError"); }
         rig.worker = decoder;
+        if (decoder.backend === "ffmpeg") {
+          rig.preferFfmpeg = true;
+          rig.ffmpegLocked = true;
+          rig.ffmpegSince = performance.now();
+        }
         const usage = session.decodeUsageByInput.get(input.input_id);
         if (usage) usage.video_rig_created = true;
         rig.decoderRetry = {
           ticket: visualTicket,
+          codec: decodeCodec,
           width: input.geometry.width,
           height: input.geometry.height,
           cacheCapBytes: rangeCacheBytes,
@@ -837,6 +855,8 @@ export class PreviewSession {
       }
       for (const segment of ir.segments) {
         if (!audioByClip.get(segment.clip_id)?.enabled) continue;
+        const input = ir.inputs.find(item => item.input_id === segment.input_id);
+        if (!input?.has_audio) continue;
         // 装配时全局倍速恒为 1（setPlayRate 只在会话就绪后到来）——
         // effectiveRigSpeed 此时与段速相等，写法统一便于换率路径复用。
         session.audioRigs.set(segment.clip_id, makeAudioRig(session.effectiveRigSpeed(segment.speed_milli / 1000)));
@@ -1326,8 +1346,9 @@ export class PreviewSession {
     // 旧正则只认 timeout/watchdog/key frame ⇒ 该错误永不触发降级，用户看到的是
     // 「点播放后整个界面失去响应且无任何解释」。
     if (!/timeout|watchdog|key frame is required|DECODE_FRAME_FORMAT_NULL/i.test(message)) return false;
-    // 已在 FFmpeg 路径：超过冷却期允许一次回到 WebCodecs（快路径）的尝试。
+    // 已在 FFmpeg 路径：超过冷却期允许一次回到 WebCodecs（快路径）的尝试（确定性锁定除外）。
     if (rig.preferFfmpeg) {
+      if (rig.ffmpegLocked) return false;
       if (performance.now() - (rig.ffmpegSince ?? 0) < PreviewSession.FFMPEG_RETRY_COOLDOWN_MS) return false;
       const retry = rig.decoderRetry;
       const factory = this.decoderFactory;
@@ -1335,7 +1356,7 @@ export class PreviewSession {
       try {
         rig.worker?.dispose();
         rig.worker = await factory.create({
-          mediaUrl: retry.ticket, codec: "auto", width: retry.width, height: retry.height,
+          mediaUrl: retry.ticket, codec: retry.codec ?? "auto", width: retry.width, height: retry.height,
           cacheCapBytes: retry.cacheCapBytes, refreshTicket: retry.refreshTicket,
           decodeFrames: retry.decodeFrames, preferBackend: "webcodecs",
         });
@@ -1358,10 +1379,13 @@ export class PreviewSession {
     const factory = this.decoderFactory;
     if (!retry || !factory || !retry.decodeFrames) return false;
     try {
+      if (deterministic && retry.codec) {
+        factory.markCodecUnsupported?.(retry.codec);
+      }
       rig.worker?.dispose();
       rig.worker = await factory.create({
         mediaUrl: retry.ticket,
-        codec: "auto",
+        codec: retry.codec ?? "auto",
         width: retry.width,
         height: retry.height,
         cacheCapBytes: retry.cacheCapBytes,
@@ -1370,6 +1394,7 @@ export class PreviewSession {
         preferBackend: "ffmpeg",
       });
       rig.preferFfmpeg = true;
+      if (deterministic) rig.ffmpegLocked = true;
       rig.ffmpegSince = performance.now();
       return true;
     } catch {
@@ -1383,7 +1408,16 @@ export class PreviewSession {
       const factory = this.decoderFactory;
       if (!retry || !factory) return;
       const previousWorker = rig.worker;
-      const worker = await factory.create({ mediaUrl: retry.ticket, codec: "auto", width: retry.width, height: retry.height, cacheCapBytes: retry.cacheCapBytes, refreshTicket: retry.refreshTicket, decodeFrames: retry.decodeFrames }, this.lifetime.signal);
+      const worker = await factory.create({
+        mediaUrl: retry.ticket,
+        codec: retry.codec ?? "auto",
+        width: retry.width,
+        height: retry.height,
+        cacheCapBytes: retry.cacheCapBytes,
+        refreshTicket: retry.refreshTicket,
+        decodeFrames: retry.decodeFrames,
+        ...(rig.preferFfmpeg ? { preferBackend: "ffmpeg" as const } : {}),
+      }, this.lifetime.signal);
       if (this.disposed) { worker.dispose(); return; }
       rig.worker = worker;
       previousWorker?.dispose();
@@ -1440,7 +1474,8 @@ export class PreviewSession {
           // 旧实现把这类素材边界当故障：既刷「最近错误」横幅，又把它算进降级
           // 判据。改为向相邻帧各试一次，拿到就按请求位（srcN）入环——画面定格
           // 在端帧，播放继续，不产生错误状态。
-          if (/DECODE_FRAME_NOT_FOUND|no sample for frame/i.test(message)) {
+          const isEofBoundary = /DECODE_FRAME_NOT_FOUND|no sample for frame/i.test(message);
+          if (isEofBoundary) {
             for (const fallback of [srcN - 1, srcN + 1]) {
               if (fallback < 0) continue;
               if (this.disposed || epoch !== this.seekEpoch || generation !== rig.chainGeneration) break;
@@ -1452,8 +1487,14 @@ export class PreviewSession {
             }
           }
           if (!decoded!) {
-            if (this.disposed || !(await this.maybeFallBackToFfmpeg(rig, error))) throw error;
-            decoded = await this.decodeInput(rig, inputId, srcN);
+            if (this.disposed) throw error;
+            if (await this.maybeFallBackToFfmpeg(rig, error)) {
+              decoded = await this.decodeInput(rig, inputId, srcN);
+            } else if (isEofBoundary) {
+              throw new Error(`SOURCE_EOF: 输入 ${inputId} 在源帧 #${srcN} 处到达真实媒体结尾（已截短/缺帧）`);
+            } else {
+              throw error;
+            }
           }
         }
         const decodeMs = performance.now() - decodeStart;
@@ -2221,6 +2262,8 @@ export class PreviewSession {
       for (const segment of this.ir.segments) {
         const cfg = this.audioByClip.get(segment.clip_id);
         if (!cfg || !cfg.enabled || !mediaRateIsPlayable(this.effectiveRigSpeed(segment.speed_milli / 1000))) continue;
+        const input = this.ir.inputs.find(item => item.input_id === segment.input_id);
+        if (!input?.has_audio) continue;
         const startUs = segment.output_start_us ?? segment.timeline_start_us;
         if (startUs > tUs && startUs <= tUs + warmupHorizonUs) warmups.add(segment.clip_id);
       }
@@ -2228,6 +2271,8 @@ export class PreviewSession {
     for (const segment of this.ir.segments) {
       const cfg = this.audioByClip.get(segment.clip_id);
       if (!cfg || !cfg.enabled) continue;
+      const input = this.ir.inputs.find(item => item.input_id === segment.input_id);
+      if (!input?.has_audio) continue;
       const speed = segment.speed_milli / 1000;
       if (!mediaRateIsPlayable(this.effectiveRigSpeed(speed))) continue;
       const startUs = segment.output_start_us ?? segment.timeline_start_us;
@@ -2241,8 +2286,7 @@ export class PreviewSession {
       let rig = this.audioRigs.get(segment.clip_id);
       if (!rig) { rig = makeAudioRig(this.effectiveRigSpeed(speed)); this.audioRigs.set(segment.clip_id, rig); }
       // B15 流式分派：长素材走块（不触发整段解码；loader 窗口请求）
-      if (!rig.buffer && !rig.workletBuffer && this.useStreamingFor(
-          this.ir.inputs.find(item => item.input_id === segment.input_id))) {
+      if (!rig.buffer && !rig.workletBuffer && this.useStreamingFor(input)) {
         if (this.ensureStreamingWorklet(rig, this.assetOfRig(rig))) {
           const assetId = this.assetOfRig(rig);
           if (assetId) void this.streamLoader!.requestChunk(

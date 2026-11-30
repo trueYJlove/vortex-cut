@@ -131,7 +131,20 @@ export function SyntheticPreview(props: SyntheticPreviewProps): React.ReactEleme
   const lastReportWall = useRef<number>(0);
   const [, refreshOverlayViewport] = useState(0);
   const overlayViewport = useRef({ width: 0, height: 0 });
+  const overlayViewportSessionRef = useRef<PreviewSession | null>(null);
   const resizeSeekTimerRef = useRef<number>(0);
+  const syncSessionViewport = (session: PreviewSession, container: HTMLDivElement) => {
+    const rect = container.getBoundingClientRect();
+    if (rect.width > 2 && rect.height > 2) {
+      session.resize(rect.width, rect.height);
+      overlayViewport.current = { width: rect.width, height: rect.height };
+      overlayViewportSessionRef.current = session;
+      refreshOverlayViewport(version => version + 1);
+    } else {
+      overlayViewport.current = { width: 0, height: 0 };
+      overlayViewportSessionRef.current = null;
+    }
+  };
   // 预览框观察器：组件级单例（吸收路径早退不销毁，避免观察器泄漏）
   const boxObserverRef = useRef<ResizeObserver | null>(null);
   if (!boxObserverRef.current) {
@@ -146,15 +159,17 @@ export function SyntheticPreview(props: SyntheticPreviewProps): React.ReactEleme
       const height = rect?.height ?? 0;
       if (width > 2 && height > 2) {
         const previous = overlayViewport.current;
-        const changed = Math.abs(previous.width - width) > 0.5 || Math.abs(previous.height - height) > 0.5;
+        const sessionChanged = overlayViewportSessionRef.current !== session;
+        const changed = sessionChanged || Math.abs(previous.width - width) > 0.5 || Math.abs(previous.height - height) > 0.5;
         if (!changed) return;
         // A real backing-size change clears the compositor surface. Recompose the
         // held frame at the settled size; otherwise a paused viewer can stay black
         // because its old textures were evicted while the window was resized.
         session.resize(width, height);
         overlayViewport.current = { width, height };
+        overlayViewportSessionRef.current = session;
         refreshOverlayViewport(version => version + 1);
-        if (previous.width > 2 && previous.height > 2) {
+        if (!sessionChanged && previous.width > 2 && previous.height > 2) {
           window.clearTimeout(resizeSeekTimerRef.current);
           const redrawHeldFrame = (remainingAttempts: number) => {
             const active = sessionRef.current;
@@ -218,6 +233,7 @@ export function SyntheticPreview(props: SyntheticPreviewProps): React.ReactEleme
     if (sessionProjectRef.current !== projectId || proxyForceRebuild.current) {
       proxyForceRebuild.current = false;
       existing?.dispose(); existing = null; sessionRefLocal.current = null;
+      overlayViewportSessionRef.current = null;
       // C20c-1：外部帧源所有权在组件——项目切换一并释放（既有缺口闭合）
       frameSourceRef.current?.dispose?.(); frameSourceRef.current = null;
       frameManifestRef.current = null;
@@ -346,6 +362,7 @@ export function SyntheticPreview(props: SyntheticPreviewProps): React.ReactEleme
           if (existingSession) {
             existingSession.dispose();
             sessionRefLocal.current = null;
+            overlayViewportSessionRef.current = null;
             onSession?.(null);
           }
           frameSourceRef.current?.dispose?.();
@@ -379,6 +396,7 @@ export function SyntheticPreview(props: SyntheticPreviewProps): React.ReactEleme
           sessionRefLocal.current = session;
           onSession?.(session);
           sessionProjectRef.current = projectId;
+          syncSessionViewport(session, container);
           boxObserverRef.current?.observe(container);
           // C20-T2：字体已在装配头部并行预取；首窗就绪后再 seek（seekToFrame
           // 内部取窗 await 兜底同步——窗口未就绪时在此收敛）。
@@ -393,7 +411,7 @@ export function SyntheticPreview(props: SyntheticPreviewProps): React.ReactEleme
           if (stale()) return;
           ready = true;
           setLoad({ status: "ready", message: "" });
-          if (playing) session.play();
+          if (playbackActiveRef.current) session.play();
           return;
         }
         const payload = await window.desktop.getPreviewIr({
@@ -411,6 +429,7 @@ export function SyntheticPreview(props: SyntheticPreviewProps): React.ReactEleme
         }
         existing?.dispose();
         sessionRefLocal.current = null;
+        overlayViewportSessionRef.current = null;
         onSession?.(null);
         // 画布元素由会话自建（transferControlToOffscreen 每元素仅一次），
         // 后备缓冲随预览框（contain 居中，见 session.resize）；初始以 IR 画布尺寸起底
@@ -439,6 +458,7 @@ export function SyntheticPreview(props: SyntheticPreviewProps): React.ReactEleme
         sessionRefLocal.current = session;
         onSession?.(session);
         sessionProjectRef.current = projectId;
+        syncSessionViewport(session, container);
         boxObserverRef.current?.observe(container);
         const fontEntries = await (window.desktop.captionFontUrls
           ? window.desktop.captionFontUrls()
@@ -459,7 +479,7 @@ export function SyntheticPreview(props: SyntheticPreviewProps): React.ReactEleme
         if (stale()) return;
         ready = true;
         setLoad({ status: "ready", message: "" });
-        if (playing) session.play();
+        if (playbackActiveRef.current) session.play();
       } catch (error) {
         creating?.dispose();
         if (sessionRefLocal.current === creating) { sessionRefLocal.current = null; onSession?.(null); }
@@ -506,6 +526,7 @@ export function SyntheticPreview(props: SyntheticPreviewProps): React.ReactEleme
     window.clearTimeout(resizeSeekTimerRef.current);
     sessionRef.current?.dispose();
     sessionRef.current = null;
+    overlayViewportSessionRef.current = null;
     // C20c-1：外部帧源所有权在组件——卸载一并释放（既有缺口闭合）
     frameSourceRef.current?.dispose?.();
     frameSourceRef.current = null;

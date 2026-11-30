@@ -24,7 +24,7 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
-import { expectCurrentProject } from "./project-switcher";
+import { createProjectInDialog, openPreviewSettings, openProjectManagement } from "./project-switcher";
 
 // 与既有 spec 同一取法：playwright 不是本仓直接依赖，需从 @playwright/test 旁解析
 const require = createRequire(import.meta.url);
@@ -43,7 +43,7 @@ const REANCHOR_WINDOW_MS = Number(process.env.AIVS_P200_WINDOW_MS ?? 250);
 
 test(`P200 trace：reanchor → missingStuck 相关性（${label}）`, async () => {
   test.setTimeout(observeMs + 480_000);
-  if (!fixture || !existsSync(fixture)) throw new Error(`素材不存在：${fixture}`);
+  test.skip(!fixture || !existsSync(fixture), `缺少真实媒体夹具：${fixture || "(未设置 AIVS_P33_MEDIA)"}`);
   const dir = join(root, "test-results", `p200-${label}-${process.pid}-${Date.now()}`);
   await mkdir(join(dir, "user-data"), { recursive: true });
   const env = {
@@ -70,13 +70,8 @@ test(`P200 trace：reanchor → missingStuck 相关性（${label}）`, async () 
     await expect(page.getByText(/Core 已连接/)).toBeVisible({ timeout: 30_000 });
 
     const projectName = `P200 ${label} ${Date.now()}`;
-    await page.getByRole("button", { name: "切换项目" }).click();
-    await page.getByRole("listbox", { name: "选择项目" }).getByRole("menuitem", { name: "项目管理" }).click();
-    await page.getByLabel("新项目名称").fill(projectName);
-    await page.getByLabel("新建项目画布比例").selectOption("169");
-    await page.getByRole("button", { name: "创建项目" }).click();
-    await expectCurrentProject(page, projectName);
-    await page.keyboard.press("Escape");
+    await openProjectManagement(page);
+    await createProjectInDialog(page, projectName, "169");
     await expect(page.locator(".project-management-modal")).toHaveCount(0, { timeout: 10_000 });
 
     await page.getByRole("button", { name: "导入视频" }).click();
@@ -96,7 +91,8 @@ test(`P200 trace：reanchor → missingStuck 相关性（${label}）`, async () 
       const canvas = document.querySelector('canvas[aria-label="时间线画布"]') as HTMLCanvasElement;
       if (!canvas) throw new Error("timeline canvas missing");
       const rect = canvas.getBoundingClientRect();
-      const targetY = Math.min(112, rect.height - 8);
+      const head = document.querySelector('.timeline-track-head[data-track-id="V1"]')?.getBoundingClientRect();
+      const targetY = head && head.height > 0 ? head.top + head.height / 2 - rect.top : Math.min(112, rect.height - 8);
       const projects = await window.desktop.listProjects({ limit: 100 });
       const hit0 = projects.items.find(item => item.name === project);
       const list = await window.desktop.listAssets({ project_id: hit0!.project_id, limit: 100 });
@@ -114,7 +110,9 @@ test(`P200 trace：reanchor → missingStuck 相关性（${label}）`, async () 
       return doc.clips.some(clip => clip.track_id === "V1" && clip.asset_kind === "video");
     }, projectName), { timeout: 60_000, intervals: [500] }).toBeTruthy();
 
+    await openPreviewSettings(page);
     await page.getByLabel("预览比例").selectOption("169");
+    await page.keyboard.press("Escape");
     await expect(page.locator(".synthetic-metrics")).toBeVisible({ timeout: 180_000 });
 
     // __TRACE 必须先初始化为数组（worker trace 落点用 ?.push，未初始化即丢弃）

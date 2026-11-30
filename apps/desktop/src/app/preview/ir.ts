@@ -26,6 +26,8 @@ export interface IrInput {
   /** P203：该输入是否为 HDR 素材（Core 侧由 ffprobe 的 color_transfer 判定）。
    *  **默认 false**：老 IR 或非视频输入没有该字段，按 SDR 处理（保守，不误报）。 */
   hdr?: boolean;
+  /** P216：ffprobe 推导的 RFC 6381 codec string（缺项或非视觉输入省略）。 */
+  codec_string?: string | null;
 }
 
 /** 视频素材可以只作音源；asset_kind 描述来源，video_required 描述解码用途。 */

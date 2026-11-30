@@ -47,6 +47,7 @@ A1  音频轨（audio）                   ┘
 - **滚轮策略**：`Ctrl+滚轮` 以光标为锚缩放；普通滚轮纵向滚动（纵向未溢出时横向平移）；`Shift` / 触摸板横向滑动横向平移。
 - **拖拽与播放头**：单片段拖动时本体实时跟随鼠标并按目标轨钳制不重叠；组移动保留半透明 ghost；鼠标在空白位置按住即可拖动播放头，`Shift+拖拽` 保留框选。
 - **波形与缩略图**：音频波形占比三档（100%/60%/30%）持久化至 `vortex-cut.timeline.prefs.v1`；视频缩略图优先走素材级 Filmstrip Sprite（见 [`preview-and-rendering.md`](preview-and-rendering.md) §3）。
+- **工作区与轨道视觉基线**：编辑工作区采用左栏素材库纵贯全高、右列垂直堆叠「预览 + 属性」与时间线的双栏布局；轨头列底色 `--bg-panel`、轨头行 `--tl-row`（选中 `--tl-lane-on`）与画布泳道带同步保持 2px 缝隙可读；标尺顶部无额外内容范围粗线；片段选中框采用纯描边透明底；缩略图运行时兜底保持 `±400px` 视口余量、同素材 busy 重排队不丢弃，且连续 3 次帧级失败自动降级为 `video` seek 兜底。
 - **进行中对齐计划**：完整视觉/交互/功能/性能对齐详见 [`../plans/P235_OPENFILM_TIMELINE_PARITY_PLAN.md`](../plans/P235_OPENFILM_TIMELINE_PARITY_PLAN.md)。
 
 ---
@@ -161,3 +162,19 @@ A1  音频轨（audio）                   ┘
 - **B. 卡点（`beat_sync`）**：未分析显示「分析节拍」按钮 → 轮询就绪（BPM / 拍数）→ 干跑采纳后切点落节拍（听感对拍）；无音轨显示「无法检出节拍」且可重试；素材变更显示需重分析。
 - **C. L/J Cut（`lj_cut`）**：已转录显示「ASR 词级转录 ✓」；未转录引导先转录；自动/手动 J（提前 300–500ms 入声）/L（延后）预览听感正确。
 - **D. 通用**：外部修改时间线触发基线漂移提示并禁用采纳；已采纳提案不可重复采纳；全程零 egress。
+
+---
+
+## 6. 媒体替换、统一时长上下界与未知边界（P235-R1 / R2）
+
+- **统一微秒时长边界（`100ms` – `Number.MAX_SAFE_INTEGER` µs）**：Core、`packages/contracts`（`isTimelineClip`、`insert_asset_clip`、`trim_clip`、`set_clip_source_window`、`set_image_duration`）与 Desktop `PropertyPanels.tsx` 统一采用 `100ms`（`100_000` µs）下限与 `Number.MAX_SAFE_INTEGER`（`9_007_199_254_740_991` µs）整数安全上限；移除图片与 Clip 原 `30s` 上限限制（注：`shot_requirement` 分镜拼装专用契约仍保留其独立 30s 业务约束）。
+- **无音轨视频替换音频目标（`replace_clip_source`）**：音频轨接收 `audio` 或任意 `video` 素材（不要求存在源音轨）；无音轨视频仍保留音频 Clip 语义（`asset_kind="audio"`、`audio.enabled=true`，允许 `set_audio` 调节增益/淡变与 `trim_clip` / `set_speed` / `undo`），`RenderPlanCompiler` 与终态校验器放行，`FFmpeg` 直接跳过无效 `-i` 并以 `anullsrc` 产出等长静音；Desktop `TimelineCanvas` 对 `has_audio === false` 跳过波形请求并显示空带，`PreviewSession` 跳过音频 Rig 创建及 PCM 分块流式请求（详见 [`preview-and-rendering.md`](preview-and-rendering.md#43-流需求隔离与-audio-only-零视觉解码护栏p235-r2)）。
+- **未知有限时长与真实提前 EOF**：源 `media_info.duration_us` 缺失或 `0` 时，`replace_clip_source`、`trim_clip`、`set_clip_source_window` 与终态文档校验均以 `[0, round_half_up(target_duration × speed)]` 暂定源区间（受 `100ms` 下限与统一安全整数上限约束）；Desktop 拖入替换预览（`resolveTimelineAssetDropIntent` `zone="center"`）将虚线框对齐目标起点并使用目标/截短时长。权威渲染/导出（`ffmpeg.py`）对未知或短于源窗口的视频以 `tpad` 补黑、起点已越过真实 EOF 时走全黑/静音占位，保证成片满足 `validate_rendered_media`（`±83ms`）；实时预览（`PreviewSession`）在 `±1` 邻帧兜底后仍缺帧时抛出统一 `SOURCE_EOF:` 边界反馈而不误降级解码后端。
+
+---
+
+## 7. 转场来源事实、终态投影与历史身份迁移（P235-R3）
+
+- **片段来源事实（`set_clip_transition_facts` / `set_audio`）**：画面转场来源事实存于片段字段（`picture_fade_in_us`、`picture_fade_out_us`、`move_in`、`move_out`），音频淡变沿用 `audio.fade_in_us` / `fade_out_us`。显式调用 `set_clip_transition_facts` 时严格校验非负安全整数、预置动画枚举及淡入+淡出之和不超过片段时长；而在 `split_clip` / `split_edit` / `split_timeline_clips`、`_overwrite_track_range`、`trim_clip`、`set_clip_source_window`、`set_speed`、`set_image_duration` 与 `replace_clip_source` 缩短或拆分片段时自动保留入/出归属并钳制到剩余有效时长，`replace_clip_source` 为纯音频目标时清理画面转场字段。
+- **单一终态布局投影（`_project_active_transitions`）**：在每批 `TimelinePatch` 执行完毕与孤立链接清理之后、最终校验之前，以及 `TimelineService.get_state` / `RenderPlanCompiler` 中基于最终布局纯函数投影 `active_transitions[]`（涵盖同轨相贴 `dip-black` / `dip-white`、跨轨重叠 `dissolve` / `crossfade` / `move`、`rest_clip_id` 识别及链接音画去重）；Timeline、`PreviewRenderIr`、`FFmpeg` 导出与 Desktop 几何标记/编辑器（`geometry.ts` / `active-transition-edit.ts`）共用该投影结果（`PreviewRenderIr` 与 `FFmpeg` 对未实现的 `move` / `dip-white` 保持 fail-closed 拒绝静默降级）。来源事实在条件破坏时保留于片段但投影条目休眠，恢复合法布局后可重新激活。
+- **兼容转场固定配对身份与迁移 45（`database_v45.py`）**：旧显式 `TimelineTransition`（`add_transition` / `update_transition` / `remove_transition`）强制固定 `incoming_clip_id: string | null`，拆分手继仅重映射 `after_clip_id` 至右半、不重绑未来新后继；失效兼容转场在 `RenderPlanCompiler` 与时间线标记保持休眠，不参与渲染时长计算也不阻断覆盖或移动操作。读取历史 Revision 与 Draft 时统一将缺失的 `incoming_clip_id` 归一化为 `null`；SQLite 迁移 v45（`timeline_transition_backfill_log`）仅从不可变创建修订链或不可变 `timeline_patch_proposals` 快照唯一确认创建当时同轨邻接视觉后继并回填，禁止按迁移时当前布局猜测，无法唯一追溯者落库 `null` 并持续休眠。

@@ -24,6 +24,7 @@ import { dirname, join, resolve } from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { test } from "@playwright/test";
+import { createProjectInDialog, openPreviewSettings, openProjectManagement } from "./project-switcher";
 
 const require = createRequire(import.meta.url);
 const playwright = require(require.resolve("playwright", { paths: [dirname(require.resolve("@playwright/test"))] })) as { _electron: { launch: (o: Record<string, unknown>) => Promise<any> } };
@@ -77,12 +78,8 @@ test(`probe: ${label}`, async () => {
     mark("app ready");
 
     const projectName = `Probe ${label}`;
-    await page.getByRole("button", { name: "切换项目" }).click();
-    await page.getByRole("listbox", { name: "选择项目" }).getByRole("menuitem", { name: "项目管理" }).click();
-    await page.getByLabel("新项目名称").fill(projectName);
-    await page.getByLabel("新建项目画布比例").selectOption("169");
-    await page.getByRole("button", { name: "创建项目" }).click();
-    await page.keyboard.press("Escape");
+    await openProjectManagement(page);
+    await createProjectInDialog(page, projectName, "169");
     mark("project created");
 
     await page.getByRole("button", { name: "导入视频" }).click();
@@ -100,7 +97,8 @@ test(`probe: ${label}`, async () => {
       const hit = list.items.find(item => item.asset.display_name === name)!;
       const transfer = new DataTransfer();
       transfer.setData("application/x-vortex-cut-asset", hit.asset.asset_id);
-      const y = rect.top + Math.min(112, rect.height - 8);
+      const head = document.querySelector('.timeline-track-head[data-track-id="V1"]')?.getBoundingClientRect();
+      const y = head && head.height > 0 ? head.top + head.height / 2 : rect.top + Math.min(112, rect.height - 8);
       canvas.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: transfer, clientX: rect.left + 200, clientY: y }));
       canvas.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer, clientX: rect.left + 200, clientY: y }));
     }, { name: assetName, project: projectName });
@@ -127,7 +125,9 @@ test(`probe: ${label}`, async () => {
       await page.waitForTimeout(3000);
     }
 
+    await openPreviewSettings(page);
     await page.getByLabel("预览比例").selectOption("169");
+    await page.keyboard.press("Escape");
     mark("ratio set");
     // P204 诊断：把 worker 的 sample_index_built 原样打印出来
     const idx = await page.evaluate(() => {

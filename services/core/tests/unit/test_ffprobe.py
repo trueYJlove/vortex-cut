@@ -106,4 +106,48 @@ def test_probe_helpers_handle_missing_values(tmp_path: Path) -> None:
         path,
     )
     assert result["video_streams"][0]["rotation"] == 0
+    assert result["video_streams"][0]["codec_string"] is None
     assert result["audio_streams"][0]["sample_rate"] == 0
+
+
+@pytest.mark.parametrize(
+    ("stream", "expected"),
+    [
+        ({"codec_name": "h264", "profile": "High", "level": 40}, "avc1.640028"),
+        ({"codec_name": "h264", "profile": "Constrained Baseline", "level": 31}, "avc1.42e01f"),
+        ({"codec_name": "h264", "profile": "Main", "level": 41}, "avc1.4d4029"),
+        ({"codec_name": "h264", "profile": "High 10", "level": 51}, "avc1.6e0033"),
+        ({"codec_name": "hevc", "profile": "Main", "level": 120, "codec_tag_string": "hvc1"}, "hvc1.1.6.L120.B0"),
+        (
+            {"codec_name": "hevc", "profile": "Main 10", "level": 150, "codec_tag_string": "hvc1", "pix_fmt": "yuv420p10le"},
+            "hvc1.2.4.L150.B0",
+        ),
+        ({"codec_name": "hevc", "profile": "Main 10", "level": 120, "codec_tag_string": "hev1"}, "hev1.2.4.L120.B0"),
+        ({"codec_name": "av1", "profile": "Main", "level": 8, "pix_fmt": "yuv420p"}, "av01.0.08M.08"),
+        ({"codec_name": "av1", "profile": "Main", "level": 13, "pix_fmt": "yuv420p10le"}, "av01.0.13M.10"),
+        ({"codec_name": "hevc", "profile": None, "level": 120}, None),
+        ({"codec_name": "hevc", "profile": "Main", "level": -99}, None),
+        ({"codec_name": "prores", "profile": "HQ", "level": 0}, None),
+    ],
+)
+def test_build_codec_string_and_normalize_probe(tmp_path: Path, stream: dict, expected: str | None) -> None:
+    assert ffprobe.build_codec_string(stream) == expected
+    path = tmp_path / "sample.mp4"
+    path.write_bytes(b"x")
+    normalized = normalize_probe(
+        {
+            "format": {"format_name": "mp4", "duration": "1.0"},
+            "streams": [{
+                "index": 0,
+                "codec_type": "video",
+                "width": 1920,
+                "height": 1080,
+                **stream,
+            }],
+        },
+        path,
+    )
+    v = normalized["video_streams"][0]
+    assert v["codec_string"] == expected
+    if expected is None and stream.get("level") == -99:
+        assert v["level"] is None

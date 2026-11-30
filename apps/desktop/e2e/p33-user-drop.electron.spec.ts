@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
-import { expectCurrentProject } from "./project-switcher";
+import { createProjectInDialog, openPreviewSettings, openProjectManagement, parseSmpteTimecodeUs } from "./project-switcher";
 
 /**
  * P33 用户原素材 App 内丢帧复测（真机合成预览路径）。
@@ -80,13 +80,8 @@ test(`P33 App 内丢帧复测：${label}`, async () => {
     page.on("console", msg => { if (msg.type() === "error") console.log(`[p33drop:console-error] ${msg.text().slice(0, 300)}`); });
 
     // 建项目（16:9 画布，与用户真机预览 960x540 一致）
-    await page.getByRole("button", { name: "切换项目" }).click();
-    await page.getByRole("listbox", { name: "选择项目" }).getByRole("menuitem", { name: "项目管理" }).click();
-    await page.getByLabel("新项目名称").fill(projectName);
-    await page.getByLabel("新建项目画布比例").selectOption("169");
-    await page.getByRole("button", { name: "创建项目" }).click();
-    await expectCurrentProject(page, projectName);
-    await page.keyboard.press("Escape");
+    await openProjectManagement(page);
+    await createProjectInDialog(page, projectName, "169");
     await expect(page.locator(".project-management-modal")).toHaveCount(0, { timeout: 10_000 });
 
     // 导入素材
@@ -107,7 +102,8 @@ test(`P33 App 内丢帧复测：${label}`, async () => {
       const canvas = document.querySelector('canvas[aria-label="时间线画布"]') as HTMLCanvasElement;
       if (!canvas) throw new Error("timeline canvas missing");
       const rect = canvas.getBoundingClientRect();
-      const targetY = Math.min(112, rect.height - 8);
+      const head = document.querySelector('.timeline-track-head[data-track-id="V1"]')?.getBoundingClientRect();
+      const targetY = head && head.height > 0 ? head.top + head.height / 2 - rect.top : Math.min(112, rect.height - 8);
       const projects = await window.desktop.listProjects({ limit: 100 });
       const hit0 = projects.items.find(item => item.name === project);
       const list = await window.desktop.listAssets({ project_id: hit0!.project_id, limit: 100 });
@@ -126,7 +122,9 @@ test(`P33 App 内丢帧复测：${label}`, async () => {
     }, projectName), { timeout: 60_000, intervals: [500] }).toBeTruthy();
 
     // 比例钉到 16:9（用户真机指标条画布 = 960x540）
+    await openPreviewSettings(page);
     await page.getByLabel("预览比例").selectOption("169");
+    await page.keyboard.press("Escape");
 
     const readMetrics = () => page.evaluate(() => (window as unknown as { __aivsPreviewMetrics?: Record<string, unknown> }).__aivsPreviewMetrics ?? null);
     // B13-R R3 的「长素材解码驻留预警」复用 lastError 字段承载，但它是**不阻断**的
@@ -154,11 +152,7 @@ test(`P33 App 内丢帧复测：${label}`, async () => {
     const expectedFrames = Math.round((totalUs / 1e6) * 30);
     console.log(`[p33drop] ${label} totalUs=${totalUs} expectedFrames≈${expectedFrames}`);
 
-    const parseTcUs = (text: string) => {
-      const parts = text.split(":").map(Number);
-      if (parts.length !== 4 || parts.some(Number.isNaN)) return null;
-      return ((parts[0]! * 3600 + parts[1]! * 60 + parts[2]!) * 1_000_000) + Math.round(parts[3]! * 1_000_000 / 30);
-    };
+    const parseTcUs = (text: string) => parseSmpteTimecodeUs(text, 30);
     const readTc = () => page.locator(".playback-bar .tc b").innerText();
     // 逐秒排空 editorPerf 事件环（容量 4096，60s 播放会绕圈）：排空式累积
     // 保留全量时间线——丢帧跳变点附近能看到主线程 long_task / 解码 / 上传实况。

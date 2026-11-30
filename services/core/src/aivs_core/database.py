@@ -42,6 +42,7 @@ from .database_v41 import V41_SQL
 from .database_v42 import V42_SQL
 from .database_v43 import V43_SQL
 from .database_v44 import V44_SQL
+from .database_v45 import V45_SQL, backfill_legacy_transition_identities
 from .performance import measured
 
 
@@ -97,6 +98,7 @@ V41_VERSION = "v41"
 V42_VERSION = "v42"
 V43_VERSION = "v43"
 V44_VERSION = "v44"
+V45_VERSION = "v45"
 V1_SQL = """
 CREATE TABLE IF NOT EXISTS media_inputs (
   id TEXT PRIMARY KEY, path TEXT NOT NULL, display_name TEXT NOT NULL,
@@ -975,6 +977,7 @@ MIGRATIONS: dict[str, str] = {
     V42_VERSION: V42_SQL,
     V43_VERSION: V43_SQL,
     V44_VERSION: V44_SQL,
+    V45_VERSION: V45_SQL,
 }
 _MIGRATION_SQL_CHECKSUMS: dict[str, str] = {
     sql: hashlib.sha256(sql.encode("utf-8")).hexdigest() for sql in MIGRATIONS.values()
@@ -1057,6 +1060,12 @@ class Database:
                         statements = self._v23_statements(db, statements)
                     for statement in statements:
                         db.execute(statement)
+                    if version == V45_VERSION:
+                        backfill_legacy_transition_identities(db, utc_now())
+                        if db.execute("PRAGMA foreign_key_check").fetchall():
+                            raise MigrationError("v45 迁移后外键检查失败")
+                        if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                            raise MigrationError("v45 迁移后完整性检查失败")
                     db.execute(
                         "INSERT INTO schema_migrations(version, applied_at, checksum) "
                         "VALUES (?,?,?)",

@@ -3,7 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { copyFile, mkdir, stat, writeFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
-import { expectCurrentProject, selectProject } from "./project-switcher";
+import { expectCurrentProject, openPreviewSettings, selectProject } from "./project-switcher";
 
 const require = createRequire(import.meta.url);
 const playwright = require(require.resolve("playwright", { paths: [dirname(require.resolve("@playwright/test"))] })) as { _electron: { launch: (options: Record<string, unknown>) => Promise<any> } };
@@ -58,7 +58,9 @@ test("1C-Render 真实 Electron 权威预览、Artifact Ticket 与最终导出",
     // 它出现即证明 renderer 拿到了带片段的 Revision，而非仍在空窗期。
     await expect(page.locator(".timeline-a11y-clips button[aria-label^='Clip ']").first()).toBeAttached({ timeout: 30_000 });
     await expect(page.getByRole("button", { name: "生成权威预览" })).toBeEnabled({ timeout: 30_000 });
+    await openPreviewSettings(page);
     await page.getByLabel("编码模式").selectOption("software");
+    await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "生成权威预览" }).click();
     const preview = await expect.poll(async () => page.evaluate(async projectId => {
       const jobs = await window.desktop.listJobs({ project_id: projectId as never, limit: 100 });

@@ -194,4 +194,39 @@ describe("C20c-2 v2 缓存窗口迁移（manifest_id 相等 = 同投影）", () 
     expect(windowMock().mock.calls[3]![0].start_frame).toBe(300);
     expect(props.onFallback).not.toHaveBeenCalled();
   });
+
+  it("代理就绪触发整会话重建时，新会话立刻按容器尺寸 resize（即使容器尺寸未变、ResizeObserver 未再触发）", async () => {
+    stubDesktopV2();
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({
+      width: 640,
+      height: 360,
+      top: 0,
+      left: 0,
+      right: 640,
+      bottom: 360,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+    const props = { ...baseProps(), proxyEpoch: 0, playing: false };
+    const { rerender } = render(<SyntheticPreview {...props} />);
+    await waitFor(() => expect(ScriptedWorker.instances.length).toBe(2));
+
+    const isCompositorWorker = (worker: ScriptedWorker) =>
+      worker.messages.some(message => message.type === "init" && "ringDepth" in message);
+    const hasViewportResize = (worker: ScriptedWorker) =>
+      worker.messages.some(message => message.type === "resize" && message.backingWidth > 2 && message.backingHeight > 2);
+
+    const initialCompositor = ScriptedWorker.instances.find(isCompositorWorker);
+    expect(initialCompositor).toBeTruthy();
+    await waitFor(() => expect(hasViewportResize(initialCompositor!)).toBe(true));
+
+    rerender(<SyntheticPreview {...props} proxyEpoch={1} />);
+    await waitFor(() => expect(ScriptedWorker.instances.length).toBe(4));
+
+    const rebuiltCompositor = ScriptedWorker.instances.slice(2).find(isCompositorWorker);
+    expect(rebuiltCompositor).toBeTruthy();
+    await waitFor(() => expect(hasViewportResize(rebuiltCompositor!)).toBe(true));
+    expect(props.onFallback).not.toHaveBeenCalled();
+  });
 });

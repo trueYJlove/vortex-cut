@@ -178,29 +178,28 @@ test("音频淡变：面板设淡入 → 真实导出 → 首/中 RMS 比 → �
     await ensureProject(page, projectName);
     await expect(page.getByRole("button", { name: /Clip 1 video/ })).toBeVisible({ timeout: 60_000 });
 
-    // 选中片段 → 「音频」页签
-    await page.locator(".preview-frame").click();
+    // 选中片段 → 默认「属性」页签「淡入淡出」分组
+    await page.getByRole("button", { name: /Clip 1 video/ }).press("Enter");
     const panel = page.locator('fieldset.pp-panel[aria-label="片段属性"]');
     await expect(panel).toBeVisible({ timeout: 15_000 });
-    await panel.getByRole("tab", { name: /^音频/ }).click();
-    const fadeInSlider = panel.getByRole("slider", { name: "淡入时长" });
-    await expect(fadeInSlider).toBeVisible({ timeout: 15_000 });
+    const fadeInInput = panel.getByLabel("淡入时长");
+    await expect(fadeInInput).toBeVisible({ timeout: 15_000 });
 
-    // ── 1. 面板设淡入 1.5s（fill = 拖动滑杆；pointerup = 松手提交，与真实手势同一路径）──
+    // ── 1. 面板设淡入 1.5s（fill + Enter 提交）──
     expect(await readFadeInUs(page, projectId)).toBe(0);
-    await expect(fadeInSlider).toHaveValue("0");
-    await fadeInSlider.fill("1.5");
-    await fadeInSlider.dispatchEvent("pointerup");
+    await expect(fadeInInput).toHaveValue(/^0(?:\.0+)?$/);
+    await fadeInInput.fill("1.5");
+    await fadeInInput.press("Enter");
     await expect.poll(async () => readFadeInUs(page, projectId), { timeout: 30_000 }).toBe(1_500_000);
     await page.screenshot({ path: join(run, "10-fade-in-set.png"), fullPage: true });
 
     // ── 2. 真实导出（淡入 1.5s）─────────────────────────────────────────
     await exportAs(page, projectId, "fade-export.mp4", fadeExport);
 
-    // ── 3. 面板把淡入拖回 0 ────────────────────────────────────────────
-    await expect(fadeInSlider).toHaveValue("1.5");
-    await fadeInSlider.fill("0");
-    await fadeInSlider.dispatchEvent("pointerup");
+    // ── 3. 面板把淡入归零 ────────────────────────────────────────────
+    await expect(fadeInInput).toHaveValue(/^1\.50?$/);
+    await fadeInInput.fill("0");
+    await fadeInInput.press("Enter");
     await expect.poll(async () => readFadeInUs(page, projectId), { timeout: 30_000 }).toBe(0);
     await page.screenshot({ path: join(run, "20-fade-cleared.png"), fullPage: true });
 

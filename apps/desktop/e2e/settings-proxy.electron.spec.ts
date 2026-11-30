@@ -41,13 +41,13 @@ test("设置流：持久化代理随 sidecar 启动透传，重启内核后生�
 
     // 2) settings:get 两态：生效=保存=custom，无待生效更改。
     const cold = await page.evaluate(() => window.desktop.getSettings());
-    expect(cold.saved).toEqual({ proxy_mode: "custom", provider_proxy: "http://127.0.0.1:10809" });
-    expect(cold.effective).toEqual({ proxy_mode: "custom", provider_proxy: "http://127.0.0.1:10809" });
+    expect(cold.saved).toMatchObject({ proxy_mode: "custom", provider_proxy: "http://127.0.0.1:10809" });
+    expect(cold.effective).toMatchObject({ proxy_mode: "custom", provider_proxy: "http://127.0.0.1:10809" });
     expect(cold.pending_restart).toBe(false);
 
     // 3) 保存 direct：pending_restart 翻转；设置 UI 状态行如实呈现（DESK-3）。
     const saved = await page.evaluate(() => window.desktop.setSettings({ proxy_mode: "direct", provider_proxy: null }));
-    expect(saved).toEqual({ proxy_mode: "direct", provider_proxy: null });
+    expect(saved).toMatchObject({ proxy_mode: "direct", provider_proxy: null });
     const pending = await page.evaluate(() => window.desktop.getSettings());
     expect(pending.saved.proxy_mode).toBe("direct");
     expect(pending.effective.proxy_mode).toBe("custom");
@@ -57,6 +57,7 @@ test("设置流：持久化代理随 sidecar 启动透传，重启内核后生�
     // 这里按 role + 精确名称定位页脚那颗「应用设置」按钮（App.tsx:2697 → setSettingsOpen）。
     await page.getByRole("button", { name: "设置", exact: true }).click();
     await expect(page.locator("#settings-title")).toBeVisible({ timeout: 30_000 });
+    await page.getByRole("navigation", { name: "设置分区" }).getByRole("button", { name: "网络代理" }).click();
     // 重启前生效仍是 custom（保存的 direct 待重启生效）——两态行如实呈现差异。
     await expect(page.locator(".settings-effective")).toContainText("自定义代理 · http://127.0.0.1:10809");
     await expect(page.locator(".settings-effective")).toContainText("有已保存未生效的更改");

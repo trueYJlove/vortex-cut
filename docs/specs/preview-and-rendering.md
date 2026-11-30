@@ -32,6 +32,7 @@
   - `contracts` `isTimelineClip` 放宽为校验 `track_id` 存在于 `tracks` 且 `kind` 与 `asset_kind` 兼容，移除图片仅 `"V1"` 限定（不改 `PROTOCOL_VERSION`）。
   - 冻结裁决 Q1–Q5：「适应」比例取最上层视觉轨首片段；copy/cut/paste 快照扩展至全视觉轨；`changePreviewRatio` 批量改全视觉轨 `blurred_background` 为 `crop_fill`；保留 `V1` 行高 `MAIN_TRACK_H`；转场不跨轨。
   - 隐藏视觉轨：不入帧 `layers`，保留时间线尾长，隐藏段不触发整条预览回退。
+  - **权威端统一盒护栏（A2/A4/A5 对齐）**：基底轨（最下层视觉轨；缺 `track_index` 时回退 `V1`）短于上层视觉轨终点时以黑底画布承接 `[vcat]`（并按需延长 `[acat]`）避免上层截断；带 `mask`/`keying` 或内容盒 `transform` 的基底段在基底槽输出黑帧、仅在 `_pip_overlay_chain` 单绘一次（杜绝双绘重影与蒙版/抠像失效）；`_pip_overlay_chain` 与 IR `_layer_entry` 同式消费静态 `transform.opacity` 与 `keyframes`（`position` / `rotate` / `opacity`）；A2 逐像素对拍由 `services/core/tests/integration/test_p231_a2_pixel_parity_real.py` 锁定（`dx=0, dy=0`、PSNR 与盒边界验证）。
 
 ### 1.3 验收标准（A1–A11）
 
@@ -65,6 +66,7 @@
 - **蒙版与抠像（双端 shader / FFmpeg `rgba-geq` 同式）**：
   - `effects.mask`：`ellipse` 硬边 `clamp(1−d)`、`rect` 硬边 `clamp(1−norm)`、`linear` 软边 `clamp(0.5 + ux/(feather·pw))`，`feather` 将过渡带收进边界内侧 `[1−feather, 1]`；支持 `rotation`（角度）与 `invert`。
   - `effects.keying`：`dist01 = RGB欧氏距离 / (255·√3)`，`≤ similarity` 全透明、`≥ similarity+blend` 全不透明、中间线性；`mask × keying` 相乘。
+- **显示方向与竖拍旋转（P206）**：`ffprobe` 扫描完整 `side_data_list` 归一化 `rotation`（含 `-90→270`）；`frame_decode` 加 `-noautorotate` 保证 NV12 平面行宽不花屏；IR `inputs[].geometry` 携带 `display_width/display_height/rotation` 供布局铺满画布；Desktop 合成器按 `needsTextureAxisSwap` 仅对未烘焙原片交换采样 UV 轴（代理已 autorotate 烘焙则不换轴）；权威渲染 `_pip_overlay_chain` 同口径按 `rotation ∈ {90, 270}` 换轴算内容盒（`test_rotation_regression.py`、`test_frame_decode_rotation.py` 与 `rotation-portrait-fill.test.ts` 锁定）；画布比例以项目画布为唯一真源（2026-11-18 已取消「适应」跟随素材）。
 
 ### 2.3 双端一致性度量与已知系统差红线
 
@@ -84,6 +86,7 @@
   - `params`：`{ step_ms }`——对齐 `1 · 2 · 2.5 · 5 × 10^n ms` 阶梯档位（覆盖 ≤ 2.5× 稀疏）。
   - `sprite`：单列 JPEG，格宽固定 `160px`，格高按显示宽高比计算；元数据 JSON `{ step_ms, cell_w, cell_h, count, duration_us }`。
 - **跨端协作**：`contracts` `JobKind` 含 `"filmstrip"`（不动 `PROTOCOL_VERSION`）；Desktop `performance-ipc` 提供 `filmstrip:media`，`ThumbnailLoader` 优先查 `SpriteFrameSource`，跨档位后台重抽期间由旧档位 sprite 兜底，永不空格。
+- **调度与轮询**：`job_scheduler` 将 `filmstrip` 登记为 light 资源、priority 3（低于用户正在看的波形，与 proxy 同档；未登记会按 unknown 保守独占 heavy 槽挡住导出）；Desktop `loadFilmstripsOnce` 每个素材只发一路请求，未就绪时按 `SPRITE_RETRY_BACKOFF_MS`（250ms 起、最多 10 档）退避重试，作业 failed 或 `MEDIA_NO_VIDEO` 时立即放弃并负缓存；`step_ms` 由 `thumbnailStepMs(THUMB_CELL_PX(80px) / pps × 速度)` 单一来源按 1·2·2.5·5×10ⁿ 阶梯取整（与 Core `ladder_step_ms` 同表）。
 
 ---
 
@@ -106,3 +109,34 @@
    - FFmpeg `reverse` 滤镜将单段全部解码帧驻留内存（实测极易触发 OOM）；不实施高风险分块倒放实验，改为交付**内存预算护栏 + 显式错误码**，超预算倒放明确失败并提示可操作文案；合成预览对倒放维持 `PREVIEW_IR_UNSUPPORTED`（UI 回退交互预览）。
 4. **L8 解码表面池全局自适应预算（`decode-worker.worker.ts`）**：
    - `heldFrameCount()` 统一统计持有窗 + GOP 锚 + LRU 缓存；安全水位上限锁定为 `8`（跨 H.264/HEVC 素材避免表面池占满永久停摆），检测到「静默 + `dq > 0`」时 `shrinkForBackpressure()` 立刻减容让出表面并冻结上调。相关 E2E 回归（`p33-seek-play.electron.spec.ts`）跟踪状态见 [`../BACKLOG.md`](../BACKLOG.md#p194)。
+
+### 4.3 流需求隔离与 `audio-only` 零视觉解码护栏（P235-R2）
+
+- **流需求真源（`video_required` / `audio_required`）**：`RenderPlan` 与 `PreviewRenderIr`（`IR_PROJECTOR_VERSION`）对每条输入显式标记 `video_required` / `audio_required`；`asset_kind === "audio"`（包括作为音频轨源使用的视频文件）固定 `video_required = false`。
+- **`resolution="original"` 分辨率归属**：Core `_project_plan` / 规划期仅对 `video_required = true` 且可见的输入探测源分辨率，`audio-only` 的 4K 视频不参与 `resolution="original"` 画布尺寸判定。
+- **Desktop 运行时零视觉/零误解码隔离**：
+  - `PreviewSession.assemble()` 通过 `inputNeedsVideo` / `inputNeedsVisual` / `inputNeedsAudio` 仅对 `video_required` 输入创建视频纹理与解码 Rig，不对音频角色输入发起视觉帧解码或 `frame_decode` IPC；
+  - `TimelineCanvas` filmstrip sprite 预加载按可见 `asset_kind === "video"` 过滤，不对纯音频用途的视频素材请求/触发 `filmstrip` 缩略图；
+  - `usePreviewPlayback` 为视频素材的 `audio-only` 音频角色保留原始素材音频播放票据（不与带视觉 proxy 混淆路径），避免音频路径误绑定到无音轨或重编码 proxy。
+- **权威渲染（`ffmpeg.py` / `service.py`）零视觉解码**：`ffmpeg.py` 对 `asset_kind == "audio"` 且非静默占位输入加 input-side `-vn`，对静默音频角色片段（禁用/倒放/`has_audio=False`/越界 EOF）直接跳过 `-i` 改以 `anullsrc` 合成并重映射后续输入序号与黑场兜底索引；`RenderService._project_plan` 与 `run` 对无需视频与音频探测的非图片输入跳过 `_probe`（已由 `test_p235_r2_decode_cost_parity_real.py` 对 4K 视频做真实 FFmpeg `0` 视觉解码线程与 `0` decoded video frames 验证）。
+
+### 4.4 真实 Codec String 探测与运行时坏帧兜底（P216）
+
+- **FFprobe RFC 6381 推导（`ffprobe.py`）**：`normalize_probe` 提取视频流的 `profile`、`level` 与 `codec_tag_string`，由 `build_codec_string` 保守推导真实 RFC 6381 `codec_string`（覆盖 H.264 `avc1.*`、HEVC `hvc1.*`/`hev1.*` 与 AV1 `av01.*`）；`profile`/`level` 缺失或异常时返回 `None`，严禁伪造固定 profile。
+- **IR 透传与缓存版本同步（`ir.py` / `ir.ts`）**：`project_preview_ir`（`IR_PROJECTOR_VERSION`）仅在 `video_required = true` 时在 `inputs[]` 上下发可选 `codec_string`；`video_required = false` 的仅音频用途输入省略该字段。
+- **精确探测与运行时兜底并存（`decode-capability.ts` / `preview-session.ts`）**：
+  - `PreviewSession` 播放非代理原片时把 `input.codec_string`（缺省回退 `"auto"`）注入 `MediaDecoderFactoryImpl`，播放 `videoSource.kind === "proxy"` 时显式使用 `"auto"` 以免 H.264 代理被原片 HEVC `codec_string` 误拒；
+  - `MediaDecoderFactoryImpl` 对具体 `codec_string` 调用 `VideoDecoder.isConfigSupported` 并维护按字符串隔离的降级缓存（如 10-bit HEVC `hvc1.2.4.L150.B0` 失败不污染 8-bit `hvc1.1.6.L120.B0` 基线行），同时保持 `decode-capability` 模块对代理域零耦合；
+  - 保留 `DecodeWorker` / `PreviewSession` 的 `DECODE_FRAME_FORMAT_NULL` 首次确定性降级至 FFmpeg 与冷却回退路径作为第二道防线，兜底驱动接受配置却产出空格式帧的真机硬件差异。
+
+### 4.5 iPhone 10-bit HLG HEVC 兜底、代理切换与 BMFF `elst` 偏移处理（P203 / P204）
+
+- **HDR 检测与告知（`bmff-demux.ts` / `preview-session.ts`）**：`bmff-demux` 解析 `stsd` sample entry 内的 `colr` 盒（仅 `transfer = 16` PQ / `18` HLG 判 `hdr = true`，缺失按 SDR 保守处理不误报）；`PreviewSession.metrics().hdr_media` 取自 IR 侧 FFprobe 判定，并在对应输入已切换为 8-bit SDR 代理（`proxyDecodedAssets`）后清零，避免代理生效后仍弹 HDR 提示。
+- **确定性 FFmpeg 锁定与冷却回切安全（`preview-session.ts` / `decode-capability.ts`）**：
+  - 当输入首建即由能力表/详细探测选中 `ffmpeg`，或运行时触发确定性坏帧 `DECODE_FRAME_FORMAT_NULL` 时，`InputRig.ffmpegLocked` 置 `true` 且通过 `MediaDecoderFactory.markCodecUnsupported(codec)` 将非基线详细 `codec_string` 写入 `detailedSupportCache`（不污染 8-bit 基线），此后禁止经 `FFMPEG_RETRY_COOLDOWN_MS`（45s）冷却回切到 WebCodecs；仅瞬态超时降级保留 45s 冷却回切快路径能力。
+  - `recreateDecoder()` 在纹理池驱逐重建时对已处于 `preferFfmpeg` 的 rig 显式透传 `preferBackend: "ffmpeg"`，防止重建后恢复坏帧路径。
+  - 平台已知边界：Chromium/D3D11 在 `p010OverlaySupport: "SOFTWARE"` 硬件上对 10-bit HEVC 原片仍受驱动限制（P216 精确探测 + 确定性 FFmpeg 锁定兜底不挂死），由后台自动生成的 8-bit H.264 SDR 代理承担流畅实时预览。
+- **代理转码硬件失败自动回退与自然切换（`preview_source.py` / `SyntheticPreview.tsx`）**：
+  - `PreviewSourceService.run_proxy_job()` 在 `encoder_requested == "auto"` 下若硬件编码器（`h264_nvenc` / `h264_qsv` / `h264_amf`）在全源转码中途抛出非取消 `FFMPEG_FAILED`（如 QSV 对 4K 10-bit 帧报 `device failed (-17)`），自动调用 `invalidate_smoke(encoder)`、清理残留后回退至软件编码器（`libopenh264` / `libx264`）以 `proxy:{encoder}:fallback` 重试完成代理构建。
+  - 代理就绪后通过 `proxyReadyEpoch` 在暂停/自然切换点触发整会话重建，新会话对代理输入传入 `codec = "auto"` 并走 WebCodecs 流畅播放。
+- **BMFF `edts/elst` 偏移保守支持（`bmff-demux.ts`）**：对单 entry 且 `media_time > 0` 的 `elst` 按本 trak `timescale` 换算后自各样本 `dts` 减去 `media_time`（`ctsOffset` 保持相对偏移），确保首帧 PTS 归零而不触发全帧 `no sample`；多 entry 与 empty edit（`media_time <= 0` / `-1`）保守保持原行为。
