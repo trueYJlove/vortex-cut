@@ -2,6 +2,8 @@ import re
 from typing import Any
 from uuid import uuid4
 
+from .errors import DomainError
+
 _ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 
@@ -17,7 +19,5 @@ def is_valid_id(value: Any) -> bool:
 def validate_id(value: Any, code: str, message: str) -> str:
     """Validate an ASCII identifier (1..128 chars of `[A-Za-z0-9_-]`) or raise `DomainError`."""
     if not is_valid_id(value):
-        from .projects import DomainError
-
         raise DomainError(code, message)
     return value

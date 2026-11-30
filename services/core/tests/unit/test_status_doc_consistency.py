@@ -202,7 +202,7 @@ def test_status_facts_block_has_no_unknown_keys() -> None:
 
 
 def _protocol_version() -> int:
-    text = (REPO / "packages/contracts/src/index.ts").read_text(encoding="utf-8")
+    text = (REPO / "packages/contracts/src/primitives.ts").read_text(encoding="utf-8")
     match = re.search(r"PROTOCOL_VERSION\s*=\s*(\d+)", text)
     assert match, "未能从 contracts 解析 PROTOCOL_VERSION"
     return int(match.group(1))

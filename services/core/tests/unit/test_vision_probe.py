@@ -782,8 +782,10 @@ def test_create_route_does_not_accept_allow_unprobed() -> None:
     )
     assert model.model_config.get("extra") == "forbid"
 
-    source = inspect.getsource(app_module.create_app)
-    route_body = source.split("post_keyframe_create", 1)[1].split("@app.", 1)[0]
+    from aivs_core.routers import assets as assets_router
+
+    source = inspect.getsource(assets_router.build_router)
+    route_body = source.split("async def post_keyframe_create", 1)[1].split("@router.", 1)[0]
     assert "allow_unprobed" not in route_body, (
         "既有 create 路由不得传 allow_unprobed——那会把自举变成外部旁路"
     )

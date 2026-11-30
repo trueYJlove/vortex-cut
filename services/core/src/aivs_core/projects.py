@@ -10,6 +10,7 @@ from urllib.parse import unquote, urlparse
 
 from .background_work import AssetChangedError, hashed_fingerprint
 from .database import Database, json_dumps, json_loads, sha256_file, utc_now
+from .errors import DomainError
 from .ids import new_id
 
 PROJECT_STATUSES = {"active", "archived", "missing"}
@@ -21,13 +22,6 @@ SUPPORTED_EXTENSIONS = {
     "image": {".png", ".jpg", ".jpeg", ".webp"},
     "text": {".txt", ".srt", ".vtt"},
 }
-
-
-class DomainError(ValueError):
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
-        self.code = code
-        self.message = message
 
 
 def modified_iso(path: Path) -> str:
@@ -117,6 +111,55 @@ class ProjectAssetService:
         with self.db.connection() as db:
             row = db.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
         return _project_dto(row) if row else None
+
+    def create_media_input(
+        self,
+        *,
+        path: str,
+        display_name: str,
+        size_bytes: int,
+        modified_at: str,
+        probe: dict[str, Any],
+    ) -> str:
+        media_id = new_id()
+        with self.db.connection() as db:
+            db.execute(
+                "INSERT INTO media_inputs "
+                "(id,path,display_name,size_bytes,modified_at,probe_json,created_at) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (
+                    media_id,
+                    path,
+                    display_name,
+                    size_bytes,
+                    modified_at,
+                    json_dumps(probe),
+                    utc_now(),
+                ),
+            )
+        return media_id
+
+    def get_media_input(self, media_id: str) -> dict[str, Any] | None:
+        with self.db.connection() as db:
+            row = db.execute("SELECT * FROM media_inputs WHERE id=?", (media_id,)).fetchone()
+        return dict(row) if row else None
+
+    def project_id_for_media(
+        self, uri: str, preferred_project_id: str | None = None
+    ) -> str | None:
+        query = (
+            "SELECT assets.project_id "
+            "FROM assets JOIN asset_locations ON asset_locations.asset_id=assets.id "
+            "WHERE asset_locations.uri=?"
+        )
+        values: list[Any] = [uri]
+        if preferred_project_id is not None:
+            query += " AND assets.project_id=?"
+            values.append(preferred_project_id)
+        query += " ORDER BY assets.updated_at DESC, assets.id DESC LIMIT 1"
+        with self.db.connection() as db:
+            row = db.execute(query, values).fetchone()
+        return str(row[0]) if row else None
 
     def list_projects(
         self, status: str | None = None, limit: int = 50, cursor: str | None = None

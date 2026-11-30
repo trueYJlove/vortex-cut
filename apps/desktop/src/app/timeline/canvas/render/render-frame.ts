@@ -46,9 +46,10 @@ export function drawTimelineFrame(
   viewportHeight?: number,
   contentTopY?: number,
   contentScrollTop?: number,
+  thumbnailVersion?: number,
 ) {
   const dpr = window.devicePixelRatio || 1;
-  const cachedSourceFrames = indexCachedSourceFrames(thumbnailCache);
+  const cachedSourceFrames = indexCachedSourceFrames(thumbnailCache, thumbnailVersion);
   const topY = contentTopY ?? 0;
   const scrollTopRaw = contentScrollTop ?? 0;
   ctx.setTransform(dpr, 0, 0, dpr, 0, -topY * dpr);

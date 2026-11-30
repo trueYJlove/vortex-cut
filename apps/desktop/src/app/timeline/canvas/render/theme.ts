@@ -45,12 +45,54 @@ export function formatTimelineHoverTime(us: number): string {
 }
 
 /** Read timeline-scoped CSS variables first, falling back to root / isolated renderer defaults. */
+interface TimelinePaletteCache {
+  document: Document;
+  signature: string;
+  timeline: HTMLElement | null;
+  timelineStyle: CSSStyleDeclaration | null;
+  rootStyle: CSSStyleDeclaration;
+  colors: Map<string, string>;
+}
+
+let paletteCache: TimelinePaletteCache | null = null;
+
+function paletteSignature(root: HTMLElement, timeline: HTMLElement | null): string {
+  return [
+    root.getAttribute("data-theme") ?? "",
+    root.getAttribute("class") ?? "",
+    root.getAttribute("style") ?? "",
+    timeline?.getAttribute("class") ?? "",
+    timeline?.getAttribute("style") ?? "",
+  ].join("\u0000");
+}
+
+/** Cache CSS lookups across canvas frames; theme and inline palette changes invalidate it. */
 export const cssColor = (name: string, fallback: string): string => {
   if (typeof window === "undefined" || typeof document === "undefined") return fallback;
-  const timeline = document.querySelector<HTMLElement>(".timeline-pane");
-  const value = getComputedStyle(timeline ?? document.documentElement).getPropertyValue(name).trim()
-    || getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  return value || fallback;
+  const doc = window.document;
+  const root = doc.documentElement;
+  let timeline = paletteCache?.document === doc ? paletteCache.timeline : null;
+  if (!timeline?.isConnected) timeline = doc.querySelector<HTMLElement>(".timeline-pane");
+  const signature = paletteSignature(root, timeline);
+  if (!paletteCache || paletteCache.document !== doc || paletteCache.signature !== signature) {
+    const rootStyle = getComputedStyle(root);
+    paletteCache = {
+      document: doc,
+      signature,
+      timeline,
+      timelineStyle: timeline ? getComputedStyle(timeline) : null,
+      rootStyle,
+      colors: new Map(),
+    };
+  }
+  const key = `${name}\u0000${fallback}`;
+  const cached = paletteCache.colors.get(key);
+  if (cached !== undefined) return cached;
+  const value = paletteCache.timelineStyle?.getPropertyValue(name).trim()
+    || paletteCache.rootStyle.getPropertyValue(name).trim()
+    || fallback;
+  paletteCache.colors.set(key, value);
+  return value;
 };
 
 export const RULER_DEAD_BG = () => cssColor("--tl-dead-bg", "#161618");

@@ -118,11 +118,21 @@ export interface CachedSourceFrame {
   canvas: HTMLCanvasElement;
 }
 
+const cachedSourceFrameIndexes = new WeakMap<
+  Map<string, HTMLCanvasElement>,
+  { version: number; index: Map<string, CachedSourceFrame[]> }
+>();
+
 export function indexCachedSourceFrames(
   cache?: Map<string, HTMLCanvasElement>,
+  thumbnailVersion?: number,
 ): Map<string, CachedSourceFrame[]> {
   const result = new Map<string, CachedSourceFrame[]>();
   if (!cache) return result;
+  if (thumbnailVersion !== undefined) {
+    const cached = cachedSourceFrameIndexes.get(cache);
+    if (cached?.version === thumbnailVersion) return cached.index;
+  }
   for (const [key, canvas] of cache) {
     const marker = key.lastIndexOf(":source:");
     if (marker < 0) continue;
@@ -134,6 +144,7 @@ export function indexCachedSourceFrames(
     result.set(prefix, frames);
   }
   for (const frames of result.values()) frames.sort((a, b) => a.timeMs - b.timeMs);
+  if (thumbnailVersion !== undefined) cachedSourceFrameIndexes.set(cache, { version: thumbnailVersion, index: result });
   return result;
 }
 
@@ -188,9 +199,10 @@ export function buildFilmstripOverlayGroups(
   cache: Map<string, HTMLCanvasElement>,
   sprites: ReadonlyMap<string, FilmstripSprite>,
   hiddenTrackIds: ReadonlySet<string>,
+  thumbnailVersion?: number,
 ): FilmstripOverlayGroup[] {
   if (view.pixelsPerSecond <= 0) return [];
-  const framesByPrefix = indexCachedSourceFrames(cache);
+  const framesByPrefix = indexCachedSourceFrames(cache, thumbnailVersion);
   const groups: FilmstripOverlayGroup[] = [];
   const infoHeight = 15; // OpenFilm Timeline.tsx INFO_H
   for (const sourceRect of clipRects) {
