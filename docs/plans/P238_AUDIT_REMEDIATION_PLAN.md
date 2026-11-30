@@ -1,0 +1,42 @@
+# P238 全仓审计修复与治理计划
+
+## 1. 目标与边界
+
+依据用户提供的审计修复清单，按 Wave 1A → Wave 1B → Wave 2A → Wave 2B → Wave 3A → Wave 3B 顺序处理缺陷、并发与资源生命周期、安全边界、Command 接入、模块职责和 CI/仓库治理。该清单引用的审计提交需在本地重新核验；每个目标先以当前实现、调用方和测试确认，不以旧行号作为充分依据。
+
+保持现有公开 API、IPC 安全边界、时间线 revision 不可变性及既有产品行为。若发现附件外架构问题，不纳入本工作包。任何 migration、协议、patch whitelist 或 CV 算法版本变化须同波更新 `docs/STATUS.md` §1；进程/包分层变化须同步 `ARCHITECTURE.md`。涉及时间线、播放头、预览/导出的编辑动作必须经 `apps/desktop/src/app/commands/` 的可序列化 Command 接入。
+
+## 2. 子波次与验收
+
+| 波次 | 范围 | 单波次验收 |
+|---|---|---|
+| 1A | Core job admission/aging、字幕样式语义、FFmpeg 关键帧滤镜标签、CV rawvideo 帧分段、视觉 Provider 异步 HTTP | 增加针对性 Python 回归；运行 `pnpm test:python` 与 `pnpm run ci` |
+| 1B | 图片边缘修剪释放、预览音频路由、解码槽和 Worker 错误、安全日志/IPC、Sidecar 与 runtime 就绪 | 增加针对性 Desktop/Electron 回归；运行 `pnpm run ci` |
+| 2A | SQLite 写事务、不可变 revision、JobService 生命周期、子进程终止、渲染语义/资源、媒体缓存与取消 | 增加针对性 Python 回归；运行 `pnpm test:python` 与 `pnpm run ci` |
+| 2B | IPC 脱敏/分页与路径校验、Contracts runtime parser、Command dispatcher/接入、预览和前端资源释放 | 增加针对性 Desktop/Core 回归；运行 `pnpm run ci` |
+| 3A | Core 路由/时间线/迁移、Contracts、TimelineCanvas/drag planning、hooks、preview/decode worker 职责拆分与热路径优化 | 行为/API 兼容测试；同步 `ARCHITECTURE.md`；运行 `pnpm run ci` |
+| 3B | WebGPU shader/resource/error 与 WebGL fallback；CI/仓库卫生门禁；大型/过时文件清理 | 增加门禁与回归；先完成每个删除目标的引用审计；运行 `pnpm run ci` 和仓库卫生检查 |
+
+每个子波次形成独立变更提交。`pnpm run ci` 为每波必跑聚合门禁，不可用 `pnpm ci` 替代。任何白名单外大面积失败或设计冲突均触发熔断，保留证据并报告退出码与 `git diff --stat`。
+
+## 3. 风险与控制
+
+- **审计漂移**：引用的审计提交可能不可用，且代码已演进。逐条确认复现；已修复或不适用的项不重复改动。
+- **跨模块回归**：通过子波次白名单、定向测试、聚合 CI 和独立提交缩小回归面。
+- **持久化语义**：不原地改写既有时间线 revision；事务和清理先明确锁范围、哈希链和失败恢复。
+- **安全/兼容性**：为 Electron sandbox、IPC 凭据/路径错误及 Sidecar 恢复添加负例和失败路径覆盖；真机/打包差异需明确标注。
+- **删除风险**：`services/web/`、evidence 与 spike 目标逐个全仓检索引用并确认零活跃引用后才清理。
+
+## 4. Wave 1A 首批实施白名单
+
+- `services/core/src/aivs_core/jobs.py`
+- `services/core/src/aivs_core/job_scheduler.py`
+- `services/core/src/aivs_core/rendering/plan.py`
+- `services/core/src/aivs_core/rendering/ffmpeg.py`
+- `services/core/src/aivs_core/media/cv_signals.py`
+- `services/core/src/aivs_core/keyframe_tagging.py`
+- `services/core/src/aivs_core/vision_probe.py`
+- `services/core/src/aivs_core/app.py`
+- `services/core/tests/` 下仅与上述行为直接对应的现有测试文件
+
+扩展本波次白名单前，先更新本计划与风险登记；没有证据表明任务需要时，不触碰 migration、contracts、架构目录或用户数据。

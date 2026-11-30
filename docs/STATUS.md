@@ -99,6 +99,12 @@
 | Wave1-L3 | Wave 1 剪辑手法真机听感签字 | 人工验收 | ⏳ 自动化已覆盖机器可判项，0.1.0 豁免放行，待人工听感确认 | [`BACKLOG#wave1-l3`](BACKLOG.md#wave1-l3) |
 | AI-Misc | 4K60 1.0s 差异 / `json_schema` 兼容 | 已知边界 | 🟡 4K60 远低于 10s 门；`script` 适配器为主通路 | [`BACKLOG#ai-misc`](BACKLOG.md#ai-misc) |
 | TD-WaveD | 代码与测试结构债（TD-01..TD-05 延后专题） | 技术债 | ⏳ 2026-11-28 审计登记，按需分专题推进 | [BACKLOG#td-wave-d](BACKLOG.md#td-wave-d) |
+| P238 | 审计修复、并发/资源加固与模块治理 | 工作包 | ⏳ 按 Wave 1A→3B 六个独立门禁推进 | [`P238 计划`](plans/P238_AUDIT_REMEDIATION_PLAN.md) / [`BACKLOG#p238`](BACKLOG.md#p238) |
+| P238-R1 | 外部审计基线与当前代码可能漂移 | 风险对策 | ⏳ 每项缺陷改前对照当前 HEAD 复核，不按旧行号盲改 | [`BACKLOG#p238-r1`](BACKLOG.md#p238-r1) |
+| P238-R2 | 跨 Core、Renderer、Electron 的回归放大 | 风险对策 | ⏳ 子波次隔离、补回归用例并运行 `pnpm run ci` | [`BACKLOG#p238-r2`](BACKLOG.md#p238-r2) |
+| P238-R3 | 时间线历史与 SQLite 审计链不可变性 | 风险对策 | ⏳ 先冻结数据语义；不得改写既有 revision 或绕开事务边界 | [`BACKLOG#p238-r3`](BACKLOG.md#p238-r3) |
+| P238-R4 | Electron sandbox、IPC 与凭据/路径安全 | 风险对策 | ⏳ 安全改动补负例测试并核对 Main/Preload 边界 | [`BACKLOG#p238-r4`](BACKLOG.md#p238-r4) |
+| P238-R5 | 目录或大型证据清理可能有隐藏引用 | 风险对策 | ⏳ 删除前全仓检索代码、配置、测试和文档链接 | [`BACKLOG#p238-r5`](BACKLOG.md#p238-r5) |
 
 ---
 
