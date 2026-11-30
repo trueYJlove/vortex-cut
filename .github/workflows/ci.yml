@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
   python-unit:
-    name: Python unit tests + skip gate
+    name: Python lint / typecheck / tests + repo gates
     runs-on: windows-latest
     # 60 而非 30：本地实测 unit 全量 18m54s，但真实 runner 实测 **27m49s**
     # （1560 passed / 30 skipped，见 run 39909080154），加上前面取 ffmpeg 与装依赖
@@ -92,11 +92,16 @@ jobs:
       - name: Install Node dependencies
         run: pnpm install --frozen-lockfile
 
-      # ── 3. 门 ──────────────────────────────────────────────────────────
-      # 与本地完全相同的一条命令：pytest（unit 全量 + integration/test_*_routes.py）
-      # 之后紧跟 tools/ci/check_pytest_skips.py 的收集数/skip 白名单断言。
-      # 断言写在 test:python 内部，所以本地与 CI 共用同一道门。
-      - name: Python unit tests + skip gate
+      # ── 3. Python 质量与回归门 ─────────────────────────────────────────
+      - name: Ruff lint
+        run: pnpm lint:python
+
+      - name: Python typecheck
+        run: pnpm typecheck:python
+
+      # 包含仓库卫生检查、unit + routes 回归与 skip 收集数守卫。
+      # 本地 `pnpm test:python` 和此工作流共用同一入口。
+      - name: Python tests + repo hygiene + skip gate
         run: pnpm test:python
 
       # pytest 在失败时也可能留下部分 junitxml；留档便于定位。

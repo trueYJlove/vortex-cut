@@ -119,9 +119,10 @@ export class CompositorWorkerClient {
           break;
         }
         case "initError": {
-          // init 的 pending 用 reject 通道（create 期唯一请求）
-          const pending = this.pending.get(0);
-          this.pending.delete(0);
+          // seq 缺省时是 init 握手错误；readback 可带 seq 复用同一 RPC reject 通道。
+          const seq = data.seq ?? 0;
+          const pending = this.pending.get(seq);
+          this.pending.delete(seq);
           pending?.reject(new Error(data.message));
           break;
         }
@@ -153,10 +154,27 @@ export class CompositorWorkerClient {
       } catch (error) {
         // WebGPU 不可得：记日志性诊断（gpuInfo 保留 webgl 回退值）并回退。
         void error;
+        const fallbackCanvas = CompositorWorkerClient.createFallbackCanvas(canvas);
+        try {
+          return await CompositorWorkerClient.createWithWorkerFile(
+            fallbackCanvas, init, "webgl2", signal);
+        } catch (fallbackError) {
+          fallbackCanvas.remove();
+          throw fallbackError;
+        }
       }
     }
     return await CompositorWorkerClient.createWithWorkerFile(
       canvas, init, "webgl2", signal);
+  }
+
+  private static createFallbackCanvas(canvas: HTMLCanvasElement): HTMLCanvasElement {
+    const replacement = canvas.ownerDocument.createElement("canvas");
+    for (const attribute of [...canvas.attributes]) replacement.setAttribute(attribute.name, attribute.value);
+    replacement.width = canvas.width;
+    replacement.height = canvas.height;
+    canvas.replaceWith(replacement);
+    return replacement;
   }
 
   private static async createWithWorkerFile(

@@ -14,6 +14,8 @@
     "typecheck": "pnpm --filter @aivideo/contracts build && pnpm --filter @aivideo/desktop typecheck",
     "test": "pnpm --filter @aivideo/contracts build && pnpm --filter @aivideo/desktop test",
     "test:e2e": "pnpm --filter @aivideo/desktop test:e2e",
+    "lint:python": "uv run --locked --extra dev ruff check services/core/tests/unit/test_status_doc_consistency.py tools/ci/check_repo_hygiene.py tools/ci/run_pytest_gate.py",
+    "typecheck:python": "uv run --locked --extra dev pyright tools/ci/check_repo_hygiene.py tools/ci/run_pytest_gate.py services/core/tests/unit/test_status_doc_consistency.py",
     "verify:stage0:real": "python tools/verify_stage0_real.py",
     "verify:desktop:real": "pnpm --filter @aivideo/desktop build && node tools/verify_desktop_real.mjs",
     "contracts:generate": "pnpm --filter @aivideo/contracts build",
@@ -24,9 +26,9 @@
     "package:verify": "pnpm --filter @aivideo/desktop package:verify",
     "package:verify:real": "pnpm --filter @aivideo/desktop package:verify:real",
     "test:python": "uv run --locked --extra dev python tools/ci/run_pytest_gate.py",
-    "ci": "pnpm lint && pnpm typecheck && pnpm test && pnpm test:python && pnpm build",
+    "ci": "pnpm lint && pnpm typecheck && pnpm lint:python && pnpm typecheck:python && pnpm test && pnpm test:python && pnpm build",
     "ci:release": "pnpm run ci && pnpm test:e2e",
-    "ci:verify": "pnpm lint && pnpm typecheck && pnpm test && pnpm test:python && pnpm build"
+    "ci:verify": "pnpm lint && pnpm typecheck && pnpm lint:python && pnpm typecheck:python && pnpm test && pnpm test:python && pnpm build"
   },
   "devDependencies": {
     "typescript": "^5.8.3"

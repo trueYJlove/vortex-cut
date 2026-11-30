@@ -99,16 +99,16 @@
    "bytes": 172214
   },
   "p1_60hz/m3p1_result.json": {
-   "sha256": "4eff688cff8fa4511e748b39fb6b9e4287fc721d7830beccc32b9350951e3699",
-   "bytes": 221089
+   "sha256": "122b2d5a33847d99de6b3dee07216df44cbd31822a0b86d2d1b29643465cfece",
+   "bytes": 107994
   },
   "p1_75hz_new/m3p1_result.json": {
-   "sha256": "d01182bff0e6acca7d34e683c0c6eb7ade9ef2c08412ef7e00ad8fda92c5d27b",
-   "bytes": 270048
+   "sha256": "cec184735d932a806a4973ede81579aa3e37cbf69ad78946f25b69c1a744f5c8",
+   "bytes": 130213
   },
   "p1_100hz/m3p1_result.json": {
-   "sha256": "4413e4928d1a6d9fe1a79cc60905596ba57265ad7a56e1b119152a53b312122d",
-   "bytes": 339684
+   "sha256": "8e07e1ece6e3527086959f2c5f3efa35acfad1a98c99dc530057d95614854c00",
+   "bytes": 154769
   }
  },
  "baselines": {

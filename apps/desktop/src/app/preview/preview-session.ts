@@ -558,6 +558,7 @@ export class PreviewSession {
       captionOverrideStyles: ir.caption_override_styles ?? {},
       forceCopyTo: session.forceCopyTo,
     }, signal);
+    session.canvasEl = client.canvas;
     if (session.disposed || signal?.aborted) { client.terminate(); throwIfAborted(signal); throw new Error("session disposed"); }
     session.compositor = client;
     client.perfSession = session.perfId;

@@ -26,10 +26,9 @@
  *  整体回退 WebGL2 会话（会话重建链路既有）。诊断开关 forceCopyTo=1 起点即
  *  extFail（B13-R 判别模式延续）。
  *
- *  external texture 的生命周期（WebGPU 规范）：每个 VideoFrame 必须 import
- *  出新的 GPUExternalTexture；它在提交的 pass 里被消费，消费后由实现回收，
- *  **不需要也不应该显式 close**——framesClosed 记账按「external 已交由实现」
- *  计入（与 WebGL2 路径 close 语义的差异在 residency 消费侧如实呈现）。
+ *  external texture 的生命周期（WebGPU 规范）：GPUExternalTexture 按 compose
+ *  消息任务导入并在同一任务内提交消费；VideoFrame 保留在有界 ring 中供后续
+ *  compose 重用，槽位被覆盖、输入释放或设备丢失时显式 close。
  */
 import { keyingColorRgb, type IrEffectKeying, type IrEffectMask } from "./effects.js";
 import type { IrContent } from "./ir.js";
@@ -49,13 +48,27 @@ const TEX_USAGE_BINDING_COPY = 0x1 | 0x2; // TEXTURE_BINDING | COPY_DST
 
 /** 纯顶点（plain 纹理管线用）。 */
 const VS_SRC = /* wgsl */ `
+struct Rect {
+  rect: vec4f,
+  fit: vec4f,
+  canvas: vec2f,
+  alpha: f32,
+  rotation: f32,
+  texSwap: f32,
+  premultiplied: f32,
+  _pad: f32,
+  boxSize: vec2f,
+};
+@group(0) @binding(2) var<uniform> r: Rect;
 struct VsOut {
   @builtin(position) pos: vec4f,
   @location(0) box: vec2f,
 };
 @vertex fn vs(@location(0) p: vec2f) -> VsOut {
   var out: VsOut;
-  out.pos = vec4f(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
+  var px = r.rect.xy + p * r.rect.zw;
+  px = px * r.fit.zw + r.fit.xy;
+  out.pos = vec4f(px.x / r.canvas.x * 2.0 - 1.0, 1.0 - px.y / r.canvas.y * 2.0, 0.0, 1.0);
   out.box = p;
   return out;
 }
@@ -131,7 +144,7 @@ struct Key {
         inner = clamp(1.0 - length(q), 0.0, 1.0);
       }
       ma = select(step(0.000001, inner), clamp(inner / m.extra.w, 0.0, 1.0), m.extra.w > 0.001);
-      if (m.extra.w <= 0.001 && m.extra.z > 0.5) { ma = 1.0 - ma; }
+      if (m.extra.z > 0.5) { ma = 1.0 - ma; }
     }
     a = a * ma;
   }
@@ -218,7 +231,7 @@ struct Key {
         inner = clamp(1.0 - length(q), 0.0, 1.0);
       }
       ma = select(step(0.000001, inner), clamp(inner / m.extra.w, 0.0, 1.0), m.extra.w > 0.001);
-      if (m.extra.w <= 0.001 && m.extra.z > 0.5) { ma = 1.0 - ma; }
+      if (m.extra.z > 0.5) { ma = 1.0 - ma; }
     }
     a = a * ma;
   }
@@ -236,6 +249,8 @@ struct Key {
 `;
 
 interface RingSlot { tex: GPUTexture; view: GPUTextureView }
+interface PendingFrame { inputId: string; slot: number | null; shadow: boolean; frame: VideoFrame }
+interface UniformChunk { buffer: GPUBuffer; cursor: number; capacity: number }
 
 interface GpuState {
   canvas: OffscreenCanvas;
@@ -250,7 +265,6 @@ interface GpuState {
   ring: Map<string, RingSlot[]>;
   shadow: Map<string, RingSlot>;
   image: Map<string, GPUTexture>;
-  sourceWidth: Map<string, number>;
   geometry: Map<string, { width: number; height: number }>;
   inputGenerations: Map<string, number>;
   texSwap: Map<string, boolean>;
@@ -271,7 +285,10 @@ interface GpuState {
   ringDepth: number;
   /** external = importExternalTexture 直绑（零拷贝）；extFail = copyExternalImageToTexture 进槽纹理。 */
   uploadMode: "external" | "extFail";
-  pendingExternal: GPUExternalTexture | null;
+  /** Retain the ring's latest VideoFrame; importExternalTexture is rebuilt and consumed per compose task. */
+  pendingFrames: Map<string, PendingFrame>;
+  uniformChunks: UniformChunk[];
+  uniformChunkIndex: number;
   textureBytes: number;
   framesIn: number;
   framesClosed: number;
@@ -302,6 +319,64 @@ function residencySnapshot(): FrameResidency {
     uploadMode: gpu?.uploadMode ?? "external",
     textureBytes: gpu?.textureBytes ?? 0,
   };
+}
+
+function pendingFrameKey(inputId: string, slot: number | null, shadow: boolean): string {
+  const ringDepth = Math.max(1, gpu!.ringDepth);
+  const normalizedSlot = slot === null ? "shadow" : ((slot % ringDepth) + ringDepth) % ringDepth;
+  return JSON.stringify([inputId, normalizedSlot, shadow]);
+}
+
+function closeFrame(frame: VideoFrame): void {
+  try { frame.close(); } catch { /* frame already closed */ }
+  if (gpu) gpu.framesClosed += 1;
+}
+
+function closePendingFrames(inputId?: string): void {
+  if (!gpu) return;
+  for (const [key, pending] of gpu.pendingFrames) {
+    if (inputId !== undefined && pending.inputId !== inputId) continue;
+    gpu.pendingFrames.delete(key);
+    closeFrame(pending.frame);
+  }
+}
+
+function disposeGpu(): void {
+  if (!gpu) return;
+  closePendingFrames();
+  for (const chunk of gpu.uniformChunks) chunk.buffer.destroy();
+  gpu.quad.destroy();
+  for (const slots of gpu.ring.values()) for (const slot of slots) slot.tex.destroy();
+  for (const slot of gpu.shadow.values()) slot.tex.destroy();
+  for (const tex of gpu.image.values()) tex.destroy();
+  for (const target of gpu.blurTargets.values()) target.tex.destroy();
+  gpu.captionTex?.tex.destroy();
+  gpu.context.unconfigure();
+  gpu.device.destroy();
+}
+
+function copyPendingFrame(pending: PendingFrame): void {
+  const target = pending.shadow
+    ? gpu!.shadow.get(pending.inputId) ?? shadowOf(pending.inputId)
+    : ringSlotOf(pending.inputId, pending.slot ?? 0);
+  if (!target) throw new Error(`no slot for pending frame ${pending.inputId}`);
+  gpu!.device.queue.copyExternalImageToTexture(
+    { source: pending.frame, flipY: true, premultipliedAlpha: false },
+    { texture: target.tex },
+    [pending.frame.displayWidth, pending.frame.displayHeight],
+  );
+}
+
+/** Switch the entire WebGPU session to persistent texture uploads, preserving frames already in flight. */
+function switchToCopyMode(): void {
+  if (!gpu || gpu.uploadMode === "extFail") return;
+  gpu.uploadMode = "extFail";
+  for (const [key, pending] of [...gpu.pendingFrames]) {
+    gpu.pendingFrames.delete(key);
+    try { copyPendingFrame(pending); }
+    catch { gpu.uploadsErr += 1; gpu.closedOnErr += 1; }
+    finally { closeFrame(pending.frame); }
+  }
 }
 
 function makeTex(device: GPUDevice, width: number, height: number): RingSlot {
@@ -366,9 +441,11 @@ function blurTarget(key: string, divisor: number): { tex: GPUTexture; view: GPUT
   return target;
 }
 
-/** uniform 布局（WGSL struct 对齐：Rect=64B, Mask=48B, Key=32B，std140 近似；
- *  用统一 144B buffer 按偏移写入，WGSL 侧 struct 成员顺序一致）。 */
-const UNIFORM_BYTES = 144;
+/** WGSL uniform struct 大小；每个绑定独立切片，避免把 struct padding 当紧密数组。 */
+const RECT_UNIFORM_BYTES = 80;
+const MASK_UNIFORM_BYTES = 48;
+const KEY_UNIFORM_BYTES = 64;
+const UNIFORM_CHUNK_DRAWS = 128;
 
 interface CmdUniforms {
   rect: [number, number, number, number];
@@ -387,23 +464,51 @@ interface CmdUniforms {
   keyBlend: number;
 }
 
-function packUniforms(u: CmdUniforms): Float32Array {
-  const f = new Float32Array(UNIFORM_BYTES / 4);
-  f.set(u.rect, 0);            // Rect.rect      : 0..3
-  f.set(u.fit, 4);             // Rect.fit       : 4..7
-  f.set(u.canvas, 8);          // Rect.canvas    : 8..9
-  f[10] = u.alpha;
-  f[11] = u.rotation;
-  f[12] = u.texSwap;
-  f[13] = u.premultiplied;
-  f.set(u.boxSize, 14);        // Rect.boxSize   : 14..15
-  f[16] = u.maskKind;          // Mask.kind      : 16
-  f.set(u.maskGeom, 17);       // Mask.geom      : 17..20
-  f.set(u.maskExtra, 21);      // Mask.extra     : 21..24
-  f[25] = u.keyMode;           // Key.mode       : 25
-  f.set(u.keyParams, 26);      // Key.params     : 26..29
-  f[30] = u.keyBlend;          // Key.blend      : 30
-  return f;
+function packUniforms(u: CmdUniforms): { rect: Float32Array; mask: Float32Array; key: Float32Array } {
+  const rect = new Float32Array(RECT_UNIFORM_BYTES / 4);
+  rect.set(u.rect, 0);          // Rect.rect       : byte 0
+  rect.set(u.fit, 4);           // Rect.fit        : byte 16
+  rect.set(u.canvas, 8);        // Rect.canvas     : byte 32
+  rect[10] = u.alpha;           // Rect.alpha      : byte 40
+  rect[11] = u.rotation;        // Rect.rotation   : byte 44
+  rect[12] = u.texSwap;         // Rect.texSwap    : byte 48
+  rect[13] = u.premultiplied;   // Rect.premult     : byte 52
+  rect.set(u.boxSize, 16);      // Rect.boxSize    : byte 64 (vec2 alignment)
+
+  const mask = new Float32Array(MASK_UNIFORM_BYTES / 4);
+  mask[0] = u.maskKind;         // Mask.kind       : byte 0
+  mask.set(u.maskGeom, 4);      // Mask.geom       : byte 16 (vec4 alignment)
+  mask.set(u.maskExtra, 8);     // Mask.extra      : byte 32
+
+  const key = new Float32Array(KEY_UNIFORM_BYTES / 4);
+  key[0] = u.keyMode;           // Key.mode        : byte 0
+  key.set(u.keyParams, 4);      // Key.params      : byte 16 (vec4 alignment)
+  key[8] = u.keyBlend;          // Key.blend       : byte 32
+  return { rect, mask, key };
+}
+
+function uniformSlice(): { buffer: GPUBuffer; rectOffset: number; maskOffset: number; keyOffset: number } {
+  const alignment = Math.max(256, gpu!.device.limits.minUniformBufferOffsetAlignment);
+  const stride = alignment * 3;
+  let chunkIndex = gpu!.uniformChunkIndex;
+  let chunk = gpu!.uniformChunks[chunkIndex];
+  while (chunk && chunk.cursor + stride > chunk.capacity) {
+    chunkIndex += 1;
+    chunk = gpu!.uniformChunks[chunkIndex];
+  }
+  if (!chunk) {
+    const capacity = stride * UNIFORM_CHUNK_DRAWS;
+    chunk = {
+      buffer: gpu!.device.createBuffer({ size: capacity, usage: BUF_USAGE_UNIFORM | BUF_USAGE_COPY_DST }),
+      cursor: 0,
+      capacity,
+    };
+    gpu!.uniformChunks[chunkIndex] = chunk;
+  }
+  gpu!.uniformChunkIndex = chunkIndex;
+  const rectOffset = chunk.cursor;
+  chunk.cursor += stride;
+  return { buffer: chunk.buffer, rectOffset, maskOffset: rectOffset + alignment, keyOffset: rectOffset + alignment * 2 };
 }
 
 function targetOf(): { width: number; height: number; fitX: number; fitY: number; fitScale: number } {
@@ -423,11 +528,19 @@ function drawQuad(
   clearFirst: boolean,
 ): void {
   const device = gpu!.device;
-  const ubuf = device.createBuffer({ size: UNIFORM_BYTES, usage: BUF_USAGE_UNIFORM | BUF_USAGE_COPY_DST });
-  device.queue.writeBuffer(ubuf, 0, packUniforms(uniforms));
+  const packed = packUniforms(uniforms);
+  const slice = uniformSlice();
+  device.queue.writeBuffer(slice.buffer, slice.rectOffset, packed.rect);
+  device.queue.writeBuffer(slice.buffer, slice.maskOffset, packed.mask);
+  device.queue.writeBuffer(slice.buffer, slice.keyOffset, packed.key);
   const bg = device.createBindGroup({
     layout: pipeline.getBindGroupLayout(0),
-    entries: [...bindEntries, { binding: 2, resource: { buffer: ubuf } }],
+    entries: [
+      ...bindEntries,
+      { binding: 2, resource: { buffer: slice.buffer, offset: slice.rectOffset, size: RECT_UNIFORM_BYTES } },
+      { binding: 3, resource: { buffer: slice.buffer, offset: slice.maskOffset, size: MASK_UNIFORM_BYTES } },
+      { binding: 4, resource: { buffer: slice.buffer, offset: slice.keyOffset, size: KEY_UNIFORM_BYTES } },
+    ],
   });
   const pass = encoder.beginRenderPass({
     colorAttachments: [{
@@ -514,11 +627,35 @@ function buildUniforms(
 }
 
 /** 一帧 compose：单 encoder、每命令一 pass。fill = 模糊垫底两级 downscale；
- *  draw = 槽纹理或 pendingExternal 采样；captions = 2D 层 + 预乘混合。
+ *  draw = 槽纹理或本任务导入的 external texture；captions = 2D 层 + 预乘混合。
  *  命令顺序与 WebGL2 executeCompose 一致（fill 在主 draw 之前、captions 最后）。 */
 function executeCompose(payload: ComposePayload): void {
   if (!gpu || gpu.lost) return;
   const device = gpu.device;
+  for (const chunk of gpu.uniformChunks) chunk.cursor = 0;
+  gpu.uniformChunkIndex = 0;
+  const externalTextures = new Map<string, GPUExternalTexture>();
+  if (gpu.uploadMode === "external") {
+    for (const cmd of payload.cmds) {
+      if (cmd.op === "captions" || cmd.image === true || !cmd.inputId) continue;
+      const shadow = cmd.shadow === true;
+      const slot = shadow ? null : cmd.slot ?? 0;
+      const key = pendingFrameKey(cmd.inputId, slot, shadow);
+      if (externalTextures.has(key)) continue;
+      const pending = gpu.pendingFrames.get(key);
+      if (!pending) continue;
+      try {
+        // External textures are task-scoped: import every used frame and consume it below
+        // before this compose message task returns.
+        externalTextures.set(key, device.importExternalTexture({ source: pending.frame }));
+      } catch {
+        gpu.uploadsErr += 1;
+        switchToCopyMode();
+        externalTextures.clear();
+        break;
+      }
+    }
+  }
   const encoder = device.createCommandEncoder();
   const view = gpu.context.getCurrentTexture().createView();
   let first = true;
@@ -551,7 +688,6 @@ function executeCompose(payload: ComposePayload): void {
     const inputId = cmd.inputId!;
     const isImage = cmd.image === true;
     const rect = cmd.rect ?? { x: 0, y: 0, w: gpu.canvasWidth, h: gpu.canvasHeight };
-    const sourceWidth = isImage ? (gpu.geometry.get(inputId)?.width ?? 1920) : (gpu.sourceWidth.get(inputId) ?? 1920);
     if (cmd.op === "fill") {
       // 模糊垫底：cover 盒（超出画布部分被视口裁掉 = crop 语义，与 WebGL2
       // drawBlurredFill 注释同式）→ ÷4 → ÷16 → 主画布放大。
@@ -564,24 +700,18 @@ function executeCompose(payload: ComposePayload): void {
       const cover: IrContent = { x: Math.round((gpu.canvasWidth - rectW) / 2), y: Math.round((gpu.canvasHeight - rectH) / 2), w: rectW, h: rectH };
       const small = blurTarget("small", 4);
       const tiny = blurTarget("tiny", 16);
-      // 源绑定：external 模式的 pendingExternal 只服务主 draw（它绑定的帧
-      // 就是当帧）；fill 用槽纹理（回退）或本帧槽纹理副本。external 模式下
-      // fill 的源 = 该帧已被 import——为避免同一 VideoFrame 双重绑定语义，
-      // fill 一律走槽纹理：external 模式首帧先 import 主 draw 用，槽纹理在
-      // extFail 分支才填充。故 external+fill 组合按 known_approximation 降级：
-      // fill 命令在 external 模式跳过（黑底继续），待 extFail 后自动恢复。
-      // 该场景 = 主轨 blurred_background 布局 + WebGPU 零拷贝同时开启，真机
-      // 出现时由 extFail（任一上传错误）自然切换，不静默丢帧——会话侧
-      // uploadError 已有提示链路。
+      const key = pendingFrameKey(inputId, cmd.shadow ? null : cmd.slot ?? 0, cmd.shadow === true);
+      const external = !isImage ? externalTextures.get(key) : undefined;
       const slot = isImage ? null : (cmd.shadow ? shadowOf(inputId) : ringSlotOf(inputId, cmd.slot ?? 0));
-      if (!slot) { first = false; continue; }
+      if (!external && !slot && !isImage) { first = false; continue; }
+      const sourceView = isImage ? imageOf(inputId).createView() : slot?.view;
       const u1 = buildUniforms(cover, { width: gpu.canvasWidth, height: gpu.canvasHeight, fitX: 0, fitY: 0, fitScale: 1 }, { alpha: 1 }, gpu.texSwap.get(inputId) === true);
       // pass1 的 u_canvas = IR 画布（cover rect 所属空间——WebGL2 注释同款约束）
       u1.canvas = [gpu.canvasWidth, gpu.canvasHeight];
       u1.fit = [0, 0, 1, 1];
-      drawQuad(encoder, small.view, gpu.pipelinePlain, [
+      drawQuad(encoder, small.view, external ? gpu.pipelineExternal : gpu.pipelinePlain, [
         { binding: 0, resource: gpu.sampler },
-        { binding: 1, resource: slot.view },
+        { binding: 1, resource: external ?? sourceView! },
       ], u1, true);
       const u2 = buildUniforms({ x: 0, y: 0, w: small.w, h: small.h }, { width: small.w, height: small.h, fitX: 0, fitY: 0, fitScale: 1 }, { alpha: 1 }, false);
       drawQuad(encoder, tiny.view, gpu.pipelinePlain, [
@@ -597,21 +727,24 @@ function executeCompose(payload: ComposePayload): void {
       continue;
     }
     // 主 draw：external 直绑（零拷贝）优先，槽纹理回退。
-    if (!isImage && gpu.uploadMode === "external" && gpu.pendingExternal) {
+    const externalKey = pendingFrameKey(inputId, cmd.shadow ? null : cmd.slot ?? 0, cmd.shadow === true);
+    const external = !isImage ? externalTextures.get(externalKey) : undefined;
+    if (external) {
       const uniforms = buildUniforms(rect, target, cmd, gpu.texSwap.get(inputId) === true);
-      void sourceWidth;
       drawQuad(encoder, view, gpu.pipelineExternal, [
         { binding: 0, resource: gpu.sampler },
-        { binding: 1, resource: gpu.pendingExternal },
+        { binding: 1, resource: external },
       ], uniforms, first);
       first = false;
       continue;
     }
-    const slot = isImage ? null : (cmd.shadow ? shadowOf(inputId) : ringSlotOf(inputId, cmd.slot ?? 0));
-    if (!slot) { first = false; continue; }
     let view1: GPUTextureView;
     if (isImage) view1 = imageOf(inputId).createView();
-    else view1 = slot.view;
+    else {
+      const textureSlot = cmd.shadow ? shadowOf(inputId) : ringSlotOf(inputId, cmd.slot ?? 0);
+      if (!textureSlot) { first = false; continue; }
+      view1 = textureSlot.view;
+    }
     const uniforms = buildUniforms(rect, target, cmd, !isImage && gpu.texSwap.get(inputId) === true);
     drawQuad(encoder, view, gpu.pipelinePlain, [
       { binding: 0, resource: gpu.sampler },
@@ -628,6 +761,8 @@ async function handleInit(message: WorkerInit): Promise<void> {
     post({ type: "initError", message: "WebGPU unavailable" });
     return;
   }
+  let initializedDevice: GPUDevice | null = null;
+  let initializedContext: GPUCanvasContext | null = null;
   try {
     const adapter = await nav.gpu.requestAdapter({ powerPreference: "high-performance" });
     if (!adapter) {
@@ -635,11 +770,25 @@ async function handleInit(message: WorkerInit): Promise<void> {
       return;
     }
     const device = await adapter.requestDevice();
+    initializedDevice = device;
+    let initializationUncapturedError: string | null = null;
+    device.addEventListener("uncapturederror", (event: Event) => {
+      const message = (event as Event & { error: { message: string } }).error.message;
+      if (!gpu || gpu.device !== device) {
+        initializationUncapturedError = message;
+        return;
+      }
+      if (gpu.lost) return;
+      console.error("Uncaptured WebGPU error:", message);
+      gpu.lost = true;
+      closePendingFrames();
+      post({ type: "contextLost" });
+    });
     const context = message.canvas.getContext("webgpu");
     if (!context) {
-      post({ type: "initError", message: "webgpu context unavailable" });
-      return;
+      throw new Error("webgpu context unavailable");
     }
+    initializedContext = context;
     const format = nav.gpu.getPreferredCanvasFormat();
     context.configure({ device, format, alphaMode: "opaque" });
     const vsModule = device.createShaderModule({ code: VS_SRC });
@@ -690,7 +839,6 @@ async function handleInit(message: WorkerInit): Promise<void> {
       ring: new Map(),
       shadow: new Map(),
       image: new Map(),
-      sourceWidth: new Map(),
       geometry: new Map(),
       inputGenerations: new Map(),
       texSwap: new Map(),
@@ -710,7 +858,9 @@ async function handleInit(message: WorkerInit): Promise<void> {
       targetOverride: null,
       ringDepth: message.ringDepth,
       uploadMode: message.forceCopyTo ? "extFail" : "external",
-      pendingExternal: null,
+      pendingFrames: new Map(),
+      uniformChunks: [],
+      uniformChunkIndex: 0,
       textureBytes: 0,
       framesIn: 0,
       framesClosed: 0,
@@ -722,59 +872,66 @@ async function handleInit(message: WorkerInit): Promise<void> {
     message.canvas.width = Math.max(2, message.canvasWidth);
     message.canvas.height = Math.max(2, message.canvasHeight);
     for (const input of message.inputs) {
-      gpu.sourceWidth.set(input.inputId, input.sourceWidth);
       gpu.texSwap.set(input.inputId, input.texSwap === true);
       gpu.geometry.set(input.inputId, { width: input.width, height: input.height });
       gpu.inputGenerations.set(input.inputId, 1);
       gpu.ring.set(input.inputId, Array.from({ length: message.ringDepth }, () => makeTex(device, input.width, input.height)));
       gpu.textureBytes += textureBytesOf(input.width, input.height, message.ringDepth, false);
     }
+    if (initializationUncapturedError) throw new Error(initializationUncapturedError);
     device.lost.then(() => {
-      if (!gpu) return;
+      if (!gpu || gpu.lost) return;
       gpu.lost = true;
-      gpu.pendingExternal = null;
+      closePendingFrames();
       post({ type: "contextLost" });
     });
     const info = adapter.info ?? ({} as GPUAdapterInfo);
     const adapterName = [info.vendor, info.architecture, info.device].filter(Boolean).join(" ").trim();
     post({ type: "ready", adapter: adapterName || "webgpu", vendor: info.vendor || "webgpu" });
   } catch (error) {
-    gpu = null;
+    if (gpu?.device === initializedDevice) {
+      disposeGpu();
+      gpu = null;
+    } else {
+      initializedContext?.unconfigure();
+      initializedDevice?.destroy();
+    }
     post({ type: "initError", message: error instanceof Error ? error.message : String(error) });
   }
 }
 
-/** upload/uploadShadow：external 模式 import 帧存 pendingExternal（零拷贝，
- *  compose 消费）；import 抛错（帧失效/驱动不支持）→ 会话级降级 extFail 并
- *  同帧走 copyExternalImageToTexture 进槽纹理（本帧不丢）。 */
+/** Store external frames by ring slot; each compose imports and consumes them in one task. */
 function handleUploadFrame(message: Extract<WorkerRequest, { type: "upload" | "uploadShadow" }>, target: RingSlot | null): void {
   const frame = message.frame;
   gpu!.framesIn += 1;
   const start = performance.now();
   const isMain = message.type === "upload";
+  let retainedKey: string | null = null;
+  if (gpu!.lost) {
+    closeFrame(frame);
+    gpu!.closedOnErr += 1;
+    gpu!.uploadsErr += 1;
+    post({ type: "uploadError", seq: message.seq, message: "WebGPU device lost", residency: residencySnapshot() });
+    return;
+  }
   try {
     if (gpu!.uploadMode === "external") {
-      try {
-        const ext = gpu!.device.importExternalTexture({ source: frame });
-        gpu!.pendingExternal = ext;
-        // external texture 由实现随提交回收——按「已交由 GPU」记账 closed。
-        // 槽位簿记仍在（ringSlotOf 的槽位按 srcN 由会话侧标记就绪）。
-        gpu!.framesClosed += 1;
-        gpu!.uploadsOk += 1;
-        post({
-          type: isMain ? "uploaded" : "uploadedShadow",
-          seq: message.seq,
-          ms: performance.now() - start,
-          copyToMs: 0,
-          texMs: 0,
-          residency: residencySnapshot(),
-        });
-        return;
-      } catch {
-        // import 失败（驱动/帧失效）：会话级降级，本帧继续走拷贝路径不丢。
-        gpu!.uploadMode = "extFail";
-        gpu!.pendingExternal = null;
-      }
+      const shadow = !isMain;
+      const slot = isMain ? (message as Extract<WorkerRequest, { type: "upload" }>).slot : null;
+      retainedKey = pendingFrameKey(message.inputId, slot, shadow);
+      const previous = gpu!.pendingFrames.get(retainedKey);
+      if (previous) closeFrame(previous.frame);
+      gpu!.pendingFrames.set(retainedKey, { inputId: message.inputId, slot, shadow, frame });
+      gpu!.uploadsOk += 1;
+      post({
+        type: isMain ? "uploaded" : "uploadedShadow",
+        seq: message.seq,
+        ms: performance.now() - start,
+        copyToMs: 0,
+        texMs: 0,
+        residency: residencySnapshot(),
+      });
+      return;
     }
     if (!target) throw new Error("no slot for upload");
     gpu!.device.queue.copyExternalImageToTexture(
@@ -782,8 +939,7 @@ function handleUploadFrame(message: Extract<WorkerRequest, { type: "upload" | "u
       { texture: target.tex },
       [frame.displayWidth, frame.displayHeight],
     );
-    frame.close();
-    gpu!.framesClosed += 1;
+    closeFrame(frame);
     gpu!.uploadsOk += 1;
     post({
       type: isMain ? "uploaded" : "uploadedShadow",
@@ -794,8 +950,8 @@ function handleUploadFrame(message: Extract<WorkerRequest, { type: "upload" | "u
       residency: residencySnapshot(),
     });
   } catch (error) {
-    try { frame.close(); } catch { /* 已关闭 */ }
-    gpu!.framesClosed += 1;
+    if (retainedKey) gpu!.pendingFrames.delete(retainedKey);
+    closeFrame(frame);
     gpu!.closedOnErr += 1;
     gpu!.uploadsErr += 1;
     post({ type: "uploadError", seq: message.seq, message: error instanceof Error ? error.message : String(error), residency: residencySnapshot() });
@@ -806,7 +962,6 @@ function handleRegisterInput(message: Extract<WorkerRequest, { type: "registerIn
   releaseInputTextures(message.inputId, message.generation - 1);
   gpu!.inputGenerations.set(message.inputId, message.generation);
   gpu!.geometry.set(message.inputId, { width: message.geometry.width, height: message.geometry.height });
-  gpu!.sourceWidth.set(message.inputId, message.geometry.width);
   gpu!.ring.set(message.inputId, Array.from({ length: message.ringDepth }, () => makeTex(gpu!.device, message.geometry.width, message.geometry.height)));
   if (message.shadow) shadowOf(message.inputId);
   gpu!.textureBytes += textureBytesOf(message.geometry.width, message.geometry.height, message.ringDepth, message.shadow);
@@ -822,7 +977,9 @@ function releaseInputTextures(inputId: string, generation: number): boolean {
   const current = gpu!.inputGenerations.get(inputId);
   if (current !== undefined && generation !== current) return false;
   const entry = gpu!.ring.get(inputId);
-  if (!entry && !gpu!.shadow.has(inputId) && !gpu!.image.has(inputId)) return false;
+  const hasPendingFrame = [...gpu!.pendingFrames.values()].some(pending => pending.inputId === inputId);
+  if (!entry && !gpu!.shadow.has(inputId) && !gpu!.image.has(inputId) && !hasPendingFrame) return false;
+  closePendingFrames(inputId);
   const geometry = gpu!.geometry.get(inputId) ?? { width: 16, height: 9 };
   const shadow = gpu!.shadow.has(inputId);
   for (const slot of entry ?? []) slot.tex.destroy();
@@ -832,7 +989,6 @@ function releaseInputTextures(inputId: string, generation: number): boolean {
   const img = gpu!.image.get(inputId);
   if (img) { img.destroy(); gpu!.image.delete(inputId); gpu!.textureBytes -= Math.round(geometry.width * geometry.height * 4); }
   gpu!.geometry.delete(inputId);
-  gpu!.sourceWidth.delete(inputId);
   gpu!.inputGenerations.delete(inputId);
   gpu!.textureBytes -= textureBytesOf(geometry.width, geometry.height, entry?.length ?? 0, shadow);
   return true;
@@ -887,7 +1043,7 @@ self.addEventListener("message", async (event: MessageEvent<WorkerRequest>) => {
   const message = event.data;
   try {
     if (message.type === "init") { await handleInit(message); return; }
-    if (message.type === "dispose") { (self as unknown as { close?: () => void }).close?.(); return; }
+    if (message.type === "dispose") { disposeGpu(); gpu = null; (self as unknown as { close?: () => void }).close?.(); return; }
     if (!gpu) return;
     if (message.type === "registerInput") { handleRegisterInput(message); return; }
     if (message.type === "releaseInput") { handleReleaseInput(message); return; }
@@ -921,9 +1077,9 @@ self.addEventListener("message", async (event: MessageEvent<WorkerRequest>) => {
       const start = performance.now();
       gpu.framesIn += 1;
       try {
+        if (gpu.uploadMode === "external") switchToCopyMode();
         uploadPlanes(message.y, message.uv, message.width, message.height, message.strideY, message.strideUv, slot);
         gpu.framesClosed += 1; gpu.uploadsOk += 1;
-        if (gpu.uploadMode === "external") gpu.uploadMode = "extFail";
         post({ type: "uploaded", seq: message.seq, ms: performance.now() - start, copyToMs: 0, texMs: 0, residency: residencySnapshot() });
       } catch (error) {
         gpu.uploadsErr += 1;
@@ -941,9 +1097,9 @@ self.addEventListener("message", async (event: MessageEvent<WorkerRequest>) => {
       const start = performance.now();
       gpu.framesIn += 1;
       try {
+        if (gpu.uploadMode === "external") switchToCopyMode();
         uploadPlanes(message.y, message.uv, message.width, message.height, message.strideY, message.strideUv, target);
         gpu.framesClosed += 1; gpu.uploadsOk += 1;
-        if (gpu.uploadMode === "external") gpu.uploadMode = "extFail";
         post({ type: "uploadedShadow", seq: message.seq, ms: performance.now() - start, residency: residencySnapshot() });
       } catch (error) {
         gpu.uploadsErr += 1;
@@ -974,7 +1130,6 @@ self.addEventListener("message", async (event: MessageEvent<WorkerRequest>) => {
     }
     if (message.type === "compose") {
       executeCompose(message.payload);
-      gpu.pendingExternal = null;
       if (message.seq !== undefined) post({ type: "submitted", seq: message.seq });
       return;
     }
@@ -1000,7 +1155,7 @@ self.addEventListener("message", async (event: MessageEvent<WorkerRequest>) => {
       // 探针取证路径默认走 WebGL 会话（VITE_AIVS_GPU 不开零影响）；
       // WebGPU readback 需 COPY_SRC buffer + mapAsync，首版不实现，
       // 显式报错可见化而非静默黑图。
-      post({ type: "initError", message: "webgpu readback not supported in probe path" });
+      post({ type: "initError", seq: message.seq, message: "webgpu readback not supported in probe path" });
       return;
     }
     if (message.type === "residencyQuery") { post({ type: "residency", seq: message.seq, residency: residencySnapshot() }); return; }

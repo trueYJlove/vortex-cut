@@ -30,6 +30,10 @@ const compositorWorkerSource = readFileSync(
   resolve(dirname(fileURLToPath(import.meta.url)), "..", "src", "app", "preview", "compositor-worker.worker.ts"),
   "utf8",
 );
+const webgpuWorkerSource = readFileSync(
+  resolve(dirname(fileURLToPath(import.meta.url)), "..", "src", "app", "preview", "compositor-webgpu.worker.ts"),
+  "utf8",
+);
 
 function captureWorkerUrls(): { urls: string[] } {
   const urls: string[] = [];
@@ -90,11 +94,43 @@ describe("WP-P227 合成器后端选择", () => {
       }
     });
     stubOffscreenCanvas();
-    const client = await CompositorWorkerClient.create(document.createElement("canvas"), { ...baseInit, backend: "webgpu" });
+    const host = document.createElement("div");
+    const originalCanvas = document.createElement("canvas");
+    host.appendChild(originalCanvas);
+    const client = await CompositorWorkerClient.create(originalCanvas, { ...baseInit, backend: "webgpu" });
     expect(urls[0]).toContain("compositor-webgpu.worker.ts");
     expect(urls[1]).toContain("compositor-worker.worker.ts");
     expect(urls).toHaveLength(2);
-    void client;
+    expect(client.canvas).not.toBe(originalCanvas);
+    expect(host.firstChild).toBe(client.canvas);
+    client.terminate();
+  });
+});
+
+describe("WebGPU uniform, frame and error lifetimes", () => {
+  it("binds every WGSL uniform and positions quads from rect/fit/canvas", () => {
+    expect(webgpuWorkerSource).toContain("@group(0) @binding(3) var<uniform> m: Mask;");
+    expect(webgpuWorkerSource).toContain("@group(0) @binding(4) var<uniform> k: Key;");
+    expect(webgpuWorkerSource).toContain("px = px * r.fit.zw + r.fit.xy;");
+    expect(webgpuWorkerSource).toContain("px.x / r.canvas.x * 2.0 - 1.0");
+    expect(webgpuWorkerSource).toContain("rect.set(u.boxSize, 16)");
+    expect(webgpuWorkerSource).toContain("mask.set(u.maskGeom, 4)");
+    expect(webgpuWorkerSource).toContain("key.set(u.keyParams, 4)");
+    expect(webgpuWorkerSource).toContain("{ binding: 4, resource: { buffer: slice.buffer");
+  });
+
+  it("imports external frames during compose and closes ring frames on teardown", () => {
+    expect(webgpuWorkerSource).toContain("device.importExternalTexture({ source: pending.frame })");
+    expect(webgpuWorkerSource).toContain('device.addEventListener("uncapturederror"');
+    expect(webgpuWorkerSource).toContain("function closePendingFrames(inputId?: string)");
+    expect(webgpuWorkerSource).toContain("function disposeGpu(): void");
+    expect(webgpuWorkerSource).toContain("initializedDevice?.destroy()");
+    expect(webgpuWorkerSource).not.toContain("pendingExternal");
+    expect(webgpuWorkerSource).toContain("if (m.extra.z > 0.5) { ma = 1.0 - ma; }");
+  });
+
+  it("returns readback errors on the originating request sequence", () => {
+    expect(webgpuWorkerSource).toContain('post({ type: "initError", seq: message.seq, message: "webgpu readback not supported in probe path" });');
   });
 });
 

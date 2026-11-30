@@ -1,5 +1,7 @@
 # M3-0-3 Gate 独立验收报告（LiuKeAi）
 
+> **点时间哈希快照已被取代**：`check1_sha256_result.json` 记录原始 JSON 字节版本的哈希。结果数据已做无损 JSON 压缩，当前字节校验见 `evidence/m3_0/sha256_manifest.json`；快照索引见 [`docs/STATUS.md`](../../../docs/STATUS.md) §5。
+
 > 验收人：LiuKeAi（独立，未参与任何探针实现；全部结论以本人复算为准）
 > 日期：2026-09-05
 > 验收对象：`STAGE_M3_0_TECH_VALIDATION_REPORT.md` + `STAGE_M3_0_ADR_1_P2_GATE.md` + [预览与渲染引擎规格（含 IR 契约）](../../../docs/specs/preview-and-rendering.md) + `STAGE_M3_0_M3_INITIATION_RECOMMENDATION.md`

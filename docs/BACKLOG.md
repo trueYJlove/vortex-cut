@@ -8,7 +8,7 @@
 ## 1. 在研核心工作包（`plans/`）
 
 ### P237 · 0.1.0 发布门与后续路线图 {#p237}
-- **类型 / 状态**：工作包｜⏳ **已立项（2026-11-28），按阶段逐步执行**
+- **类型 / 状态**：工作包｜🟡 **0.1.0 发布门已过；后续路线图仍按阶段推进**
 - **出处**：[`plans/P237_RELEASE_0_1_0_AND_ROADMAP_PLAN.md`](plans/P237_RELEASE_0_1_0_AND_ROADMAP_PLAN.md)
 - **要点**：阶段 0 签字/补证收口 → 阶段 1 P235 R1–R3 → 并行 iPhone 素材兼容包与 P200 限期排查 → 0.1.0 发布门；P236 作为 0.2.0 主题（S0 TD-01 先行）。记录用户裁决 D1（P161 暂按可用）、D2（R4 挂起）、D3（P220 Graphite 单源）、D4（版本节奏）。
 
@@ -162,8 +162,16 @@
 
 ### P238-R5 · 清理操作引用遗漏风险 {#p238-r5}
 - 删除 `services/web/`、超限 evidence 或 spike 脚本之前可能存在非直观引用。
-- 缓解：逐目标检索代码、配置、测试、文档和构建入口，确认零活跃引用后才删除；证据清理保留可追溯结论与必要轻量摘要。
+- 缓解：逐目标检索代码、配置、测试、文档和构建入口，确认零活跃引用后才删除；证据清理保留可追溯结论与必要轻量摘要。W3B 发现 `lowk-test-report.json`、`spike-vc-ami.json` 被复算脚本读取，M3 结果受 SHA 清单引用，已做无损压缩并同步哈希。无仓内引用的 `app-drop-user-h264-3440.json`、`services/web/` 与 `diarization_k_estimator_spike.py` 已清理。说话人 harness 与另外三个 diarization spike 仍被历史 evidence 复算命令/清单引用，迁移这些引用前保留。
 
 ### P238-R6 · 巨石模块拆分兼容风险 {#p238-r6}
 - Core 路由、TimelineService、Contracts 与 Desktop 时间线/预览代码的拆分可能改变导入路径、HTTP 响应/依赖、runtime parser 或资源生命周期行为。
 - 缓解：保留既有公开门面与路由契约；按模块运行现有回归和类型检查，并运行完整 `pnpm run ci`；hooks 生命周期回归需区分卸载实例的迟到启动请求与当前实例的正常轮询；不得在拆分中改变持久化、协议或 IPC 安全语义。
+
+### P238-R7 · Python 静态检查全仓基线未通过 {#p238-r7}
+- W3B 对 `services/core/src`、`services/core/tests` 全量执行 Ruff，发现 1,450 条既有 lint 错误；全仓 Pyright 报告 776 条既有错误，主要分散在未列入 W3B 白名单的 Core 文件。
+- 缓解：W3B 只对本波改动的 Python 文件运行 Ruff 与 Pyright；全仓基线清理另立白名单与验收门，不在本波扩大修复范围。
+
+### P238-R8 · Preview IR API 集成断言偏离 {#p238-r8}
+- W3B 验证时曾扩展执行 `test_*_api.py`，发现 `test_preview_ir_unsupported_feature_degrades` 实际返回 200（测试期望 409），`test_preview_ir_overlay_mask_passes_with_effects` 在 `frames[15].overlays[0]` 得到 `clipA`（测试期望 `clipP`）。这两项行为属于 Preview IR 生成，超出 W3B 白名单；默认 Python 门禁保持 AGENTS.md 规定的 unit + `*_routes.py` 范围。
+- 缓解：将两项断言差异留待 Preview IR 专项工作包复核；本波不改 Core/IR 生成逻辑。

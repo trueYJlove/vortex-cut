@@ -199,7 +199,7 @@ export type WorkerRequest =
 export type WorkerResponse =
   | { type: "submitted"; seq: number }
   | { type: "ready"; adapter: string; vendor: string }
-  | { type: "initError"; message: string }
+  | { type: "initError"; message: string; seq?: number }
   | { type: "inputRegistered"; seq: number; textureBytes: number }
   | { type: "inputReleased"; seq: number; textureBytes: number }
   | { type: "uploaded"; seq: number; ms: number; copyToMs: number; texMs: number; residency?: FrameResidency }
@@ -211,7 +211,8 @@ export type WorkerResponse =
 
 /** B13-R 驻留遥测：VideoFrame 生命周期计数（worker 内自持，随 ack 捎带）。
  *  framesIn = 收到的 transfer 帧；framesClosed = worker 内显式 close；
- *  framesLive = in − closed（应为在途上传的瞬时值，持续增长即泄漏信号）；
+ *  framesLive = in − closed（WebGPU external ring 会有界保留每槽最新帧；
+ *  持续增长仍表示未按槽位/输入/设备生命周期回收）；
  *  uploadsOk/Err、closedOnErr = 错误路径回收数（判别 catch 分支漏 close）。 */
 export interface FrameResidency {
   framesIn: number;
