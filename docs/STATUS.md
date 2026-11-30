@@ -105,6 +105,7 @@
 | P238-R3 | 时间线历史不可变性与 SQLite 事务/备份策略 | 风险对策 | ⏳ 不改写既有 revision；清理计数只含当前 revision/草稿；备份保留最近 10 份 | [`BACKLOG#p238-r3`](BACKLOG.md#p238-r3) |
 | P238-R4 | Electron IPC、契约、Command 与凭据/路径安全 | 风险对策 | ⏳ 安全改动补负例并核对 Main/Preload 边界与 dispatcher 接入 | [`BACKLOG#p238-r4`](BACKLOG.md#p238-r4) |
 | P238-R5 | 目录或大型证据清理可能有隐藏引用 | 风险对策 | ⏳ 删除前全仓检索代码、配置、测试和文档链接 | [`BACKLOG#p238-r5`](BACKLOG.md#p238-r5) |
+| P238-R6 | 巨石模块拆分可能改变公开导入、路由或运行时行为 | 风险对策 | ⏳ 保留兼容门面并以现有 API/行为回归验证 | [`BACKLOG#p238-r6`](BACKLOG.md#p238-r6) |
 
 ---
 
