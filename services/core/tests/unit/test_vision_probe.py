@@ -22,6 +22,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import json
 from pathlib import Path
 
 import pytest
@@ -58,6 +59,22 @@ class FakeResponse:
     def json(self) -> dict:
         return self._payload
 
+    async def aiter_bytes(self):
+        yield json.dumps(self._payload).encode("utf-8")
+
+
+class FakeStream:
+    def __init__(self, client: "FakeClient", call: dict) -> None:
+        self.client = client
+        self.call = call
+
+    async def __aenter__(self) -> FakeResponse:
+        self.client.calls.append(self.call)
+        return self.client.response
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
 
 class FakeClient:
     """记录每一次网络调用。**调用计数是本文件的核心断言**。"""
@@ -66,15 +83,21 @@ class FakeClient:
         self.response = response
         self.calls: list[dict] = []
 
-    def __enter__(self) -> FakeClient:
+    @property
+    def is_closed(self) -> bool:
+        return False
+
+    async def __aenter__(self) -> FakeClient:
         return self
 
-    def __exit__(self, *exc: object) -> None:
+    async def __aexit__(self, *exc: object) -> None:
         return None
 
-    def post(self, url: str, *, json: dict, headers: dict) -> FakeResponse:
-        self.calls.append({"url": url, "body": json, "headers": headers})
-        return self.response
+    def stream(self, method: str, url: str, *, json: dict, headers: dict) -> FakeStream:
+        return FakeStream(
+            self,
+            {"method": method, "url": url, "body": json, "headers": headers},
+        )
 
 
 def _ok_response() -> FakeResponse:
@@ -208,20 +231,41 @@ def _seed_provider(state, tmp_path: Path) -> None:
     state.provider_secrets.set("prov_1", "secret-token")
 
 
-def test_app_state_wires_vision_probe_client_factory(tmp_path: Path) -> None:
+@pytest.mark.asyncio
+async def test_app_state_wires_vision_probe_client_factory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """create_app 装配的 vision_probe 必须带**可用的** client 工厂。
 
     漏传的后果链是完整的：探测恒抛 VISION_PROBE_UNSUPPORTED ⇒ Provider 永远
     untested ⇒ egress.create 的 fail-closed 永远拒绝 ⇒ 打标在生产里一次都跑不通。
     所以断言不停在「参数不是 None」，而是**真的拿到一个已就绪的 client**。
     """
+    import aivs_core.app as app_module
+
+    client = FakeClient(_ok_response())
+    factory_kwargs: dict = {}
+
+    def fake_async_client(**kwargs):
+        factory_kwargs.update(kwargs)
+        return client
+
+    monkeypatch.setattr(
+        app_module, "httpx",
+        type("StubHttpx", (), {"AsyncClient": staticmethod(fake_async_client)}),
+    )
     state = _build_probed_app(tmp_path)
     factory = state.vision_probe._client_factory
     assert factory is not None, "vision_probe 未接 client 工厂：探测会恒抛 VISION_PROBE_UNSUPPORTED"
 
-    with factory(timeout=5.0, trust_env=False) as client:
-        assert hasattr(client, "post"), f"工厂必须产出发得出请求的 client，实得 {client!r}"
+    async with factory(
+        timeout=5.0, trust_env=False, follow_redirects=False, verify=True,
+    ) as client:
+        assert hasattr(client, "stream"), f"工厂必须产出异步 client，实得 {client!r}"
         assert client.is_closed is False
+    assert factory_kwargs["verify"] is True
+    assert factory_kwargs["follow_redirects"] is False
+    assert factory_kwargs["trust_env"] is False
 
 
 async def test_app_wired_probe_reaches_supported_without_extra_wiring(
@@ -240,7 +284,7 @@ async def test_app_wired_probe_reaches_supported_without_extra_wiring(
     client = FakeClient(_ok_response())
     monkeypatch.setattr(
         app_module, "httpx",
-        type("StubHttpx", (), {"Client": staticmethod(lambda **kw: client)}),
+        type("StubHttpx", (), {"AsyncClient": staticmethod(lambda **kw: client)}),
     )
     state = _build_probed_app(tmp_path)
     _seed_provider(state, tmp_path)
@@ -462,14 +506,15 @@ def test_create_rejected_when_never_probed(env) -> None:
 # ── 4. 不经 claim 就发探测请求必须失败 ──
 
 
-def test_call_provider_without_claim_raises_and_sends_nothing(env) -> None:
+@pytest.mark.asyncio
+async def test_call_provider_without_claim_raises_and_sends_nothing(env) -> None:
     """无 claim ⇒ DomainError，且**一次网络调用都没发**。"""
     db, egress, providers, vault, asset_row = env
     client = FakeClient(_ok_response())
     service = _service(env, client)
     frame = probe_frame(PROBE_JPEG)
     with pytest.raises(DomainError) as caught:
-        service._call_provider(  # noqa: SLF001 直接测内部边界
+        await service._call_provider(  # noqa: SLF001 直接测内部边界
             {"provider_config_id": "prov_1", "base_url": "https://provider.test/v1",
              "model": "vision-model"},
             "secret-token", frame, None,
@@ -478,7 +523,8 @@ def test_call_provider_without_claim_raises_and_sends_nothing(env) -> None:
     assert client.calls == []
 
 
-def test_forged_claim_dict_is_rejected_and_sends_nothing(env) -> None:
+@pytest.mark.asyncio
+async def test_forged_claim_dict_is_rejected_and_sends_nothing(env) -> None:
     """**伪造的 claim 返回值**不得放行——判据必须回库，不能只信这个 dict。
 
     这条是负向对照逼出来的：把 _claim 换成"返回一个带 generation_id 的 dict"
@@ -497,7 +543,7 @@ def test_forged_claim_dict_is_rejected_and_sends_nothing(env) -> None:
         allow_unprobed=True)
     forged = {"generation_id": created["keyframe_generation_id"]}
     with pytest.raises(DomainError) as caught:
-        service._call_provider(  # noqa: SLF001 直接打这道边界
+        await service._call_provider(  # noqa: SLF001 直接打这道边界
             {"provider_config_id": "prov_1", "base_url": "https://provider.test/v1",
              "model": "vision-model"},
             "secret-token", probe_frame(PROBE_JPEG), forged,
@@ -506,7 +552,8 @@ def test_forged_claim_dict_is_rejected_and_sends_nothing(env) -> None:
     assert client.calls == []  # 零字节外传
 
 
-def test_claim_guard_reads_consumed_at_from_db(env) -> None:
+@pytest.mark.asyncio
+async def test_claim_guard_reads_consumed_at_from_db(env) -> None:
     """真正的 claim 消费后，同一道守卫必须放行（否则上一条可能只是恒红）。"""
     db, egress, providers, vault, _ = env
     client = FakeClient(_ok_response())
@@ -516,7 +563,7 @@ def test_claim_guard_reads_consumed_at_from_db(env) -> None:
         "proj_1", preview["keyframe_egress_preview_id"], preview["payload_sha256"],
         allow_unprobed=True)  # 同上一用例：造前置状态，不测能力门禁
     claim = egress.claim_for_runner("proj_1", created["keyframe_generation_id"])
-    outcome = service._call_provider(  # noqa: SLF001
+    outcome = await service._call_provider(  # noqa: SLF001
         {"provider_config_id": "prov_1", "base_url": "https://provider.test/v1",
          "model": "vision-model"},
         "secret-token", probe_frame(PROBE_JPEG), claim,

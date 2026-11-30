@@ -113,7 +113,7 @@ def _keyframe_animation_filters(
     comma = "\\,"
     if t_scale is not None:
         step += 1
-        scaled = f"ks{step}"
+        scaled = f"{base_label}_ks{step}"
         clauses.append(
             f"[{current}]scale=w='iw*max({t_scale}{comma}0.05)':h='ih*max({t_scale}{comma}0.05)'"
             f":eval=frame[{scaled}]"
@@ -121,7 +121,7 @@ def _keyframe_animation_filters(
         current = scaled
     if rotate_expr is not None:
         step += 1
-        rotated = f"kr{step}"
+        rotated = f"{base_label}_kr{step}"
         clauses.append(f"[{current}]rotate='{rotate_expr}*PI/180':c=black@0:ow=iw:oh=ih[{rotated}]")
         current = rotated
     if opacity_expr is not None:
@@ -132,7 +132,7 @@ def _keyframe_animation_filters(
         # 帧列表，UI 数值仍按插值显示，渲染统一为线性整体渐变。
         frames = keyframes["opacity"]["frames"]
         clauses.append(f"[{current}]format=yuva420p[{current}y]")
-        fade_target = f"ko{step}"
+        fade_target = f"{base_label}_ko{step}"
         clauses.append(
             f"[{current}y]fade=alpha=1:st=0.000000:d={_seconds(frames[-1]['t_us'])}[{fade_target}]"
         )
@@ -141,7 +141,7 @@ def _keyframe_animation_filters(
     if position is not None:
         x_expr, y_expr = position
         step += 1
-        positioned = f"kp{step}"
+        positioned = f"{base_label}_kp{step}"
         # 位置在预置黑底输入上合成（段内容浮于其上）。
         # shortest=1：黑底主输入时长为 timeline_total（远超本段），不终止输出会把
         # 段链撑到时间线总长（concat 超长、渲染校验失败），必须止于内容长度。

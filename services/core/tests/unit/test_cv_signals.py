@@ -1,5 +1,6 @@
 from __future__ import annotations  # noqa: I001
 
+import asyncio
 import sqlite3
 from pathlib import Path
 
@@ -25,6 +26,8 @@ from aivs_core.media.cv_signals import (
     _nms,
     _parse_window_rms,
     _parse_showinfo,
+    analyze_faces,
+    analyze_video,
     analysis_budget_s,
     clamp_budget_per_minute_s,
     clamp_target_gap_us,
@@ -37,6 +40,7 @@ from aivs_core.media.cv_signals import (
     project_full_decode_s,
     select_sampling_plan,
 )
+from aivs_core.media import cv_signals as cv_module
 
 
 def _flat(value: float) -> np.ndarray:
@@ -46,6 +50,46 @@ def _flat(value: float) -> np.ndarray:
 def _textured(seed: int) -> np.ndarray:
     rng = np.random.default_rng(seed)
     return rng.random((THUMB_HEIGHT, THUMB_WIDTH)).astype(np.float32)
+
+
+class _ChunkedReader:
+    def __init__(self, chunks: list[bytes]) -> None:
+        self.chunks = list(chunks)
+
+    async def read(self, _size: int = -1) -> bytes:
+        if not self.chunks:
+            return b""
+        if _size < 0:
+            result = b"".join(self.chunks)
+            self.chunks.clear()
+            return result
+        return self.chunks.pop(0)
+
+
+class _FakeDecodeProcess:
+    def __init__(self, chunks: list[bytes], stderr: bytes = b"") -> None:
+        self.stdout = _ChunkedReader(chunks)
+        self.stderr = _ChunkedReader([stderr])
+        self.returncode: int | None = 0
+
+    async def wait(self) -> int:
+        return int(self.returncode or 0)
+
+    def kill(self) -> None:
+        self.returncode = -9
+
+
+def _split_non_aligned(payload: bytes) -> list[bytes]:
+    sizes = (4096, 1000, 8191, 777)
+    chunks = []
+    offset = 0
+    size_index = 0
+    while offset < len(payload):
+        size = sizes[size_index % len(sizes)]
+        chunks.append(payload[offset:offset + size])
+        offset += size
+        size_index += 1
+    return chunks
 
 
 # ----------------------------------------------------------------------
@@ -111,6 +155,63 @@ def test_parse_showinfo_timestamps() -> None:
 def test_parse_showinfo_ignores_malformed() -> None:
     stderr = "pts_time:not-a-number\n[Parsed_showinfo_1 @ 0x1] pts_time:2.0\n"
     assert _parse_showinfo(stderr) == [2_000_000]
+
+
+@pytest.mark.asyncio
+async def test_analyze_video_preserves_frames_across_non_aligned_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    frame_bytes = THUMB_WIDTH * THUMB_HEIGHT
+    raw = b"".join(bytes([value]) * frame_bytes for value in (0, 128, 255))
+    stderr = b"\n".join(
+        (
+            b"[Parsed_showinfo_1 @ 0x1] n: 0 pts_time:0",
+            b"[Parsed_showinfo_1 @ 0x1] n: 1 pts_time:1",
+            b"[Parsed_showinfo_1 @ 0x1] n: 2 pts_time:2",
+        )
+    )
+    process = _FakeDecodeProcess(_split_non_aligned(raw), stderr)
+
+    async def fake_create_subprocess_exec(*_args, **_kwargs):
+        return process
+
+    monkeypatch.setattr(cv_module.asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+    samples = await analyze_video(Path("ffmpeg"), Path("input.mp4"), asyncio.Event())
+
+    assert len(samples) == 3
+    assert [sample["timestamp_us"] for sample in samples] == [0, 1_000_000, 2_000_000]
+    assert [sample["brightness"] for sample in samples] == pytest.approx(
+        [0.0, 128 / 255, 1.0], abs=0.001,
+    )
+
+
+@pytest.mark.asyncio
+async def test_analyze_faces_preserves_rgb_frames_across_non_aligned_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    frame_bytes = 160 * 120 * 3
+    raw = b"".join(bytes([value]) * frame_bytes for value in (10, 220))
+    process = _FakeDecodeProcess(_split_non_aligned(raw))
+    seen: list[int] = []
+
+    class Detector:
+        def detect(self, frame: np.ndarray) -> list[float]:
+            value = int(frame[0, 0, 0])
+            seen.append(value)
+            return [value / 255]
+
+    async def fake_create_subprocess_exec(*_args, **_kwargs):
+        return process
+
+    monkeypatch.setattr(cv_module.asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+    faces = await analyze_faces(
+        Path("ffmpeg"), Path("input.mp4"), asyncio.Event(), Detector(),
+    )
+
+    assert seen == [10, 220]
+    assert faces[0][0] == 1 and faces[1][0] == 1
+    assert faces[0][1] == pytest.approx(10 / 255)
+    assert faces[1][1] == pytest.approx(220 / 255)
 
 
 def _ametadata_dump(rows: list[tuple[float, str]]) -> str:

@@ -577,6 +577,10 @@ class RenderPlanCompiler:
                 "origin": item["origin"],
                 "edited": item["edited"],
                 "source_segment_ids": item["source_segment_ids"],
+                **(
+                    {"style_override": item["style_override"]}
+                    if item.get("style_override") else {}
+                ),
             }
             for item in document["captions"]
         ]

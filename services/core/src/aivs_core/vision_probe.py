@@ -68,6 +68,7 @@ from .media.vision_adapter import (
     vision_adapter_supported,
 )
 from .projects import DomainError
+from .provider_http import ProviderResponseTooLarge, post_json_limited
 
 # 探测用固定 JPEG：64x64 彩条，**1025 字节**，由生产编码路径生成，
 # `jpeg_dimensions()` 与 PIL 双解（`test_probe_jpeg_is_a_decodable_image` 锁住）。
@@ -325,7 +326,7 @@ class VisionProbeService:
                 allow_unprobed=True,
             )
             claim = self._claim(project_id, created["keyframe_generation_id"])
-            outcome = self._call_provider(provider, secret, frame, claim)
+            outcome = await self._call_provider(provider, secret, frame, claim)
             failure = outcome["failure_code"]
             if failure is None:
                 adapter = VISION_ADAPTER_IDS[0]
@@ -374,7 +375,7 @@ class VisionProbeService:
         """
         return self.egress.claim_for_runner(project_id, generation_id)
 
-    def _call_provider(
+    async def _call_provider(
         self, provider: dict[str, Any], secret: str, frame: EncodedFrame,
         claim: dict[str, Any],
     ) -> dict[str, Any]:
@@ -404,17 +405,25 @@ class VisionProbeService:
         )
         body = build_body(request, provider["model"], max_tokens=PROBE_MAX_TOKENS)
         url = provider["base_url"].rstrip("/") + "/chat/completions"
-        with self._client_factory(timeout=60.0, trust_env=False) as client:
-            response = client.post(
-                url, json=body, headers={"Authorization": f"Bearer {secret}"}
-            )
-        if response.status_code != 200:
-            return {"status_code": response.status_code,
-                    "failure_code": _failure_code_for(response.status_code)}
+        try:
+            async with self._client_factory(
+                timeout=60.0, trust_env=False, follow_redirects=False, verify=True,
+            ) as client:
+                status_code, response_json = await post_json_limited(
+                    client,
+                    url,
+                    payload=body,
+                    headers={"Authorization": f"Bearer {secret}"},
+                )
+        except ProviderResponseTooLarge:
+            return {"status_code": 200, "failure_code": "PROVIDER_RESPONSE_TOO_LARGE"}
+        if status_code != 200:
+            return {"status_code": status_code,
+                    "failure_code": _failure_code_for(status_code)}
         # HTTP 200 不等于「vision 能力可用」：内容不合受控结构时仍然是失败。
         # 把 200 一律当 supported 会让"网关收下了请求但模型不会用图片"假绿。
         try:
-            parsed = parse_tag_response(response.json(), ())
+            parsed = parse_tag_response(response_json, ())
         except (ValueError, KeyError, TypeError):
             return {"status_code": 200, "failure_code": VISION_PROBE_SCHEMA_MISMATCH}
         if parsed["exhausted"]:

@@ -33,6 +33,7 @@ from .media.vision_adapter import (
     parse_tag_response,
 )
 from .projects import DomainError
+from .provider_http import ProviderResponseTooLarge, post_json_limited
 
 # provider_invocations 的稳定标识（审计用，不是 UI 文案）。
 KEYFRAME_TAGGING_CAPABILITY = "keyframe_tagging"
@@ -55,7 +56,7 @@ class KeyframeTaggingService:
         self.egress = egress
         self.providers = providers
         self.vault = vault
-        self._client_factory = client_factory or (lambda **kw: httpx.Client(**kw))
+        self._client_factory = client_factory or (lambda **kw: httpx.AsyncClient(**kw))
         self._vocabulary = vocabulary
 
     @property
@@ -233,21 +234,28 @@ class KeyframeTaggingService:
                 provider=provider, input_sha256=input_sha256,
             )
             try:
-                with self._client_factory(timeout=240.0, trust_env=False) as client:
-                    response = client.post(
+                async with self._client_factory(
+                    timeout=240.0, trust_env=False, follow_redirects=False, verify=True,
+                ) as client:
+                    status_code, response_json = await post_json_limited(
+                        client,
                         url,
-                        json=body,
+                        payload=body,
                         headers={"Authorization": f"Bearer {secret}"},
                     )
-                if response.status_code != 200:
+                if status_code != 200:
                     raise DomainError(
                         "VISION_PROVIDER_UNSUPPORTED",
-                        f"Provider 返回 {response.status_code}",
+                        f"Provider 返回 {status_code}",
                     )
-                parsed = parse_tag_response(response.json(), vocabulary.labels)
+                parsed = parse_tag_response(response_json, vocabulary.labels)
             except DomainError as exc:
                 self._finish_invocation(invocation_id, "failed", exc.code)
                 raise
+            except ProviderResponseTooLarge as exc:
+                code = "PROVIDER_RESPONSE_TOO_LARGE"
+                self._finish_invocation(invocation_id, "failed", code)
+                raise DomainError(code, "Provider 响应超过字节上限") from exc
             except Exception:
                 self._finish_invocation(
                     invocation_id, "failed", "VISION_PROVIDER_UNSUPPORTED",

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import shutil
 import sqlite3
+import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,17 @@ def _iso_to_epoch(value: str) -> float:
         return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
     except (ValueError, TypeError):
         return 0.0
+
+
+def _iso_to_monotonic(
+    value: str, *, wall_now: float, monotonic_now: float,
+) -> float:
+    """将持久化墙上时间映射到 monotonic 域，供 scheduler 计算等待时长。"""
+    created_epoch = _iso_to_epoch(value)
+    if created_epoch <= 0.0:
+        return monotonic_now
+    age = max(0.0, wall_now - created_epoch)
+    return monotonic_now - age
 
 AsrRunner = Callable[
     [Any, asyncio.Event, Callable[[float], None], Callable[[str], None]],
@@ -749,8 +761,8 @@ class JobService:
         """B16 调度循环：分级 FIFO + 资源令牌准入（重任务单槽、network/light
         有界并行）；无调度器时回退旧单槽行为（兼容测试/旧构造）。"""
         while True:
-            if not self.tasks:
-                if self.scheduler is None:
+            if self.scheduler is None:
+                if not self.tasks:
                     # 旧路径：一次一个（行为与 B16 前完全一致）
                     with self.db.connection() as db:
                         row = db.execute(
@@ -758,42 +770,46 @@ class JobService:
                         ).fetchone()
                     if row:
                         self._spawn(row[0])
-                else:
-                    # B16：全部 queued 候选 → 优先级排序 → 逐个 admit 尝试
-                    # （高优先级资源不足不阻塞低优先级可运行任务）
-                    with self.db.connection() as db:
-                        rows = db.execute(
-                            "SELECT id, kind, created_at FROM jobs WHERE status='queued' "
-                            "ORDER BY created_at LIMIT 128"
-                        ).fetchall()
-                    candidates = [
-                        {
-                            "job_id": row["id"],
-                            "kind": row["kind"],
-                            # created_at 为 ISO 串——排序稳定即可（同批内比较）；
-                            # aging 用 ts_epoch 转换（失败退 0 = 不 aging，保守）
-                            "created_ts": _iso_to_epoch(str(row["created_at"])),
-                        }
-                        for row in rows
-                    ]
-                    ranked = sorted(
-                        candidates,
-                        key=lambda item: (
-                            self.scheduler.effective_priority(
-                                policy_for(str(item["kind"])), float(item["created_ts"])),
-                            float(item["created_ts"]),
-                            str(item["job_id"]),
+            elif len(self.tasks) < _MAX_CONCURRENT_JOBS:
+                # B16：全部 queued 候选 → 优先级排序 → 持续 admit 到总配额满
+                # （高优先级资源不足不阻塞低优先级可运行任务）。
+                with self.db.connection() as db:
+                    rows = db.execute(
+                        "SELECT id, kind, created_at FROM jobs WHERE status='queued' "
+                        "ORDER BY created_at LIMIT 128"
+                    ).fetchall()
+                wall_now = time.time()
+                monotonic_now = time.monotonic()
+                candidates = [
+                    {
+                        "job_id": row["id"],
+                        "kind": row["kind"],
+                        # DB 持久化 ISO 墙上时间转换到 scheduler 的 monotonic 域；
+                        # 格式错误时按“刚入队”处理，不会虚增等待时间。
+                        "created_ts": _iso_to_monotonic(
+                            str(row["created_at"]), wall_now=wall_now,
+                            monotonic_now=monotonic_now,
                         ),
-                    )
-                    for candidate in ranked:
-                        if len(self.tasks) >= _MAX_CONCURRENT_JOBS:
-                            break
-                        admission = await self.scheduler.admit(
-                            str(candidate["kind"]), str(candidate["job_id"]))
-                        if admission is None:
-                            continue  # 资源不足/lease 暂缓：试下一候选（防头阻塞）
-                        self._spawn(str(candidate["job_id"]), admission)
-                        break  # 本轮只启动一个（0.05s 轮询逐个放行）
+                    }
+                    for row in rows
+                ]
+                ranked = sorted(
+                    candidates,
+                    key=lambda item: (
+                        self.scheduler.effective_priority(
+                            policy_for(str(item["kind"])), float(item["created_ts"])),
+                        float(item["created_ts"]),
+                        str(item["job_id"]),
+                    ),
+                )
+                for candidate in ranked:
+                    if len(self.tasks) >= _MAX_CONCURRENT_JOBS:
+                        break
+                    admission = await self.scheduler.admit(
+                        str(candidate["kind"]), str(candidate["job_id"]))
+                    if admission is None:
+                        continue  # 资源不足/lease 暂缓：试下一候选（防头阻塞）
+                    self._spawn(str(candidate["job_id"]), admission)
             await asyncio.sleep(0.05)
 
     def _spawn(self, job_id: str, admission: Any = None) -> None:

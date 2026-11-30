@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -132,6 +133,50 @@ def test_preview_and_export_plans_share_content_semantics(tmp_path: Path) -> Non
     assert "path" not in serialized.lower()
     assert "filter_complex" not in serialized
     assert preview == compiler.compile("p1", revision_id, "authoritative_preview")
+
+
+def test_caption_style_override_reaches_render_plan_ass_and_preview_ir(tmp_path: Path) -> None:
+    from aivs_core.rendering.ass import build_ass
+    from aivs_core.rendering.ir import project_preview_ir
+
+    compiler, database, parent_revision_id = _compiler(tmp_path)
+    baseline = compiler.compile("p1", parent_revision_id, "authoritative_preview")
+    with database.connection() as db:
+        row = db.execute(
+            "SELECT document_json FROM timeline_revisions WHERE id=?",
+            (parent_revision_id,),
+        ).fetchone()
+        document = json_loads(row["document_json"])
+        document["captions"][0]["style_override"] = {"font_size": 84, "bold": True}
+        document_json = json_dumps(document)
+        db.execute(
+            "INSERT INTO timeline_revisions VALUES (?,?,?,?,?,?,?,?,?)",
+            (
+                "r2", "p1", parent_revision_id, 2, document_json,
+                hashlib.sha256(document_json.encode("utf-8")).hexdigest(),
+                "style override fixture", "user", "now",
+            ),
+        )
+
+    styled = compiler.compile("p1", "r2", "authoritative_preview")
+    caption = styled["captions"]["items"][0]
+    assert caption["style_override"] == {"font_size": 84, "bold": True}
+    assert styled["content_fingerprint"] != baseline["content_fingerprint"]
+
+    preset_path = (
+        Path(__file__).resolve().parents[4] / "resources" / "fonts" / "caption-presets.json"
+    )
+    presets = json.loads(preset_path.read_text(encoding="utf-8"))
+    ass = build_ass(styled["captions"]["items"], {"family": "Arial"}, presets)
+    assert "\\fs84" in ass
+
+    probes = {
+        "v1": {"video_streams": [{"width": 1920, "height": 1080}], "audio_streams": [{}]},
+        "i1": {"video_streams": [{"width": 1920, "height": 1080}], "audio_streams": []},
+    }
+    ir = project_preview_ir(styled, probes)
+    assert ir["caption_override_styles"]["caption1"]["font_size"] == 84
+    assert ir["caption_override_styles"]["caption1"]["bold"] is True
 
 
 def test_plan_output_ratio_overrides_dimensions_and_profile(tmp_path: Path) -> None:

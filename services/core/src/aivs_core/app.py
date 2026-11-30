@@ -902,6 +902,24 @@ class CoreState:
         # 脱敏回显值只喂错误文案（scheme://host:port）；出网代理本体走下面的 factory。
         _proxy_display = proxy_display_value(self.provider_proxy)
 
+        def provider_http_client_factory(**kwargs: Any) -> Any:
+            # Provider 请求显式忽略系统代理、重定向和不可信证书；应用代理
+            # 只来自 resolve_provider_proxy 的配置结果。
+            kwargs.pop("trust_env", None)
+            kwargs.pop("follow_redirects", None)
+            kwargs.pop("verify", None)
+            options = {
+                "trust_env": False,
+                "follow_redirects": False,
+                "verify": True,
+                **kwargs,
+            }
+            if self.provider_proxy:
+                options["proxy"] = self.provider_proxy
+            return httpx.AsyncClient(**options)
+
+        self._provider_http_client_factory = provider_http_client_factory
+
         if self.provider_proxy:
             _proxy = self.provider_proxy
 
@@ -1084,21 +1102,20 @@ class CoreState:
 
         self.keyframe_tagging = KeyframeTaggingService(
             self.db, self.keyframe_egress, self.providers, self.provider_secrets,
+            client_factory=self._provider_http_client_factory,
         )
         self.jobs.keyframe_runner = self.keyframe_tagging.run_tagging_job
         # S3：vision 能力探测。探测**本身也是网络调用**，因此走同一条
         # prepare→create→claim 三段式（Design Gate §3.2 I-1 / §5.1）。
         #
-        # client_factory **必须在这里给**：探测服务自身不像 KeyframeTaggingService
-        # 那样有 `or (lambda **kw: httpx.Client(**kw))` 默认值，缺了它 _call_provider
-        # 会恒抛 VISION_PROBE_UNSUPPORTED ⇒ Provider 永远 untested ⇒ create 的
-        # fail-closed 永远拒绝 ⇒ 打标链路在生产里一次都跑不通。这正是「一处在 app
-        # 装配、一处在服务默认值」的不一致，故两处口径必须相同（同一句式）。
+        # 两项服务共用应用级工厂，确保同一条显式代理配置与 HTTP 安全策略；
+        # 探测服务没有默认工厂，漏接会 fail-closed，打标服务的默认 client
+        # 则不包含 Core 的代理设置。
         from .vision_probe import VisionProbeService
 
         self.vision_probe = VisionProbeService(
             self.db, self.keyframe_egress, self.providers, self.provider_secrets,
-            client_factory=lambda **kw: httpx.Client(**kw),
+            client_factory=self._provider_http_client_factory,
         )
         self.keyframe = KeyframeOrchestrator(
             self.db, self.keyframe_egress, settings.ffmpeg

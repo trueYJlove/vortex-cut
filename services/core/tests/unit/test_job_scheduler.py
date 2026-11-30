@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 
 import pytest
 
@@ -27,6 +28,7 @@ from aivs_core.job_scheduler import (
     LeaseClock,
     policy_for,
 )
+from aivs_core.jobs import _iso_to_monotonic
 
 
 def test_kind_policies_cover_plan_tiers() -> None:
@@ -159,6 +161,23 @@ def test_aging_step_boundaries() -> None:
     assert scheduler.effective_priority(policy, 100.0, now=100.0 + 2 * AGE_STEP_S) == 3
     assert scheduler.effective_priority(policy, 100.0, now=100.0 + 9 * AGE_STEP_S) == 2
     assert scheduler.effective_priority(policy, 100.0, now=100.0 + 99 * AGE_STEP_S) == 2
+
+
+def test_persisted_wall_clock_age_is_projected_to_monotonic_domain() -> None:
+    scheduler = JobScheduler(clock=LeaseClock())
+    created_at = datetime.fromtimestamp(1_000.0, timezone.utc).isoformat()
+    projected = _iso_to_monotonic(
+        created_at, wall_now=1_095.0, monotonic_now=500.0,
+    )
+    assert projected == pytest.approx(405.0)
+    assert scheduler.effective_priority(
+        policy_for("vertical_sample"), projected, now=500.0,
+    ) == 2
+
+    malformed = _iso_to_monotonic(
+        "not-a-timestamp", wall_now=1_095.0, monotonic_now=500.0,
+    )
+    assert malformed == 500.0  # Invalid persisted timestamps do not gain fake age.
 
 
 class TestLease:

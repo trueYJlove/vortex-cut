@@ -22,7 +22,7 @@ import asyncio
 import math
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, AsyncIterator, Callable
 
 import numpy as np
 
@@ -571,6 +571,25 @@ def _nms(
     return keep
 
 
+async def _iter_raw_frames(stdout: Any, frame_bytes: int) -> AsyncIterator[bytes]:
+    """将任意 stdout 分块拼接成完整 rawvideo 帧，拒绝不完整尾帧。"""
+    remainder = bytearray()
+    while True:
+        chunk = await stdout.read(frame_bytes * 16)
+        if not chunk:
+            break
+        remainder.extend(chunk)
+        complete_size = len(remainder) - (len(remainder) % frame_bytes)
+        if complete_size == 0:
+            continue
+        complete = bytes(remainder[:complete_size])
+        del remainder[:complete_size]
+        for offset in range(0, complete_size, frame_bytes):
+            yield complete[offset:offset + frame_bytes]
+    if remainder:
+        raise CvAnalysisError("CV_FRAME_ALIGNMENT", "FFmpeg rawvideo 输出包含不完整帧")
+
+
 async def analyze_faces(
     ffmpeg: Path,
     input_path: Path,
@@ -623,25 +642,21 @@ async def analyze_faces(
     try:
         assert process.stdout is not None
         loop = asyncio.get_running_loop()
-        while True:
-            chunk = await process.stdout.read(frame_bytes * 16)
-            if not chunk:
-                break
-            offset = 0
-            while offset + frame_bytes <= len(chunk):
-                frame = (
-                    np.frombuffer(
-                        chunk, dtype=np.uint8, count=frame_bytes, offset=offset
-                    )
-                    .reshape(transport_height, transport_width, 3)
-                )
-                scores = await loop.run_in_executor(None, detector.detect, frame)
-                if scores:
-                    faces[index] = (len(scores), max(scores))
-                offset += frame_bytes
-                index += 1
+        async for raw_frame in _iter_raw_frames(process.stdout, frame_bytes):
+            frame = np.frombuffer(raw_frame, dtype=np.uint8).reshape(
+                transport_height, transport_width, 3
+            )
+            scores = await loop.run_in_executor(None, detector.detect, frame)
+            if scores:
+                faces[index] = (len(scores), max(scores))
+            index += 1
         await process.wait()
         stderr = (await stderr_task).decode("utf-8", errors="replace")[-262144:]
+    except BaseException:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+        raise
     finally:
         if not stderr_task.done():
             stderr_task.cancel()
@@ -704,25 +719,16 @@ async def analyze_video(
     progress_state: dict[str, int] = {"bucket": -1}
     try:
         assert process.stdout is not None
-        while True:
-            chunk = await process.stdout.read(frame_bytes * 16)
-            if not chunk:
-                break
-            # 帧对齐切块（read 可能跨帧边界返回任意长度）
-            offset = 0
-            while offset + frame_bytes <= len(chunk):
-                frame = (
-                    np.frombuffer(
-                        chunk, dtype=np.uint8, count=frame_bytes, offset=offset
-                    )
-                    .reshape(THUMB_HEIGHT, THUMB_WIDTH)
-                    .astype(np.float32)
-                    / 255.0
-                )
-                signals = frame_signals(frame, previous)
-                samples.append(signals)
-                previous = frame
-                offset += frame_bytes
+        async for raw_frame in _iter_raw_frames(process.stdout, frame_bytes):
+            frame = (
+                np.frombuffer(raw_frame, dtype=np.uint8)
+                .reshape(THUMB_HEIGHT, THUMB_WIDTH)
+                .astype(np.float32)
+                / 255.0
+            )
+            signals = frame_signals(frame, previous)
+            samples.append(signals)
+            previous = frame
             # 细粒度进度：整百分点变化才回调（DB UPDATE 节流）；仅等间隔
             # 采样路径有期望样本数可算真实比例。
             if progress and expected_samples and samples:
@@ -730,7 +736,7 @@ async def analyze_video(
                 if bucket != progress_state["bucket"]:
                     progress_state["bucket"] = bucket
                     progress(bucket / 100)
-            # 每块读完即查取消（Event.is_set 开销可忽略；阶段 2 deadline 依赖及时中止）。
+            # 每帧读完即查取消（Event.is_set 开销可忽略；阶段 2 deadline 依赖及时中止）。
             if cancel_event.is_set():
                 cancelled = True
                 process.kill()
@@ -739,6 +745,11 @@ async def analyze_video(
         if not cancelled:
             await process.wait()
         stderr = (await stderr_task).decode("utf-8", errors="replace")[-262144:]
+    except BaseException:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+        raise
     finally:
         if not stderr_task.done():
             stderr_task.cancel()

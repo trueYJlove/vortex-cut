@@ -1,8 +1,10 @@
+import asyncio
 from pathlib import Path
 
 import pytest
 
-from aivs_core.database import Database
+from aivs_core.database import Database, utc_now
+from aivs_core.job_scheduler import JobScheduler
 from aivs_core.jobs import JobService
 
 
@@ -87,6 +89,55 @@ def test_job_serialization_hides_input_path(tmp_path):
     )
     detail = service.get(job["job_id"])
     assert detail and "path" not in detail["input"]
+
+
+@pytest.mark.asyncio
+async def test_scheduler_loop_fills_network_and_light_capacity_in_one_pass(tmp_path: Path) -> None:
+    db = Database(tmp_path / "scheduler.db")
+    db.initialize()
+    scheduler = JobScheduler()
+    service = JobService(
+        db, tmp_path, Path("ffmpeg"), FakeProbe(), FakeEncoders(),
+        lambda _: None, scheduler=scheduler,
+    )
+    now = utc_now()
+    queued = (
+        ("network-1", "transcription", "network"),
+        ("network-2", "candidate_generation", "network"),
+        ("light-1", "waveform", "light"),
+        ("light-2", "filmstrip", "light"),
+    )
+    with db.connection() as connection:
+        for job_id, kind, resource_class in queued:
+            connection.execute(
+                "INSERT INTO jobs(id,kind,type,status,stage,progress,input_json,"
+                "resource_class,attempt,created_at,updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (job_id, kind, kind, "queued", "queued", 0, "{}", resource_class, 1, now, now),
+            )
+
+    started: list[str] = []
+    started_four = asyncio.Event()
+    release = asyncio.Event()
+
+    async def hold_job(job_id: str) -> None:
+        started.append(job_id)
+        if len(started) == 4:
+            started_four.set()
+        await release.wait()
+
+    service._run = hold_job  # type: ignore[method-assign]
+    worker = asyncio.create_task(service._loop())
+    try:
+        await asyncio.wait_for(started_four.wait(), timeout=1.0)
+        assert set(started) == {job_id for job_id, _, _ in queued}
+        assert len(service.tasks) == 4
+        assert scheduler.held_for("network") == 2
+        assert scheduler.held_for("light") == 2
+    finally:
+        worker.cancel()
+        release.set()
+        await asyncio.gather(worker, *list(service.tasks.values()), return_exceptions=True)
 
 
 def test_candidate_generation_retry_is_rejected_and_restart_interrupts(tmp_path: Path) -> None:

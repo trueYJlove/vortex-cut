@@ -40,23 +40,41 @@ class FakeResponse:
     def json(self) -> dict:
         return self._payload
 
+    async def aiter_bytes(self):
+        yield json.dumps(self._payload).encode("utf-8")
+
+
+class FakeStream:
+    def __init__(self, client: "FakeClient", call: dict) -> None:
+        self.client = client
+        self.call = call
+
+    async def __aenter__(self) -> FakeResponse:
+        self.client.calls.append(self.call)
+        if not self.client.responses:
+            raise AssertionError("no scripted response left")
+        return self.client.responses.pop(0)
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
 
 class FakeClient:
     def __init__(self, responses: list[FakeResponse]) -> None:
         self.responses = list(responses)
         self.calls: list[dict] = []
 
-    def __enter__(self) -> FakeClient:
+    async def __aenter__(self) -> FakeClient:
         return self
 
-    def __exit__(self, *exc: object) -> None:
+    async def __aexit__(self, *exc: object) -> None:
         return None
 
-    def post(self, url: str, *, json: dict, headers: dict) -> FakeResponse:
-        self.calls.append({"url": url, "body": json, "headers": headers})
-        if not self.responses:
-            raise AssertionError("no scripted response left")
-        return self.responses.pop(0)
+    def stream(self, method: str, url: str, *, json: dict, headers: dict) -> FakeStream:
+        return FakeStream(
+            self,
+            {"method": method, "url": url, "body": json, "headers": headers},
+        )
 
 
 def _completion(labels: list[str], notes: str | None) -> FakeResponse:

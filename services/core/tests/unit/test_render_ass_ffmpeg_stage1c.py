@@ -480,8 +480,34 @@ def test_keyframe_animation_filters_generated_and_passthrough() -> None:
     joined = ";".join(result)
     assert "scale=w='iw*max(" in joined and ":eval=frame" in joined
     assert "overlay=x='(W-w)/2+" in joined and "*(W/2)'" in joined
-    assert "[2:v][ks1]overlay=" in joined
+    assert "[2:v][vbase1_ks1]overlay=" in joined
     assert result[-1].endswith("[out]")
+
+
+def test_keyframe_animation_intermediate_labels_are_unique_per_segment() -> None:
+    from aivs_core.rendering.ffmpeg import _keyframe_animation_filters
+
+    keyframes = {
+        "scale": {"frames": [{"t_us": 0, "v": 1.0}, {"t_us": 1_000_000, "v": 1.2}]},
+        "rotate": {"frames": [{"t_us": 0, "v": 0.0}, {"t_us": 1_000_000, "v": 15.0}]},
+        "opacity": {"frames": [{"t_us": 0, "v": 1.0}, {"t_us": 1_000_000, "v": 0.0}]},
+        "position": {
+            "frames": [
+                {"t_us": 0, "x": 0.0, "y": 0.0},
+                {"t_us": 1_000_000, "x": 0.5, "y": -0.5},
+            ],
+        },
+    }
+    clauses = []
+    clauses.extend(_keyframe_animation_filters(
+        {"keyframes": keyframes}, "source_a", "vbase1", "out1", 540, 960, 2,
+    ))
+    clauses.extend(_keyframe_animation_filters(
+        {"keyframes": keyframes}, "source_b", "vbase2", "out2", 540, 960, 3,
+    ))
+    output_labels = [clause.rsplit("[", 1)[1][:-1] for clause in clauses]
+    assert len(output_labels) == len(set(output_labels))
+    assert "vbase1_ks1" in output_labels and "vbase2_ks1" in output_labels
 
 
 def test_builder_embeds_animation_chain_for_keyframed_segment() -> None:

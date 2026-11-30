@@ -37,6 +37,7 @@
 - `services/core/src/aivs_core/keyframe_tagging.py`
 - `services/core/src/aivs_core/vision_probe.py`
 - `services/core/src/aivs_core/app.py`
-- `services/core/tests/` 下仅与上述行为直接对应的现有测试文件
+- `services/core/src/aivs_core/provider_http.py`（有界异步 JSON 响应读取）
+- `services/core/tests/unit/test_jobs.py`、`test_job_scheduler.py`、`test_render_plan_stage1c.py`、`test_render_ass_ffmpeg_stage1c.py`、`test_cv_signals.py`、`test_keyframe_tagging.py`、`test_keyframe_purge_after_tagging.py`、`test_vision_probe.py`，以及新增 `test_provider_http.py`
 
 扩展本波次白名单前，先更新本计划与风险登记；没有证据表明任务需要时，不触碰 migration、contracts、架构目录或用户数据。
