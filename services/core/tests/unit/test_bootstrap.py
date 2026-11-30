@@ -22,6 +22,16 @@ def test_image_provider_network_is_explicit_and_fail_closed() -> None:
     assert enabled.image_provider_network_enabled is True
 
 
+def test_provider_proxy_is_read_from_environment_not_command_line(monkeypatch) -> None:
+    monkeypatch.setenv("AIVS_PROVIDER_PROXY", "http://127.0.0.1:10809")
+    args = bootstrap.parser().parse_args(["--proxy-mode", "custom"])
+
+    assert not hasattr(args, "provider_proxy")
+    assert Settings.from_args(args).provider_proxy == "http://127.0.0.1:10809"
+    with pytest.raises(SystemExit):
+        bootstrap.parser().parse_args(["--provider-proxy", "http://127.0.0.1:10809"])
+
+
 def test_settings_from_args_uses_default_or_explicit_manifest_dir(tmp_path: Path):
     default_settings = Settings.from_args(bootstrap.parser().parse_args([]))
     explicit_manifest_dir = tmp_path / "manifests"

@@ -1,9 +1,10 @@
 import { isApiErrorResponse, parseDestinationGrant, parseDirectoryGrant, parseFileGrant, type ApiError, type CoreHealth, type DestinationGrant, type DirectoryGrant, type FileGrant, type RendererSession } from "@aivideo/contracts";
 import { request as httpRequest } from "node:http";
+import { redact } from "./logging.js";
 
 export class CoreHttpError extends Error {
   constructor(public readonly status: number, message: string, public readonly code = "INTERNAL_ERROR", public readonly traceId?: string) {
-    super(message);
+    super(redact(message));
     this.name = "CoreHttpError";
   }
 }

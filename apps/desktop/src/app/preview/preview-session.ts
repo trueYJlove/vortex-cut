@@ -1521,12 +1521,16 @@ export class PreviewSession {
       }
       const uploadStart = performance.now();
       await this.compositor!.uploadDecoded(inputId, slotIndex, srcN, decoded);
-      if (this.disposed || epoch !== this.seekEpoch || generation !== rig.chainGeneration) return;
+      if (this.disposed || generation !== rig.chainGeneration) return;
+      // The compositor has overwritten this physical slot even when a newer seek
+      // arrived while upload was in flight. Keep the ring ledger aligned with the
+      // GPU contents before deciding whether this epoch may advance live cursors.
+      const slot = rig.ring[slotIndex] ??= { srcN: -1 };
+      slot.srcN = srcN;
+      if (epoch !== this.seekEpoch) { this.skippedUploads += 1; return; }
       this.uploadTimes.push(performance.now() - uploadStart);
       editorPerf.record("upload", performance.now() - uploadStart, this.perfId, perfRequest, epoch, srcN, perfInput);
       if (this.uploadTimes.length > 600) this.uploadTimes.splice(0, this.uploadTimes.length - 600);
-      const slot = rig.ring[slotIndex] ??= { srcN: -1 };
-      slot.srcN = srcN; // worker 上传 ack 后才可被合成/就绪判定看见
       rig.fed = srcN; // 与 worker 热态游标同步（回退 seek/冷启后 worker 游标亦回退）
     };
     const run = rig.uploadTail.then(task, task);
@@ -2004,7 +2008,7 @@ export class PreviewSession {
       // 单声道：一份频道数据，worklet 侧双输出复用同引用（只读）。
       node.port.postMessage({ type: "set-buffer", channels }, channels.map(data => data.buffer));
       node.connect(rig.gain ??= this.audioCtx.createGain());
-      if (this.masterAnalyser) { rig.gain.connect(this.masterAnalyser); rig.gain.connect(this.audioCtx.destination); } else { rig.gain.connect(this.audioCtx.destination); }
+      this.connectGainToOutput(rig.gain);
       rig.worklet = node;
       rig.workletBuffer = true;
       rig.buffer = null; // PCM 已迁入 worklet（slice 副本 transfer），释放主线程持有
@@ -2014,6 +2018,13 @@ export class PreviewSession {
       rig.workletBuffer = false;
       return false;
     }
+  }
+
+  /** The master analyser is already wired to destination, so each rig must feed
+   *  exactly one output path to avoid doubling the signal at the speakers. */
+  private connectGainToOutput(gain: GainNode): void {
+    if (this.masterAnalyser) gain.connect(this.masterAnalyser);
+    else if (this.audioCtx) gain.connect(this.audioCtx.destination);
   }
 
   // ---- B15：流式音频（长素材分块 PCM → worklet stream 模式） ----
@@ -2056,7 +2067,7 @@ export class PreviewSession {
         // drained：段末/EOF——syncAudio 出段停声已覆盖，无需额外动作
       };
       node.connect(rig.gain ??= this.audioCtx.createGain());
-      if (this.masterAnalyser) { rig.gain.connect(this.masterAnalyser); rig.gain.connect(this.audioCtx.destination); } else { rig.gain.connect(this.audioCtx.destination); }
+      this.connectGainToOutput(rig.gain);
       rig.worklet = node;
       rig.streaming = true;
       rig.workletBuffer = true; // 流式 rig：worklet 就绪（buffer 语义复用出声判定）
@@ -2151,7 +2162,7 @@ export class PreviewSession {
       source.playbackRate.value = speed;
       rig.gain ??= this.audioCtx.createGain();
       source.connect(rig.gain);
-      if (this.masterAnalyser) { rig.gain.connect(this.masterAnalyser); rig.gain.connect(this.audioCtx.destination); } else { rig.gain.connect(this.audioCtx.destination); }
+      this.connectGainToOutput(rig.gain);
       source.start(0, Math.max(0, offset));
       rig.source = source;
       rig.workletActive = false;

@@ -92,7 +92,7 @@ class Settings:
             image_provider_network_enabled=bool(
                 getattr(args, "enable_image_provider_network", False)
             ),
-            provider_proxy=getattr(args, "provider_proxy", None),
+            provider_proxy=os.environ.get("AIVS_PROVIDER_PROXY") or None,
             proxy_mode=getattr(args, "proxy_mode", "system"),
         )
 

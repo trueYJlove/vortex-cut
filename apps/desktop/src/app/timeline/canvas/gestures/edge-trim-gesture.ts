@@ -385,7 +385,7 @@ export function commitClipTrimGesture(opts: {
   linkageEnabled: boolean;
   setToolbarFeedback: (feedback: string) => void;
   onPatch: (operations: TimelinePatchOperation[], summary: string) => Promise<void> | void;
-}): "early-return" | void {
+}): void {
   const { active, clips, document, mainTrackMagnet, linkageEnabled, setToolbarFeedback, onPatch } = opts;
   const clip = clips.find((c) => c.clip_id === active.clipId);
   if (clip?.asset_kind === "image") {
@@ -398,7 +398,7 @@ export function commitClipTrimGesture(opts: {
       if (!plan.operations.length) setToolbarFeedback(plan.reason ?? "图片修剪无法完成");
       else void onPatch(plan.operations, magnetic ? "主轨磁吸修剪" : "修剪图片");
     }
-    return "early-return";
+    return;
   }
   const startChanged = Math.abs(active.targetStartUs - active.originalStartUs) >= 1000;
   const endChanged = Math.abs(active.targetEndUs - active.originalEndUs) >= 1000;

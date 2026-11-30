@@ -5,9 +5,9 @@ export function redact(value: string): string {
   return value
     .replace(/Bearer\s+[^\s]+/gi, "Bearer [redacted]")
     .replace(/(?:AIVS_ADMIN_TOKEN|UI_TOKEN|ADMIN_TOKEN)[= :]+[^\s,;]+/gi, "[token-redacted]")
-    .replace(/([\"']?(?:token|admin_token|ui_token|authorization|access_token)[\"']?\s*[:=]\s*[\"']?)[^\"',;\s}]+/gi, "$1[redacted]")
+    .replace(/([\"']?(?:token|admin_token|ui_token|authorization|access_token|x[-_]?api[-_]?key|api[-_]?key|secret|password)[\"']?\s*[:=]\s*[\"']?)[^\"',;\s}]+/gi, "$1[redacted]")
     .replace(/([\"']?(?:text|raw_transcript|transcript_text|content|segments|words)[\"']?\s*[:=]\s*)(?:\"[^\"]*\"|'[^']*'|[^\s,;}]+)/gi, "$1[content-redacted]")
-    .replace(/(?:file:\/\/|https?:\/\/|wss?:\/\/|restricted-media:\/\/)[^\s\"']+/gi, "[uri-redacted]")
+    .replace(/(?:file:\/\/|https?:\/\/|wss?:\/\/|restricted-media:\/\/|aivideo:\/\/)[^\s\"']+/gi, "[uri-redacted]")
     .replace(/[A-Za-z]:[\\/][^\r\n\"']*/g, "[path-redacted]")
     .replace(/(?:^|[\s(])\/(?:[^\s/]+\/)+[^\s)]+/g, "$1[path-redacted]")
     .replace(/(transcript(?:_text)?\s+)(?:\"[^\"]*\"|'[^']*'|[^\s,;}]+)/gi, "$1[content-redacted]");

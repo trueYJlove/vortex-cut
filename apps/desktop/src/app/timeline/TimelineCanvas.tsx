@@ -2469,7 +2469,7 @@ export function TimelinePanel({
           setToolbarFeedback(`速度已提交 · ${(active.targetSpeedMilli / 1_000).toFixed(2)}x`);
         }
       } else if (active.kind === "trim") {
-        const res = commitClipTrimGesture({
+        commitClipTrimGesture({
           active,
           clips,
           document,
@@ -2478,7 +2478,6 @@ export function TimelinePanel({
           setToolbarFeedback,
           onPatch,
         });
-        if (res === "early-return") return;
       } else if (active.kind === "caption-trim") {
         const startChanged = Math.abs(active.targetStartUs - active.originalStartUs) >= 1000;
         const endChanged = Math.abs(active.targetEndUs - active.originalEndUs) >= 1000;

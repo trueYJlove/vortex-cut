@@ -160,7 +160,7 @@ export class DecodeWorker {
           if (pending) pending.resolve(data.frame);
           else data.frame.close(); // 迟到的结果（客户端已超时放弃）：关闭防泄漏
         } else pending?.reject(new Error("worker returned no frame"));
-      } else if (data.type === "error" && data.id === undefined) {
+      } else if (data.type === "error" && (data.id === undefined || data.id === null)) {
         // Handshake error is consumed by workerReady; a runtime failure is fatal.
         if (this.pending.size) this.terminate(new Error(data.message ?? "worker error"));
       } else if (data.type === "done" && data.id === null && data.note) {

@@ -41,3 +41,15 @@
 - `services/core/tests/unit/test_jobs.py`、`test_job_scheduler.py`、`test_render_plan_stage1c.py`、`test_render_ass_ffmpeg_stage1c.py`、`test_cv_signals.py`、`test_keyframe_tagging.py`、`test_keyframe_purge_after_tagging.py`、`test_vision_probe.py`，以及新增 `test_provider_http.py`
 
 扩展本波次白名单前，先更新本计划与风险登记；没有证据表明任务需要时，不触碰 migration、contracts、架构目录或用户数据。
+
+## 5. Wave 1B 实施白名单
+
+- `apps/desktop/src/app/timeline/TimelineCanvas.tsx`、`timeline/canvas/gestures/edge-trim-gesture.ts`
+- `apps/desktop/src/app/preview/preview-session.ts`、`preview/decode-worker.ts`
+- `apps/desktop/electron/main/bootstrap/window.ts`、`bootstrap/runtime.ts`、`core-admin-client.ts`、`logging.ts`、`sidecar-supervisor.ts`、`ipc/performance-ipc.ts`
+- `apps/desktop/electron/preload/domains/preview-export.ts`
+- `services/core/src/aivs_core/bootstrap.py`、`config.py`（Provider proxy 从 argv 改为环境变量）
+- `apps/desktop/tests/timeline-panel-interactions.test.tsx`、`preview-play-rate.test.tsx`、`preview-lifecycle.test.tsx`、`logging.test.ts`、`core-admin-client.test.ts`、`performance-ipc.test.ts`、`sidecar-supervisor.test.ts`、以及新增 `runtime-manager.test.ts`、`window-security.test.ts`
+- `services/core/tests/unit/test_bootstrap.py`
+
+本波只处理附件列出的 P0-06、P0-07、P0-09、P0-10；P0-08 WebGPU 项按原提案留到 Wave 3B。若运行时管理或进程树清理需要额外文件，先记录实际依赖并更新本白名单，再编辑。

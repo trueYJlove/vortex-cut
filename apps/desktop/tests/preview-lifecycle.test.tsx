@@ -122,6 +122,20 @@ describe("A01 worker 创建失败清理", () => {
     expect(() => worker.reply({ type: "frame", id: 999, frame })).not.toThrow();
   });
 
+  it("运行时 worker error 带 id:null 时立即拒绝 pending 并清空队列", async () => {
+    installWorkers();
+    const instance = await DecodeWorker.create("aivideo://media/one");
+    const worker = ScriptedWorker.instances[0]!;
+    const pending = instance.decode(5, 30);
+    await vi.waitFor(() => expect(worker.messages.some(message => message.type === "decode")).toBe(true));
+
+    worker.reply({ type: "error", id: null, message: "fatal worker error" });
+
+    await expect(pending).rejects.toThrow("fatal worker error");
+    expect((instance as unknown as { pending: Map<number, unknown> }).pending.size).toBe(0);
+    expect(worker.terminated).toBe(true);
+  });
+
   it("B12 回归锁：init/decode 消息不得包含函数值（postMessage 无法克隆闭包）；续票走消息往返", async () => {
     installWorkers();
     let refreshCount = 0;
@@ -143,6 +157,53 @@ describe("A01 worker 创建失败清理", () => {
     const response = worker.messages.find(message => message.type === "ticket-refresh-response");
     expect(response).toMatchObject({ type: "ticket-refresh-response", id: 7, refreshUrl: "aivideo://media/two" });
     instance.terminate();
+  });
+});
+
+describe("Win1 late upload ring ledger", () => {
+  it("records the physical ring slot after an admitted upload completes in an older seek epoch", async () => {
+    const session = new (PreviewSession as unknown as new (ir: Ir) => PreviewSession)(freshIr());
+    let finishDecode!: (frame: { close?: () => void; release: () => void }) => void;
+    const decodeResult = new Promise<{ close?: () => void; release: () => void }>(resolve => {
+      finishDecode = resolve;
+    });
+    const worker = { backend: "webcodecs", decode: vi.fn(() => decodeResult) };
+    const rig = {
+      worker,
+      decoderRecreate: undefined,
+      chainGeneration: 1,
+      ringSeq: 0,
+      uploadTail: Promise.resolve(),
+      ring: [null, null, null],
+      fed: -1,
+      timeoutStrikes: 0,
+      inFlight: new Set<number>(),
+    };
+    const uploadDecoded = vi.fn().mockResolvedValue(undefined);
+    const compositor = { uploadDecoded, terminate: vi.fn() };
+    const internals = session as unknown as {
+      uploadRing(rig: unknown, inputId: string, srcN: number): Promise<void>;
+      compositor: typeof compositor | null;
+      seekEpoch: number;
+      latestTarget: number;
+      dragMode: boolean;
+    };
+    internals.compositor = compositor;
+    internals.seekEpoch = 0;
+    internals.latestTarget = 12;
+    internals.dragMode = false;
+
+    const upload = internals.uploadRing(rig, "in_1", 10);
+    await vi.waitFor(() => expect(worker.decode).toHaveBeenCalledWith(10, session.ir.canvas.fps));
+    internals.seekEpoch = 1;
+    finishDecode({ release: vi.fn() });
+    await upload;
+
+    expect(uploadDecoded).toHaveBeenCalledWith("in_1", 0, 10, expect.any(Object));
+    expect(rig.ring[0]).toMatchObject({ srcN: 10 });
+    expect(rig.fed).toBe(-1); // Old epochs update their physical slot, not the live cursor.
+    expect(session.skippedUploads).toBe(1);
+    session.dispose();
   });
 });
 

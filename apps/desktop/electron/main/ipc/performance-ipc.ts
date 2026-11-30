@@ -21,6 +21,7 @@ import {
   type DerivedMediaStats,
 } from "@aivideo/contracts";
 import { asId, asRecord } from "./shared.js";
+import { redact } from "../logging.js";
 
 type Handler = (_event: unknown, value?: unknown) => Promise<unknown> | unknown;
 type Registrar = { handle(channel: string, listener: Handler): void };
@@ -109,16 +110,19 @@ async function safeInvoke<T>(operation: () => Promise<T>): Promise<T> {
     //（真机 2026-09-26：只看到 PREVIEW_IR_UNSUPPORTED，不知是蒙版还是倒放）。
     if (typeof code === "string" && (code.startsWith("PREVIEW_IR") || code.startsWith("TIMELINE") || code.startsWith("RENDER_"))) {
       const irDetail = error instanceof Error ? error.message : String(error);
-      throw new Error(irDetail.includes(code) ? irDetail : `${code}: ${irDetail}`);
+      const safeDetail = redact(irDetail);
+      throw new Error(safeDetail.includes(code) ? safeDetail : `${code}: ${safeDetail}`);
     }
     // 其余错误保留业务码与底层 message（fetchWithUi 已 redact）：一律折叠成
     // "Core request failed" 会让间歇失败无从定位——F04 100 素材复测现场
     // warmup 轮即因此只有一句无信息的回退提示（2026-09-15）。
-    const detail = error instanceof Error ? error.message : String(error);
+    const detail = redact(error instanceof Error ? error.message : String(error));
     // fetch 的传输层失败（ECONNRESET/UND_ERR_* 等）真实原因在 cause 里——
     // 只透 message 会得到一句无信息量的 "fetch failed"（F04 复测现场）。
     const cause = error && typeof error === "object" ? (error as { cause?: unknown }).cause : undefined;
-    const causeText = cause instanceof Error ? `${cause.name}: ${cause.message}` : cause === undefined ? "" : String(cause);
+    const causeText = cause instanceof Error
+      ? redact(`${cause.name}: ${cause.message}`)
+      : cause === undefined ? "" : redact(String(cause));
     const suffix = causeText ? ` (cause: ${causeText})` : "";
     if (typeof code === "string") throw new Error(`${code}: ${detail}${suffix}`);
     throw new Error(`${detail}${suffix}`);
@@ -271,7 +275,7 @@ export function registerPerformanceIpc({ ipc, fetchWithUi, resolveDerived, resol
 
   /** WP-P232：缩略图 sprite 取件（Main 换 restricted-media 票据；Renderer
    *  只收票据 URL + 格元数据）。 */
-  ipc.handle("filmstrip:media", async (_event, value) => {
+  ipc.handle("filmstrip:media", async (_event, value) => safeInvoke(async () => {
     const input = asRecord(value, ["project_id", "asset_id", "step_ms"], "filmstrip media");
     if (typeof input.step_ms !== "number" || !Number.isFinite(input.step_ms) || input.step_ms < 1) {
       throw new Error("Invalid filmstrip step_ms");
@@ -295,7 +299,7 @@ export function registerPerformanceIpc({ ipc, fetchWithUi, resolveDerived, resol
       duration_us: resolved.duration_us,
       size_bytes: resolved.size_bytes,
     };
-  });
+  }));
   ipc.handle("waveform:media", async (_event, value) => {
     const input = asRecord(value, ["project_id", "asset_id"], "waveform media");
     const request = parseWaveformRequestInput({

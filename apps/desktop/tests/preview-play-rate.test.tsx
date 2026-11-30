@@ -94,7 +94,7 @@ class FakeGainParam {
 
 class FakeGainNode {
   gain = new FakeGainParam();
-  connect() { /* no-op */ }
+  connect = vi.fn();
   disconnect() { /* no-op */ }
 }
 
@@ -222,6 +222,25 @@ describe("setPlayRate：无操作守卫 / 重锚 / 暂停态存储", () => {
 // ── 3. 音频合速（rig.speed = 段速 × 全局倍速）────────────────────────────
 
 describe("effectiveRigSpeed 与换率重启", () => {
+  it("master analyser 存在时音频 rig 只连接母线，不重复直连 destination", () => {
+    const ctx = new FakeCtx();
+    const gain = new FakeGainNode();
+    const rig = rigWith(ctx, { gain });
+    const session = bareSession();
+    attach(session, ctx, rig, CFG);
+    const analyser = { kind: "master" };
+    const internals = session as unknown as { masterAnalyser: unknown; playing: boolean; syncAudio(tUs: number): void };
+    internals.masterAnalyser = analyser;
+    internals.playing = true;
+
+    internals.syncAudio(0);
+
+    expect(gain.connect).toHaveBeenCalledTimes(1);
+    expect(gain.connect).toHaveBeenCalledWith(analyser);
+    expect(gain.connect).not.toHaveBeenCalledWith(ctx.destination);
+    session.dispose();
+  });
+
   it("裸会话 effectiveRigSpeed：段速 × 全局倍速（1x 时与段速相等）", () => {
     const session = bareSession();
     const internals = session as unknown as { effectiveRigSpeed(segmentSpeed: number): number; playRate: number };

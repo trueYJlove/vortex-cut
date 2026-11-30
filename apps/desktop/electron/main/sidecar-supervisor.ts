@@ -1,12 +1,33 @@
 import { randomBytes } from "node:crypto";
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
 import { dirname, join } from "node:path";
 import { unlink } from "node:fs/promises";
 import { mkdirSync, existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
+import { promisify } from "node:util";
 import type { SidecarReady } from "@aivideo/contracts";
 import { appendLog } from "./logging.js";
+
+const execFileAsync = promisify(execFile);
+
+async function terminateProcessTree(pid: number, signal: "SIGTERM" | "SIGKILL"): Promise<void> {
+  if (process.platform === "win32") {
+    try {
+      await execFileAsync("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true });
+    } catch (error) {
+      // taskkill returns 128 when the target already exited between the ready
+      // handshake and shutdown; there is no remaining process tree to clean.
+      if ((error as { code?: number | string }).code !== 128) throw error;
+    }
+    return;
+  }
+  try {
+    process.kill(-pid, signal);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+  }
+}
 
 export interface SidecarLaunchOptions {
   executable: string;
@@ -26,6 +47,7 @@ export interface SidecarLaunchOptions {
   enableImageProviderNetwork?: boolean;
   providerProxy?: string;
   proxyMode?: "system" | "custom" | "direct";
+  killProcessTreeImpl?: (pid: number, signal: "SIGTERM" | "SIGKILL") => Promise<void>;
 }
 
 export class SidecarStartupError extends Error {}
@@ -61,7 +83,6 @@ export class SidecarSupervisor {
     // PROXY_SUPPORT（2026-09-20 裁决）：代理设置透传 sidecar（默认 system——
     // Core 侧自解析注册表，Main 无需读取）。
     if (this.options.proxyMode) args.push("--proxy-mode", this.options.proxyMode);
-    if (this.options.providerProxy) args.push("--provider-proxy", this.options.providerProxy);
     const adminToken = this.options.adminToken ?? randomBytes(32).toString("hex");
     mkdirSync(this.options.runtimeDir, { recursive: true });
     if (this.options.launchEvidencePath) {
@@ -70,9 +91,15 @@ export class SidecarSupervisor {
     }
     const child = spawnImpl(this.options.executable, args, {
       cwd: this.options.resourcesPath,
-      env: { ...process.env, AIVS_ADMIN_TOKEN: adminToken, AIVS_RESOURCE_ROOT: this.options.resourcesPath },
+      env: {
+        ...process.env,
+        AIVS_ADMIN_TOKEN: adminToken,
+        AIVS_RESOURCE_ROOT: this.options.resourcesPath,
+        AIVS_PROVIDER_PROXY: this.options.providerProxy ?? "",
+      },
       shell: false,
       windowsHide: true,
+      detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"]
     });
     this.child = child as unknown as ChildProcessWithoutNullStreams;
@@ -116,7 +143,7 @@ export class SidecarSupervisor {
             void appendLog(this.options.logPath,
               `[aivs-core] exited after ready code=${code ?? "null"} signal=${signal ?? "null"}`);
           }
-          this.ready = undefined;
+          if (this.ready?.pid === child.pid) this.ready = undefined;
         }
       });
       const pollReadyFile = (): void => {
@@ -175,8 +202,23 @@ export class SidecarSupervisor {
 
   async stop(force = false): Promise<void> {
     const child = this.child;
+    const ready = this.ready;
     this.child = undefined;
     this.ready = undefined;
+    const readyPid = ready && Number.isInteger(ready.pid) && ready.pid > 0 ? ready.pid : undefined;
+    const pid = readyPid ?? (child?.pid && child.pid > 0 ? child.pid : undefined);
+    const terminateTree = this.options.killProcessTreeImpl ?? terminateProcessTree;
+    if (pid) {
+      const forceTree = force || process.platform === "win32" || !child || child.exitCode !== null;
+      await terminateTree(pid, forceTree ? "SIGKILL" : "SIGTERM");
+      if (!forceTree && child) {
+        await Promise.race([once(child, "exit"), new Promise(resolve => setTimeout(resolve, 5000))]);
+        // The launcher can exit while a serving child remains. Reap the process
+        // group after its grace period, including the launcher-exited case.
+        await terminateTree(pid, "SIGKILL");
+      }
+      return;
+    }
     if (!child || child.exitCode !== null) return;
     if (force) { child.kill(); return; }
     child.kill("SIGTERM");
