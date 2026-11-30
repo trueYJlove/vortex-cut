@@ -63,3 +63,13 @@
 
 本波先复核当前仓库中的显式事务数与每个写事务的边界，再改为 `BEGIN IMMEDIATE`；不修改迁移历史、patch whitelist 或协议事实。若 CV 算法行为变更影响缓存有效性，按 `AGENTS.md` 同步递增算法版本与 STATUS §1。素材清理必须保留历史 TimelineRevision 的原 JSON 与摘要，只对当前时间线追加清理 revision；撤销/重做不能恢复已删除素材引用，`can_undo` 应反映此限制。
 数据库备份轮转按最近 10 份保留；备份读写连接设置 5 秒 busy timeout，轮转失败不得影响已完成备份的可用性。
+
+## 7. Wave 2B 实施白名单
+
+- Electron IPC 与安全：`apps/desktop/electron/main/ipc/shared.ts`、`project-ipc.ts`、`asset-media-ipc.ts`、`performance-ipc.ts`、`image-generation-ipc.ts`、`media-generation-ipc.ts`、`planning-provider-ipc.ts`、`reframe-export-ipc.ts`、`shot-image-fulfillment-ipc.ts`、`shot-list-ipc.ts`、`shot-timeline-assembly-ipc.ts`、`shot-timeline-batch-assembly-ipc.ts`、`preview-export-ipc.ts`、`probe-ipc.ts`、`main/restricted-media.ts`、`main/provider-secrets.ts`、`main/image-provider-secrets.ts`、`main/bootstrap/window.ts`、`main/bootstrap/runtime.ts`、`main/index.ts`、`preload/index.ts`、`preload/domains/preview-export.ts`、`preload/domains/job-model-transcript.ts`、`preload/domains/system.ts`、`preload/domains/project-asset.ts`、`preload/domains/ai-editing.ts`。
+- 跨进程契约：`packages/contracts/src/performance.ts`、`packages/contracts/src/index.ts`。
+- Command 与 UI 接入：`apps/desktop/src/app/editorCommands.ts`、`commands/registry.ts`、`commands/types.ts`、`commands/timelineCommands.ts`、`commands/playbackCommands.ts`、`commands/renderCommands.ts`、`App.tsx`、`timeline/TimelineCanvas.tsx`、`timeline/playhead-store.ts`、`timeline/geometry.ts`、`hooks/usePreviewPlayback.ts`、`hooks/useAssetAndMediaLibrary.ts`、`hooks/useExportAndRender.ts`、`hooks/useProjectLifecycle.ts`、`hooks/useAiWorkflows.ts`。
+- 预览/解码资源：`apps/desktop/src/app/preview/preview-session.ts`、`audio-stream.ts`、`SyntheticPreview.tsx`、`compositor-worker.ts`、`compositor-worker.worker.ts`、`decode-worker.ts`、`decode-worker.worker.ts`。
+- 回归测试：`apps/desktop/tests/ipc-shared.test.ts`、`performance-ipc.test.ts`、`probe-ipc.test.ts`、`restricted-media.test.ts`、`restricted-media-ticket.test.ts`、`provider-secrets.test.ts`、`image-provider-secrets.test.ts`、`preload.test.ts`、`runtime-manager.test.ts`、`window-security.test.ts`、`contracts.test.ts`、`decode-frames-payload.test.ts`、`editor-command-layer.test.ts`、`editor-commands.test.tsx`、`timeline-geometry.test.ts`、`timeline-panel-interactions.test.tsx`、`timeline-speed-edge.test.ts`、`preview-play-rate.test.tsx`、`preview-audio-cache.test.ts`、`preview-lifecycle.test.tsx`、`preview-stream-usage.test.ts`、`preview-seek-errors.test.ts`、`preview-create-watchdog.test.ts`、`preview-revision-swap.test.tsx`、`preview-gpu-backend.test.ts`。
+
+本波先以当前调用点清点 IPC 过滤器与分页查询 helper，收敛时保留各域确需的敏感键豁免；新增 runtime parser 需保持已发布 payload 兼容。Command 变更按 `AGENTS.md` 使用纯 JSON 入参/出参与结构化错误，UI 写路径不得绕过 dispatcher。预览 worker/音频资源只改计划列明文件；若运行时错误事件需要新增通道，Preload 必须提供类型化订阅及卸载清理。

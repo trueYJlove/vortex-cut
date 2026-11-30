@@ -103,7 +103,7 @@
 | P238-R1 | 外部审计基线与当前代码可能漂移 | 风险对策 | ⏳ 每项缺陷改前对照当前 HEAD 复核，不按旧行号盲改 | [`BACKLOG#p238-r1`](BACKLOG.md#p238-r1) |
 | P238-R2 | 跨 Core、Renderer、Electron 的回归放大 | 风险对策 | ⏳ 子波次隔离、补回归用例并运行 `pnpm run ci` | [`BACKLOG#p238-r2`](BACKLOG.md#p238-r2) |
 | P238-R3 | 时间线历史不可变性与 SQLite 事务/备份策略 | 风险对策 | ⏳ 不改写既有 revision；清理计数只含当前 revision/草稿；备份保留最近 10 份 | [`BACKLOG#p238-r3`](BACKLOG.md#p238-r3) |
-| P238-R4 | Electron sandbox、IPC 与凭据/路径安全 | 风险对策 | ⏳ 安全改动补负例测试并核对 Main/Preload 边界 | [`BACKLOG#p238-r4`](BACKLOG.md#p238-r4) |
+| P238-R4 | Electron IPC、契约、Command 与凭据/路径安全 | 风险对策 | ⏳ 安全改动补负例并核对 Main/Preload 边界与 dispatcher 接入 | [`BACKLOG#p238-r4`](BACKLOG.md#p238-r4) |
 | P238-R5 | 目录或大型证据清理可能有隐藏引用 | 风险对策 | ⏳ 删除前全仓检索代码、配置、测试和文档链接 | [`BACKLOG#p238-r5`](BACKLOG.md#p238-r5) |
 
 ---
