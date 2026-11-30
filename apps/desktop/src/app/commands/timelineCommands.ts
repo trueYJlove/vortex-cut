@@ -114,7 +114,7 @@ export const timelinePatchCommand: CommandDefinition<TimelinePatchPayload, { rev
     required: ["operations", "summary"],
     additionalProperties: false,
   },
-  disabledReason: ctx => (ctx.project && ctx.timeline ? undefined : "需要项目和时间线"),
+  disabledReason: (ctx, payload) => (ctx.project && (ctx.timeline || payload?.baseRevisionId) ? undefined : "需要项目和时间线"),
   execute: executeTimelinePatch,
 };
 

@@ -295,6 +295,27 @@ describe("Editor Command Layer", () => {
     }
     expect(ctx.handleConflict).toHaveBeenCalledTimes(1);
 
+    // Same-turn timeline.create + timeline.patch before React re-renders ctx.timeline
+    const staleCtx = makeContext({ timeline: undefined, working: undefined, selectedClips: [], visualClips: [] });
+    const staleDispatcher = createEditorCommandDispatcher(() => staleCtx);
+    const blockedNoBase = await staleDispatcher.dispatch("timeline.patch", {
+      operations: [{ op: "remove_caption", caption_id: "caption_1" }],
+      summary: "无基线拒绝",
+    });
+    expect(blockedNoBase.ok).toBe(false);
+    if (!blockedNoBase.ok) expect(blockedNoBase.code).toBe("COMMAND_DISABLED");
+
+    const sameTurnRes = await staleDispatcher.dispatch<{ revisionId: string; operationCount: number }>("timeline.patch", {
+      operations: [{ op: "remove_caption", caption_id: "caption_1" }],
+      summary: "同回合显式基线补丁",
+      baseRevisionId: "rev_1",
+    });
+    expect(sameTurnRes).toEqual({
+      ok: true,
+      command: "timeline.patch",
+      data: { revisionId: "rev_2", operationCount: 1 },
+    });
+
     // Mid-flight project switch -> CANCELLED, no acceptState
     const switchedCtx = makeContext({ isCurrentProject: () => false });
     const switchedDispatcher = createEditorCommandDispatcher(() => switchedCtx);

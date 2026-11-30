@@ -93,6 +93,9 @@ describe("asset drop intent parity", () => {
     expect(resolveTimelineAssetDropIntent(args)).toMatchObject({
       targetClipId: videoClip.clip_id, zone: "center", boundary: null, trackId: "V1", locked: false, accepts: true,
     });
+    expect(resolveTimelineAssetDropIntent({ ...args, altKey: true })).toMatchObject({
+      mode: "overwrite", zone: "lane", boundary: null, trackId: "V1", atUs: 1_000_000, accepts: true,
+    });
     expect(resolveTimelineAssetDropIntent({ ...args, assetKinds: ["audio"] })).toMatchObject({ accepts: false, zone: "center" });
     expect(resolveTimelineAssetDropIntent({ ...args, canReplace: false })).toMatchObject({ accepts: false });
     expect(resolveTimelineAssetDropIntent({ ...args, tracks: documentFixture.tracks.map(track => track.id === "V1" ? { ...track, locked: true } : track) })).toMatchObject({ locked: true, accepts: false });

@@ -377,14 +377,21 @@ export function usePreviewPlayback({
         return;
       }
       setPlayhead(playbackRange.startUs);
-    } else if (!playing && timelineEndUs > 0 && playhead >= timelineEndUs) setPlayhead(0);
+    } else if (!playing && timelineEndUs > 0 && Math.max(playhead, playheadStore.get()) >= timelineEndUs) {
+      playheadStore.dispatch({ source: "user", timeUs: 0 });
+      playheadDomRef.current(0);
+      setPlayhead(0);
+    }
     setPlaying(value => !value);
   };
 
   // ── 播放头命令通道（A06）──────────────────────────────────────────────────
   const dispatchPlayhead = useCallback((source: "user" | "playback" | "external", timeUs: number, commitReact: boolean) => {
     playheadStore.dispatch({ source, timeUs });
-    if (commitReact) setPlayhead(timeUs);
+    if (commitReact) {
+      playheadDomRef.current(timeUs);
+      setPlayhead(timeUs);
+    }
   }, [playheadStore]);
 
   const scrubToldAt = useRef(0);
@@ -491,12 +498,17 @@ export function usePreviewPlayback({
 
   const handlePreviewEnded = useCallback(() => {
     if (loopSeekPending.current) return;
-    if (!loopPlayback) { setPlaying(false); return; }
+    if (!loopPlayback) {
+      const endedUs = Math.max(playheadStore.get(), timelineEndUs);
+      dispatchPlayhead("playback", endedUs, true);
+      setPlaying(false);
+      return;
+    }
     dispatchPlayhead("user", playbackRange?.startUs ?? 0, true);
     setPlaying(false);
     cancelLoopRestart();
     loopRestartTimer.current = window.setTimeout(() => { loopRestartTimer.current = null; setPlaying(true); }, 60);
-  }, [loopPlayback, playbackRange, dispatchPlayhead]);
+  }, [loopPlayback, playbackRange, dispatchPlayhead, playheadStore, timelineEndUs]);
 
   // 时间线驱动播放（interactive 100ms 时钟）
   useEffect(() => {

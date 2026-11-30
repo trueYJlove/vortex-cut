@@ -64,7 +64,7 @@ export function resolveTimelineAssetDropIntent(input: TimelineAssetDropIntentInp
   const row = input.hit.trackId ? input.tracks.find(track => track.id === input.hit.trackId) ?? null : null;
   let zone: TimelineAssetDropIntent["zone"] = input.hit.zone === "before" || input.hit.zone === "after"
     ? input.hit.zone
-    : input.hit.zone === "replace" ? "center" : "lane";
+    : input.hit.zone === "replace" && !input.altKey ? "center" : "lane";
   let boundary = zone === "before" || zone === "after" ? zone : null;
   const kinds = input.assetKinds;
   const recognized = Boolean(kinds?.length) && kinds!.every(kind => kind === "video" || kind === "image" || kind === "audio");
