@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { copyFile, mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
+import { openTimelineEmptyContextMenu } from "./project-switcher";
 
 const require = createRequire(import.meta.url);
 const playwright = require(require.resolve("playwright", { paths: [dirname(require.resolve("@playwright/test"))] })) as { _electron: { launch: (options: Record<string, unknown>) => Promise<any> } };
@@ -61,7 +62,7 @@ async function readGeometry(page: Page): Promise<TimelineGeometry> {
     const head = pick('.timeline-track-head[data-track-id="V1"]');
     const corner = pick(".timeline-left-corner");
     const gutter = pick(".timeline-left");
-    const canvas = pick(".timeline-canvas-container canvas") as HTMLCanvasElement | null;
+    const canvas = pick('canvas[aria-label="时间线画布"]') as HTMLCanvasElement | null;
     const rect = canvas?.getBoundingClientRect();
     return {
       rulerHeight: number(corner?.style.height),
@@ -88,7 +89,7 @@ function toPage(geometry: TimelineGeometry, canvasX: number, canvasY: number) {
 async function hoverCursor(page: Page, point: { x: number; y: number }): Promise<string> {
   await page.mouse.move(point.x, point.y);
   await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => done())));
-  return page.evaluate(() => (document.querySelector(".timeline-canvas-container canvas") as HTMLCanvasElement).style.cursor || "default");
+  return page.evaluate(() => (document.querySelector('canvas[aria-label="时间线画布"]') as HTMLCanvasElement).style.cursor || "default");
 }
 
 /**
@@ -150,7 +151,7 @@ test("M5 时间线：音量拖动、自由定位、标尺与副轨波纹删除",
     await expect(page.getByText(/Core 已连接/)).toBeVisible({ timeout: 30_000 });
     await expect(page.getByRole("button", { name: /Clip .* video/ })).toHaveCount(3, { timeout: 30_000 });
 
-    const canvas = page.locator(".timeline-canvas-container canvas");
+    const canvas = page.locator('canvas[aria-label="时间线画布"]');
     await expect(canvas).toBeVisible({ timeout: 15_000 });
 
     const clipsOf = (): Promise<ClipSnapshot[]> => page.evaluate(async (id: string) => {
@@ -174,23 +175,31 @@ test("M5 时间线：音量拖动、自由定位、标尺与副轨波纹删除",
     const totalUs = Math.max(...initial.map(clip => clip.end));
     expect(totalUs, "时间线总时长").toBeGreaterThan(0);
 
-    // 1. 显示设置：轨道高度、波形占比都是产品可调项 —— 打开「…」菜单从 UI 读现值。
-    const displayToggle = page.getByRole("button", { name: "时间线显示设置" });
-    await displayToggle.click();
-    await expect(displayToggle).toHaveAttribute("aria-expanded", "true");
+    // 1. 显示设置：轨道高度、波形占比从画布空白处右键「显示设置」子菜单读取现值。
+    await openTimelineEmptyContextMenu(page);
+    const displayMenuItem = page.getByRole("menuitem", { name: "显示设置" });
+    await expect(displayMenuItem).toBeVisible({ timeout: 5_000 });
+    await displayMenuItem.hover();
+    await displayMenuItem.click();
+    const heightLabel = page.locator("#ctxmenu-sub-track-height-label");
+    await expect(heightLabel).toBeVisible({ timeout: 5_000 });
     const prefs = await page.evaluate(() => {
-      const slider = document.querySelector(".track-height-slider") as HTMLInputElement | null;
-      const active = document.querySelector('.ratio-group button[aria-pressed="true"]');
-      const label = active?.getAttribute("aria-label") ?? "";
-      const matched = Number.parseFloat(label.split("%")[0].replace(/[^0-9.]/g, ""));
+      const hText = document.querySelector("#ctxmenu-sub-track-height-label")?.textContent ?? "";
+      const hMatch = /默认轨道高度\s*·\s*(\d+)px/.exec(hText);
+      const checkedWave = [...document.querySelectorAll<HTMLElement>('[id^="ctxmenu-sub-waveform-"]')]
+        .find(el => (el.textContent ?? "").includes("✓"));
+      const waveLabel = checkedWave?.textContent ?? "";
+      const wMatch = /波形占比\s*(\d+)%/.exec(waveLabel);
       return {
-        trackHeight: Number(slider?.value ?? Number.NaN),
-        ratioLabel: label,
-        ratioPct: Number.isFinite(matched) ? matched : Number.NaN,
+        trackHeight: hMatch ? Number(hMatch[1]) : Number.NaN,
+        ratioLabel: waveLabel.trim(),
+        ratioPct: wMatch ? Number(wMatch[1]) : Number.NaN,
       };
     });
-    await displayToggle.click();
-    await expect(displayToggle).toHaveAttribute("aria-expanded", "false");
+    for (let attempt = 0; attempt < 3 && (await page.getByRole("menu").count()) > 0; attempt += 1) {
+      await page.keyboard.press("Escape");
+    }
+    await expect(page.getByRole("menu")).toHaveCount(0, { timeout: 5_000 });
     expect(Number.isFinite(prefs.trackHeight), `轨道高度未读到：${JSON.stringify(prefs)}`).toBe(true);
     const waveformRatio = prefs.ratioPct / 100;
     expect(waveformRatio, `波形占比未读到：${JSON.stringify(prefs)}`).toBeGreaterThan(0);
@@ -266,35 +275,38 @@ test("M5 时间线：音量拖动、自由定位、标尺与副轨波纹删除",
     // input[type=range] 的 fill 不可靠：原生 setter + input 事件（绕过 React 的 value tracker）。
     await zoomSlider.evaluate((input: HTMLInputElement) => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-      setter?.call(input, "100");
+      setter?.call(input, "1");
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await expect.poll(readZoom, { timeout: 10_000, message: "缩放滑杆未落到 100" }).toBe(100);
+    await expect.poll(readZoom, { timeout: 10_000, message: "缩放滑杆未落到 1" }).toBe(1);
     const before = await readZoom();
     await page.locator(".timeline-ruler-pin").dblclick({ position: { x: Math.round(geometry.headerWidth + 200), y: Math.max(1, Math.round(geometry.rulerHeight / 2)) } });
-    await expect.poll(readZoom, { timeout: 10_000, message: "双击标尺未改变缩放" }).toBeLessThan(100);
+    await expect.poll(readZoom, { timeout: 10_000, message: "双击标尺未改变缩放" }).toBeLessThan(1);
     const after = await readZoom();
-    expect(before).toBe(100);
-    expect(after).toBeLessThan(100);
+    expect(before).toBe(1);
+    expect(after).toBeLessThan(1);
 
     const ruler = page.locator(".timeline-ruler-pin");
     const rulerBox = await ruler.boundingBox();
     if (!rulerBox) throw new Error("Missing timeline ruler");
     const rulerX = rulerBox.x + geometry.headerWidth * 2 + 40;
     const rulerY = rulerBox.y + rulerBox.height / 2;
-    const filmstripVisible = () => canvas.evaluate((element: HTMLCanvasElement, { x, y }) => {
-      const dpr = window.devicePixelRatio || 1;
-      const pixels = element.getContext("2d")?.getImageData(Math.round(x * dpr), Math.round(y * dpr), Math.round(65 * dpr), 1).data;
-      if (!pixels) return false;
-      // The fixture's saturated bars are distinguishable from the blue clip background.
-      for (let i = 0; i < pixels.length; i += 4) {
-        const channels = [pixels[i], pixels[i + 1], pixels[i + 2]];
-        if (Math.max(...channels) > 190 && Math.min(...channels) < 65) return true;
-      }
-      return false;
-    }, { x: geometry.headerWidth + 5, y: geometry.v1Top + CLIP_HEADER_H + 5 });
+    const filmstripVisible = () => page.evaluate(() => {
+      const cells = [...document.querySelectorAll<HTMLCanvasElement>('.timeline-canvas-container canvas[data-timeline-filmstrip-cell]')];
+      return cells.some(cell => {
+        if (cell.width <= 0 || cell.height <= 0) return false;
+        const pixels = cell.getContext("2d")?.getImageData(0, Math.floor(cell.height / 2), cell.width, 1).data;
+        if (!pixels) return false;
+        // The fixture's saturated bars are distinguishable from the blue clip background.
+        for (let i = 0; i < pixels.length; i += 4) {
+          const channels = [pixels[i], pixels[i + 1], pixels[i + 2]];
+          if (Math.max(...channels) > 190 && Math.min(...channels) < 65) return true;
+        }
+        return false;
+      });
+    });
     await expect.poll(filmstripVisible, { timeout: 15_000 }).toBe(true);
-    await page.mouse.move(rulerX, rulerY);
+    await page.mouse.move(rulerX, rulerBox.y + rulerBox.height + 20);
     await page.keyboard.down("Control");
     try {
       await page.mouse.wheel(0, -65);
@@ -304,6 +316,7 @@ test("M5 时间线：音量拖动、自由定位、标尺与副轨波纹删除",
       await page.keyboard.up("Control");
     }
 
+    await page.mouse.move(rulerX, rulerY);
     await page.keyboard.down("Shift");
     try {
       await page.mouse.down();

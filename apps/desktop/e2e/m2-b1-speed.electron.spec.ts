@@ -64,23 +64,16 @@ test("B1 变速/倒放：属性面板、交互预览 playbackRate、权威预览
     expect(afterSpeed.timeline_us).toBe(Math.round(setup.source_duration_us / 2));
     expect(afterSpeed.can_undo).toBe(true);
 
-    // 3. UI：等时间线数据加载完成（a11y 片段按钮出现），点击预览帧选中播放头处片段，
-    //    再点「变速」页签（页签默认为「画面」，PropertyPanels.tsx:148）。
+    // 3. UI：等时间线数据加载完成（a11y 片段按钮出现），点击片段进入「属性」页签「时间」分组。
     const clipButton = page.getByRole("button", { name: /Clip 1 video/ });
     await expect(clipButton).toBeVisible({ timeout: 30_000 });
-    await page.locator(".preview-frame").click();
-    const speedTab = page.getByRole("tab", { name: "变速", exact: true });
-    await expect(speedTab).toBeVisible({ timeout: 15_000 });
-    await speedTab.click();
-    const speedBody = page.locator(".pp-panel .pp-body");
-    await expect(speedBody.locator(".pp-gh", { hasText: "倍速" })).toBeVisible({ timeout: 15_000 });
-    // 面板显示当前倍速：自定义倍速步进器 value = speed_milli / 1000，decimals=2（PropertyPanels.tsx:377-379）。
-    // 2x ⇒ "2.00"，与预设按钮标签 speedLabel(2000) === "2x"（PropertyPanels.tsx:22-23,374）互为印证。
-    await expect(speedBody.getByLabel("自定义倍速")).toHaveValue("2.00");
-    // 选中态：.pp-seg.pp-active（PropertyControls.tsx:119），标签 "2x" 只能来自 2000 这一档。
-    await expect(speedBody.locator(".pp-segset .pp-seg.pp-active")).toHaveText("2x");
-    // 倒放复选框：倍速分组内 .pp-chk > input[type=checkbox]（PropertyPanels.tsx:382-385）。
-    await expect(speedBody.locator(".pp-chk").filter({ hasText: "倒放" }).locator('input[type="checkbox"]')).toBeChecked();
+    await clipButton.press("Enter");
+    const panel = page.locator('fieldset.pp-panel[aria-label="片段属性"]');
+    await expect(panel).toBeVisible({ timeout: 15_000 });
+    // 面板显示当前倍速：自定义倍速 decimals=3 → "2.000"，预设标签 "2×"。
+    await expect(panel.getByLabel("自定义倍速")).toHaveValue(/^2\.0+$/);
+    await expect(panel.getByRole("radio", { name: "2×", exact: true })).toHaveAttribute("aria-checked", "true");
+    await expect(panel.locator(".pp-chk").filter({ hasText: "倒放" }).locator('input[type="checkbox"]')).toBeChecked();
 
     // 4. 交互预览：素材箱「预览播放」是唯一 UI 入口（App.tsx:1651）；进入后立即暂停，
     //    使播放头停在片段区间内（越出区间 clipAtPlayhead 变 undefined，速率会回退，断言就失去区分力）。
@@ -88,13 +81,11 @@ test("B1 变速/倒放：属性面板、交互预览 playbackRate、权威预览
     const playAsset = page.getByRole("button", { name: `预览播放 ${videoName}` });
     // 素材行需先有媒体票据（media_url）才可预览：缩略图 video 的 src 即该票据（App.tsx:1643）。
     await expect(assetRow.locator(".asset-thumb video")).toHaveAttribute("src", /.+/, { timeout: 30_000 });
-    const foreground = page.locator("video.preview-foreground");
-    const previewStatus = page.getByRole("status", { name: "预览状态" });
+    const foreground = page.locator('video.preview-foreground[aria-label="交互预览视频"]');
     const rateOf = () => page.evaluate(() => { const media = document.querySelector("video.preview-foreground") as HTMLVideoElement | null; return media ? media.playbackRate : null; });
     await assetRow.hover();
     await playAsset.click();
     await page.getByRole("button", { name: "暂停" }).click();
-    await expect(previewStatus).toHaveText("交互预览", { timeout: 15_000 });
     await expect(foreground).toBeVisible({ timeout: 15_000 });
     // 倒放生效的独立证据：交互预览的 muted 含 previewReverse 项（App.tsx:2632）；
     // 若播放头已越出片段区间，previewReverse 为 false 且该媒体不会被静音。
@@ -112,7 +103,7 @@ test("B1 变速/倒放：属性面板、交互预览 playbackRate、权威预览
     await assetRow.hover();
     await playAsset.click();
     await page.getByRole("button", { name: "暂停" }).click();
-    await expect(previewStatus).toHaveText("交互预览", { timeout: 15_000 });
+    await expect(foreground).toBeVisible({ timeout: 15_000 });
     // 2 只能来自 speed_milli=2000 且 reverse=false（App.tsx:936 的缺省回退是 1）。
     await expect.poll(rateOf, { timeout: 15_000 }).toBeCloseTo(2, 5);
     const previewResult = await page.evaluate(async projectId => { const state = await window.desktop.getTimeline(projectId as never); return window.desktop.createPreview({ project_id: projectId as never, preview: { timeline_revision_id: state.current_revision.timeline_revision_id, encoder_mode: "auto" } }); }, setup.project_id);

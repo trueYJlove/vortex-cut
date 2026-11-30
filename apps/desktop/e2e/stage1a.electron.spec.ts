@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
-import { expectCurrentProject, openProjectManagement } from "./project-switcher";
+import { createProjectInDialog, expectCurrentProject, openBrandMenuAction, openProjectManagement } from "./project-switcher";
 
 const require = createRequire(import.meta.url);
 const playwright = require(require.resolve("playwright", { paths: [dirname(require.resolve("@playwright/test"))] })) as { _electron: { launch: (options: Record<string, unknown>) => Promise<any> } };
@@ -71,17 +71,18 @@ test("真实 Electron 覆盖 Stage 1A 项目、四类素材和 availability 流�
     await expect(page.getByText(/Core 已连接/)).toBeVisible({ timeout: 30_000 });
 
     await openProjectManagement(page);
-    await page.getByLabel("新项目名称").fill("Stage 1A E2E");
-    await page.getByRole("button", { name: "创建项目" }).click();
-    await expectCurrentProject(page, "Stage 1A E2E");
+    await createProjectInDialog(page, "Stage 1A E2E");
     await openProjectManagement(page);
-    await page.getByLabel("重命名项目").fill("Stage 1A Renamed");
-    await page.getByRole("button", { name: "保存名称" }).click();
-    await expect(page.locator(".project-current-name")).toContainText("Stage 1A Renamed");
-    await page.getByRole("button", { name: "归档项目" }).click();
-    await expect(page.locator(".project-current-name")).toContainText("已归档");
-    await page.getByRole("button", { name: "重新打开项目" }).click();
-    await expect(page.locator(".project-current-name")).toContainText("活动");
+    const e2eCard = page.locator(".project-library-card").filter({ hasText: "Stage 1A E2E" });
+    await e2eCard.getByRole("button", { name: "重命名项目 Stage 1A E2E" }).click();
+    await e2eCard.getByLabel("项目名称 Stage 1A E2E").fill("Stage 1A Renamed");
+    await e2eCard.getByRole("button", { name: "保存项目名称" }).click();
+    const renamedCard = page.locator(".project-library-card").filter({ hasText: "Stage 1A Renamed" });
+    await expect(renamedCard.locator("h4")).toHaveText("Stage 1A Renamed");
+    await renamedCard.getByRole("button", { name: "归档项目 Stage 1A Renamed" }).click();
+    await expect(renamedCard.locator(".project-library-status")).toHaveText("已归档");
+    await renamedCard.getByRole("button", { name: "重新打开项目 Stage 1A Renamed" }).click();
+    await expect(renamedCard.locator(".project-library-status")).toHaveText("本地项目");
     await page.getByRole("button", { name: "关闭项目管理" }).click();
 
     // 左栏信息架构重构（f452d63）后：媒体导入按钮仅 视频/音频/图片；文本改为
@@ -211,10 +212,7 @@ test("真实 Electron 覆盖 Stage 1A 项目、四类素材和 availability 流�
 
     // Open a second project tab and populate the editor for whole-window review.
     await page.getByRole("button", { name: "新建项目", exact: true }).click();
-    await page.getByLabel("新项目名称").fill("素材工作台");
-    await page.getByLabel("新建项目画布比例").selectOption("169");
-    await page.getByRole("button", { name: "创建项目" }).click();
-    await expectCurrentProject(page, "素材工作台");
+    await createProjectInDialog(page, "素材工作台", "169");
     await expect(page.getByRole("dialog", { name: "项目管理" })).toHaveCount(0);
     const projectTabs = page.getByRole("tablist", { name: "已打开的项目" });
     await expect(projectTabs.getByRole("tab")).toHaveCount(2);
@@ -259,8 +257,7 @@ test("真实 Electron 覆盖 Stage 1A 项目、四类素材和 availability 流�
     await expect(library.locator(".asset-select")).toHaveCount(3);
 
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.getByRole("button", { name: "界面", exact: true }).click();
-    await page.getByRole("menuitem", { name: "恢复默认布局" }).click();
+    await openBrandMenuAction(page, "界面", "恢复默认布局");
     const divider = await page.getByRole("separator", { name: "调整时间线高度" }).boundingBox();
     if (!divider) throw new Error("Timeline divider is unavailable");
     const dividerX = divider.x + divider.width / 2;
@@ -276,8 +273,16 @@ test("真实 Electron 覆盖 Stage 1A 项目、四类素材和 availability 流�
       if (!asset || !canvas) throw new Error(`Missing asset ${name} or timeline canvas`);
       const rect = canvas.getBoundingClientRect();
       const lane = row?.getBoundingClientRect();
+      const dragStartDt = new DataTransfer();
+      asset.closest(".asset-row")?.dispatchEvent(new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer: dragStartDt }));
       const dataTransfer = new DataTransfer();
-      asset.closest(".asset-row")?.dispatchEvent(new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer }));
+      const draggedId = asset.dataset.assetId ?? "";
+      const pressedIds = [...document.querySelectorAll<HTMLButtonElement>('.asset-select[aria-pressed="true"]')]
+        .map(button => button.dataset.assetId ?? "")
+        .filter(Boolean);
+      const ids = pressedIds.length > 1 && pressedIds.includes(draggedId) ? pressedIds : (draggedId ? [draggedId] : []);
+      if (ids.length > 1) dataTransfer.setData("application/x-vortex-cut-assets", JSON.stringify(ids));
+      else if (ids.length === 1) dataTransfer.setData("application/x-vortex-cut-asset", ids[0]!);
       const args = { bubbles: true, cancelable: true, dataTransfer, clientX: rect.left + x,
         clientY: lane ? lane.top + lane.height / 2 : rect.top + Math.min(112, rect.height - 8) };
       canvas.dispatchEvent(new DragEvent("dragover", args));
@@ -287,14 +292,14 @@ test("真实 Electron 覆盖 Stage 1A 项目、四类素材和 availability 流�
     await audio.locator(".asset-filename").click({ modifiers: ["Control"] });
     await dropAsset("clip.mp4", "V1", 50);
     const timelineClips = page.locator(".timeline-a11y-clips button");
-    await expect(timelineClips).toHaveCount(2);
+    await expect(timelineClips).toHaveCount(2, { timeout: 15_000 });
     const timelineBar = page.locator(".timeline-toolbar");
     await timelineBar.getByRole("button", { name: "撤销", exact: true }).click();
     await expect(timelineClips).toHaveCount(0);
     await timelineBar.getByRole("button", { name: "重做", exact: true }).click();
     await expect(timelineClips).toHaveCount(2);
     await dropAsset("still.png", "C1", 50);
-    await expect(timelineClips).toHaveCount(3);
+    await expect(timelineClips).toHaveCount(3, { timeout: 15_000 });
     await expect(page.locator('.timeline-track-head[data-track-id="V2"]')).toBeVisible();
     const clip = page.getByRole("button", { name: /^Clip \d+ image/ });
     await clip.press("Enter");
@@ -347,8 +352,11 @@ test("真实 Electron 覆盖 Stage 1A 项目、四类素材和 availability 流�
     await expect(group.getByText("已选 2 个片段")).toBeVisible();
     await group.getByRole("button", { name: "左对齐" }).click();
     await expect.poll(async () => (await readOverlay())?.transform?.x ?? 1, saveTimeout).toBeLessThan(0.5);
-    // Seek off the paused old frame so this capture shows the newly composed result.
-    await page.getByRole("slider", { name: "时间线播放头" }).press("ArrowRight");
+    // Seek to ~1.5s on the ruler so both V1 (clip.mp4) and V2 (still.png) are active regardless of batch asset order.
+    const alignRuler = page.locator(".timeline-ruler-pin");
+    const alignRulerBox = await alignRuler.boundingBox();
+    if (!alignRulerBox) throw new Error("Timeline ruler is unavailable");
+    await alignRuler.click({ position: { x: Math.min(Math.round(alignRulerBox.width - 20), 263), y: Math.round(alignRulerBox.height / 2) } });
     await expect(page.locator(".synthetic-preview canvas").first()).toBeVisible({ timeout: 30_000 });
     await expect.poll(() => page.evaluate(() => {
       const canvas = document.querySelector(".synthetic-preview canvas")?.getBoundingClientRect();
@@ -459,6 +467,7 @@ test("真实 Electron 覆盖 Stage 1A 项目、四类素材和 availability 流�
     const timelineToolbar = page.locator(".timeline-toolbar");
     await timelineToolbar.getByRole("button", { name: "添加标记" }).click();
     await expect(page.getByRole("group", { name: "时间线标记" })).toBeVisible();
+    await page.getByRole("button", { name: /^标记 未命名/ }).click();
     await page.getByRole("textbox", { name: "标记备注" }).fill("复核");
     await page.getByRole("textbox", { name: "标记备注" }).press("Enter");
     await expect(page.getByRole("button", { name: /标记 复核/ })).toBeVisible();
@@ -500,9 +509,22 @@ test("真实 Electron 覆盖 Stage 1A 项目、四类素材和 availability 流�
     await page.getByRole("menuitem", { name: "清除时间区间" }).click();
     const mainClip = page.getByRole("button", { name: /^Clip \d+ video/ });
     await mainClip.press("Enter");
-    const playhead = page.getByRole("slider", { name: "时间线播放头" });
-    await playhead.press("End");
-    for (let n = 0; n < 35; n += 1) await playhead.press("ArrowLeft");
+    const splitX = await page.evaluate(async id => {
+      const state = await window.desktop.getTimeline(id);
+      const v1 = state.current_revision.document.clips.find(item => item.track_id === "V1");
+      if (!v1) throw new Error("Main track clip missing for split");
+      const midUs = Math.round((v1.timeline_start_us + v1.timeline_end_us) / 2);
+      const canvasEl = document.querySelector('canvas[aria-label="时间线画布"]') as HTMLCanvasElement;
+      const headEl = document.querySelector('.timeline-track-head[data-track-id="V1"]') as HTMLElement | null;
+      const pps = Number(canvasEl.dataset.timelinePps || 50);
+      const scrollX = Number(canvasEl.dataset.timelineScrollX || 0);
+      const headWidth = headEl?.getBoundingClientRect().width ?? 132;
+      return Math.round(headWidth + 51 + (midUs / 1_000_000) * pps - scrollX);
+    }, reviewProjectId);
+    const splitRuler = page.locator(".timeline-ruler-pin");
+    const splitRulerBox = await splitRuler.boundingBox();
+    if (!splitRulerBox) throw new Error("Timeline ruler is unavailable");
+    await splitRuler.click({ position: { x: Math.min(Math.round(splitRulerBox.width - 20), splitX), y: Math.round(splitRulerBox.height / 2) } });
     const split = timelineToolbar.getByRole("button", { name: "拆分片段" });
     await expect(split).toBeEnabled();
     await split.click();
@@ -511,13 +533,34 @@ test("真实 Electron 覆盖 Stage 1A 项目、四类素材和 availability 流�
     const linkedAudio = page.getByRole("button", { name: /^Clip \d+ audio/ }).first();
     await linkedVideo.press("Enter");
     await linkedAudio.press("Shift+Enter");
-    const link = timelineToolbar.getByRole("button", { name: "链接片段" });
-    await expect(link).toBeEnabled();
-    await link.click();
-    const unlinkButton = timelineToolbar.getByRole("button", { name: "取消片段链接" });
-    await expect(unlinkButton).toBeEnabled();
-    await unlinkButton.click();
-    await expect(unlinkButton).toBeDisabled();
+    const rippleCanvas = page.locator('canvas[aria-label="时间线画布"]');
+    const canvasBox = await rippleCanvas.boundingBox();
+    const mainLane = await page.locator('.timeline-track-head[data-track-id="V1"]').boundingBox();
+    if (!canvasBox || !mainLane) throw new Error("Main timeline lane is not visible");
+    const firstV1X = await page.evaluate(async id => {
+      const state = await window.desktop.getTimeline(id);
+      const firstV1 = state.current_revision.document.clips
+        .filter(item => item.track_id === "V1")
+        .sort((a, b) => a.timeline_start_us - b.timeline_start_us)[0];
+      if (!firstV1) throw new Error("Split main-track clip missing");
+      const targetUs = Math.round((firstV1.timeline_start_us + firstV1.timeline_end_us) / 2);
+      const canvasEl = document.querySelector('canvas[aria-label="时间线画布"]') as HTMLCanvasElement;
+      const pps = Number(canvasEl.dataset.timelinePps || 50);
+      const scrollX = Number(canvasEl.dataset.timelineScrollX || 0);
+      return Math.round(51 + (targetUs / 1_000_000) * pps - scrollX);
+    }, reviewProjectId);
+    const mainLanePos = { x: firstV1X, y: mainLane.y + mainLane.height / 2 - canvasBox.y };
+    await rippleCanvas.click({ button: "right", position: mainLanePos });
+    const linkItem = page.getByRole("menuitem", { name: "链接片段", exact: true });
+    await expect(linkItem).toBeEnabled();
+    await linkItem.click();
+    await rippleCanvas.click({ button: "right", position: mainLanePos });
+    const unlinkItem = page.getByRole("menuitem", { name: "取消片段链接", exact: true });
+    await expect(unlinkItem).toBeEnabled();
+    await unlinkItem.click();
+    await rippleCanvas.click({ button: "right", position: mainLanePos });
+    await expect(page.getByRole("menuitem", { name: "取消片段链接", exact: true })).toHaveCount(0);
+    await page.keyboard.press("Escape");
     await linkedVideo.press("Enter");
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
     await page.screenshot({ path: testInfo.outputPath("openfilm-timeline.png") });
@@ -525,13 +568,9 @@ test("真实 Electron 覆盖 Stage 1A 项目、四类素材和 availability 流�
     await expect(page.getByRole("menuitem", { name: "删除轨道" })).toBeEnabled();
     await page.screenshot({ path: testInfo.outputPath("openfilm-track-menu.png") });
     await page.keyboard.press("Escape");
-    const rippleCanvas = page.locator('canvas[aria-label="时间线画布"]');
-    const canvasBox = await rippleCanvas.boundingBox();
-    const mainLane = await page.locator('.timeline-track-head[data-track-id="V1"]').boundingBox();
-    if (!canvasBox || !mainLane) throw new Error("Main timeline lane is not visible");
-    await rippleCanvas.click({ button: "right", position: { x: mainLane.width + 18, y: mainLane.y + mainLane.height / 2 - canvasBox.y } });
-    await page.getByRole("menuitem", { name: "主轨波纹删除" }).click();
-    await expect(timelineClips).toHaveCount(2);
+    await rippleCanvas.click({ button: "right", position: mainLanePos });
+    await page.getByRole("menuitem", { name: "删除并闭合主轨", exact: true }).click();
+    await expect(timelineClips).toHaveCount(4);
     await timelineToolbar.getByRole("button", { name: "撤销" }).click();
     await expect(timelineClips).toHaveCount(5);
     const atomicSwap = await page.evaluate(async id => {

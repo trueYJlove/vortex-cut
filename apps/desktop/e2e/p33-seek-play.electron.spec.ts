@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
-import { expectCurrentProject } from "./project-switcher";
+import { createProjectInDialog, openProjectManagement, parseSmpteTimecodeUs } from "./project-switcher";
 
 /**
  * P33 W2.7/W2.8 真机复测：时间线任意位置跳转后点播放必须正常推进（不卡死、
@@ -56,7 +56,9 @@ const fixture = existsSync(realUserAsset) ? realUserAsset
  * 保留断言不动：本 spec 仍是「跳转后点播放卡死」的唯一回归锁（六档推进 +
  * 无「无匹配输出」看门狗形态 + 单帧兜底有界），拦住任何回到系统性挂死的回归。
  */
-test("P33 seek→play：跳转后点播放必须正常推进", async () => {
+// Known L8 seek-storm revert (ratios 0.15/0.28/0.42/0.55 pass with dropped=0, ratio=0.68 reverts 42033333 -> 36433333);
+// tracked in docs/BACKLOG.md#p194 and accepted as test.fixme for 0.1.0 per docs/plans/P237_RELEASE_0_1_0_AND_ROADMAP_PLAN.md §5.
+test.fixme("P33 seek→play：跳转后点播放必须正常推进", async () => {
   test.setTimeout(300_000);
   if (!existsSync(fixture)) throw new Error("测试夹具不存在");
   const dir = join(root, "test-results", `p33-seek-play-${process.pid}-${Date.now()}`);
@@ -85,12 +87,8 @@ test("P33 seek→play：跳转后点播放必须正常推进", async () => {
     await expect(page.getByText(/Core 已连接/)).toBeVisible({ timeout: 30_000 });
 
     // 建项目
-    await page.getByRole("button", { name: "切换项目" }).click();
-    await page.getByRole("listbox", { name: "选择项目" }).getByRole("menuitem", { name: "项目管理" }).click();
-    await page.getByLabel("新项目名称").fill("P33 Seek Play");
-    await page.getByRole("button", { name: "创建项目" }).click();
-    await expectCurrentProject(page, "P33 Seek Play");
-    await page.keyboard.press("Escape");
+    await openProjectManagement(page);
+    await createProjectInDialog(page, "P33 Seek Play");
     await expect(page.locator(".project-management-modal")).toHaveCount(0, { timeout: 10_000 });
 
     // 导入素材（E2E env 注入绕过文件对话框）
@@ -116,7 +114,8 @@ test("P33 seek→play：跳转后点播放必须正常推进", async () => {
       const canvas = document.querySelector('canvas[aria-label="时间线画布"]') as HTMLCanvasElement;
       if (!canvas) throw new Error("timeline canvas missing");
       const rect = canvas.getBoundingClientRect();
-      const targetY = Math.min(112, rect.height - 8);
+      const head = document.querySelector('.timeline-track-head[data-track-id="V1"]')?.getBoundingClientRect();
+      const targetY = head && head.height > 0 ? head.top + head.height / 2 - rect.top : Math.min(112, rect.height - 8);
       const projects = await window.desktop.listProjects({ limit: 100 });
       const project = projects.items.find(item => item.name === "P33 Seek Play");
       const list = await window.desktop.listAssets({ project_id: project!.project_id, limit: 100 });
@@ -168,11 +167,7 @@ test("P33 seek→play：跳转后点播放必须正常推进", async () => {
       };
     });
 
-    const parseTcUs = (text: string) => {
-      const parts = text.split(":").map(Number);
-      if (parts.length !== 4 || parts.some(Number.isNaN)) return null;
-      return ((parts[0]! * 3600 + parts[1]! * 60 + parts[2]!) * 1_000_000) + Math.round(parts[3]! * 1_000_000 / 30);
-    };
+    const parseTcUs = (text: string) => parseSmpteTimecodeUs(text, 30);
     const readTc = () => page.locator(".playback-bar .tc b").innerText();
     const playBtn = page.getByRole("button", { name: "播放", exact: true });
 

@@ -71,8 +71,9 @@ test("B2 转场：add_transition 后权威预览时长 = 总时长 − 转场区
     const marker = page.locator(".timeline-transition-marker");
     await expect(marker).toHaveCount(1, { timeout: 15_000 });
     await marker.click();
-    await expect(page.locator(".property-form h2", { hasText: "转场属性" })).toBeVisible({ timeout: 15_000 });
-    await expect(page.locator(".property-form select").first()).toHaveValue("fade");
+    const panel = page.locator('fieldset.pp-panel[aria-label="转场属性"]');
+    await expect(panel).toBeVisible({ timeout: 15_000 });
+    await expect(panel.getByRole("button", { name: /转场类型/ })).toContainText("fade");
 
     // 4. 删除转场 → 预览过期；重新生成后时长恢复总长。
     await page.evaluate(async ({ projectId, transitionId }) => { const state = await window.desktop.getTimeline(projectId as never); await window.desktop.patchTimeline({ project_id: projectId as never, patch: { schema_version: 1, base_revision_id: state.current_revision.timeline_revision_id, operations: [{ op: "remove_transition", transition_id: transitionId as never }], summary: "删除转场" } }); }, { projectId: setup.project_id, transitionId: result.current_revision.document.transitions![0].transition_id });

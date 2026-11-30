@@ -190,6 +190,7 @@ test("Stage2C 受控 Electron Provider 先探测 Candidate capability 再生成�
     // 引入重试前的旧值，未同步至今）。故改为「prepare 不新增探测」的前后不变式。
     expect(probeCalls).toHaveLength(probeCountBeforePrepare);
     expect(businessGenerationRequestCount).toBe(0);
+    await page.getByLabel("我已核对以上外发内容").check();
     await page.getByRole("button", { name: "我确认发送以上内容" }).click();
     await expect(page.getByText("稳妥版")).toBeVisible({ timeout: 60_000 });
     expect(probeCalls).toHaveLength(probeCountBeforePrepare);

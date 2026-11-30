@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
-import { openProjectManagement, selectProject } from "./project-switcher";
+import { createProjectInDialog, openBrandMenuAction, openProjectManagement, selectProject } from "./project-switcher";
 
 const require = createRequire(import.meta.url);
 const playwright = require(require.resolve("playwright", { paths: [dirname(require.resolve("@playwright/test"))] })) as { _electron: { launch: (options: Record<string, unknown>) => Promise<any> } };
@@ -82,8 +82,7 @@ async function ready(app: any) {
 }
 
 async function openWorkbench(page: any) {
-  await page.getByRole("button", { name: "工具" }).click();
-  await page.getByRole("menuitem", { name: "真实图片生成" }).click();
+  await openBrandMenuAction(page, "工具", "真实图片生成");
   await expect(page.getByRole("heading", { name: "真实图片生成（受控）" })).toBeVisible();
   await expect(page.getByText(/一次确认对应每个 Task 最多一次调用/)).toBeVisible();
 }
@@ -228,8 +227,7 @@ test("Gate 4D-4 离线启动、v13→v14 与 safeStorage 恢复", async () => {
       await selectProject(page, projectId);
     } else {
       await openProjectManagement(page);
-      await page.getByLabel("新项目名称").fill("Stage 4D Offline Fresh");
-      await page.getByRole("button", { name: "创建项目" }).click();
+      await createProjectInDialog(page, "Stage 4D Offline Fresh");
       projectId = await page.evaluate(async () => {
         const projects = await window.desktop.listProjects({ limit: 100 });
         return projects.items.find(item => item.name === "Stage 4D Offline Fresh")!.project_id;
@@ -321,7 +319,10 @@ test("Gate 4D-4 离线启动、v13→v14 与 safeStorage 恢复", async () => {
   await writeFile(resultFile, `${evidenceText}\n`, "utf8");
 });
 test("Gate 4D-4 正式 Electron/Core/SQLite/Asset 真实图片闭环与重启恢复", async () => {
-  test.skip(recoveryOnly || successRecoveryOnly || offlineAcceptance, "当前模式不执行新的真实 Provider Task");
+  test.skip(
+    recoveryOnly || successRecoveryOnly || offlineAcceptance || process.env.AIVS_REAL_PROVIDER_ENABLED !== "true" || credential.length === 0,
+    "当前模式不执行新的真实 Provider Task（或未启用真实 Provider 凭据）"
+  );
   test.setTimeout(600_000);
   expect(credential.length).toBeGreaterThan(0);
   expect(process.env.AIVS_REAL_PROVIDER_ENABLED).toBe("true");
@@ -334,8 +335,7 @@ test("Gate 4D-4 正式 Electron/Core/SQLite/Asset 真实图片闭环与重启恢
   try {
     const page = await ready(first);
     await openProjectManagement(page);
-    await page.getByLabel("新项目名称").fill(`Stage 4D ${mode}`);
-    await page.getByRole("button", { name: "创建项目" }).click();
+    await createProjectInDialog(page, `Stage 4D ${mode}`);
     const projectId = await page.evaluate(async name => {
       const projects = await window.desktop.listProjects({ limit: 100 });
       return projects.items.find(item => item.name === name)!.project_id;

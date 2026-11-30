@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
-import { openProjectManagement, selectProject } from "./project-switcher";
+import { createProjectInDialog, openBrandMenuAction, openProjectManagement, selectProject } from "./project-switcher";
 
 const require = createRequire(import.meta.url);
 const playwright = require(require.resolve("playwright", { paths: [dirname(require.resolve("@playwright/test"))] })) as { _electron: { launch: (options: Record<string, unknown>) => Promise<any> } };
@@ -65,8 +65,7 @@ async function ready(app: any) {
 }
 
 async function openWorkbench(page: any) {
-  await page.getByRole("button", { name: "工具" }).click();
-  await page.getByRole("menuitem", { name: "生成验证（模拟）" }).click();
+  await openBrandMenuAction(page, "工具", "生成验证（模拟）");
   await expect(page.getByRole("heading", { name: "生成验证（模拟）" })).toBeVisible();
   await expect(page.getByText("模拟验证：Provider 调用 0 次；不会生成媒体，不会注册素材，也不会写入时间线。").first()).toBeVisible();
 }
@@ -143,8 +142,10 @@ async function generatedMediaCount(path: string): Promise<number> {
   async function walk(dir: string) {
     for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
       const full = join(dir, entry.name);
-      if (entry.isDirectory()) await walk(full);
-      else if (media.has(entry.name.slice(entry.name.lastIndexOf(".")).toLowerCase())) count += 1;
+      if (entry.isDirectory()) {
+        if (entry.name === "derived" && dir.endsWith("cache")) continue;
+        await walk(full);
+      } else if (media.has(entry.name.slice(entry.name.lastIndexOf(".")).toLowerCase())) count += 1;
     }
   }
   await walk(path);
@@ -165,8 +166,7 @@ test("Gate 4B-4 真实 Electron/安装版本模拟工作台、取消重试与重
   try {
     const page = await ready(first);
     await openProjectManagement(page);
-    await page.getByLabel("新项目名称").fill("Stage 4B Real Acceptance");
-    await page.getByRole("button", { name: "创建项目" }).click();
+    await createProjectInDialog(page, "Stage 4B Real Acceptance");
     // aria-label 由 App.tsx:2605 的 `导入${assetKindLabels[kind]}` 生成，video → "导入视频"。
     // 原写法 "导入video" 在 DOM 中不存在（同类失效共 3 处，见 P192）。
     await page.getByRole("button", { name: "导入视频" }).click();
@@ -200,8 +200,7 @@ test("Gate 4B-4 真实 Electron/安装版本模拟工作台、取消重试与重
 
     await page.getByRole("button", { name: "关闭生成验证" }).click();
     await openProjectManagement(page);
-    await page.getByLabel("新项目名称").fill("Stage 4B Switch Target");
-    await page.getByRole("button", { name: "创建项目" }).click();
+    await createProjectInDialog(page, "Stage 4B Switch Target");
     await openWorkbench(page);
     await page.getByLabel("生成验证 Prompt").fill(promptSwitch);
     await selectProject(page, setup.projectId);

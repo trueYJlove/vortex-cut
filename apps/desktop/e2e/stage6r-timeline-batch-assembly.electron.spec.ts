@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
-import { selectProject } from "./project-switcher";
+import { openBrandMenuAction, selectProject } from "./project-switcher";
 
 const require = createRequire(import.meta.url);
 const playwright = require(require.resolve("playwright", { paths: [dirname(require.resolve("@playwright/test"))] })) as {
@@ -133,8 +133,7 @@ async function ready(app: any) {
 
 async function openBatchPanel(page: any, projectId: string) {
   await selectProject(page, projectId);
-  await page.getByRole("button", { name: "工具" }).click();
-  await page.getByRole("menuitem", { name: "镜头需求" }).click();
+  await openBrandMenuAction(page, "工具", "镜头需求");
   await expect(page.getByRole("heading", { name: "镜头与资产需求清单" })).toBeVisible();
   await page.getByRole("tab", { name: "图片履约" }).click();
   const panel = page.getByRole("region", { name: "已采用图片批量时间线装配" });

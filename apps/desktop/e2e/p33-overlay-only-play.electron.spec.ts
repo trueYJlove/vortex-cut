@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
-import { expectCurrentProject } from "./project-switcher";
+import { createProjectInDialog, expectCurrentProject, openPreviewSettings, openProjectManagement, parseSmpteTimecodeUs } from "./project-switcher";
 
 /**
  * P33 W2.6 末条「overlay-only 时间线 play() 静默」根修的端到端验收。
@@ -69,12 +69,8 @@ test("P33 overlay-only：主轨空 + V2 覆盖轨片段，播放必须推进", a
     page.on("pageerror", err => console.log(`[p33ov:pageerror] ${String(err).slice(0, 300)}`));
 
     const projectName = "P33 Overlay Only";
-    await page.getByRole("button", { name: "切换项目" }).click();
-    await page.getByRole("listbox", { name: "选择项目" }).getByRole("menuitem", { name: "项目管理" }).click();
-    await page.getByLabel("新项目名称").fill(projectName);
-    await page.getByRole("button", { name: "创建项目" }).click();
-    await expectCurrentProject(page, projectName);
-    await page.keyboard.press("Escape");
+    await openProjectManagement(page);
+    await createProjectInDialog(page, projectName);
     await expect(page.locator(".project-management-modal")).toHaveCount(0, { timeout: 10_000 });
 
     await page.getByRole("button", { name: "导入视频" }).click();
@@ -150,15 +146,13 @@ test("P33 overlay-only：主轨空 + V2 覆盖轨片段，播放必须推进", a
       return `${v2}/${v1}`;
     }, projectName), { timeout: 60_000, intervals: [500] }).toBe("1/0");
 
+    await openPreviewSettings(page);
     await page.getByLabel("预览比例").selectOption("169");
+    await page.keyboard.press("Escape");
     const syntheticReady = page.locator(".synthetic-metrics");
     await expect(syntheticReady).toBeVisible({ timeout: 180_000 });
 
-    const parseTcUs = (text: string) => {
-      const parts = text.split(":").map(Number);
-      if (parts.length !== 4 || parts.some(Number.isNaN)) return null;
-      return ((parts[0]! * 3600 + parts[1]! * 60 + parts[2]!) * 1_000_000) + Math.round(parts[3]! * 1_000_000 / 30);
-    };
+    const parseTcUs = (text: string) => parseSmpteTimecodeUs(text, 30);
     const readTc = () => page.locator(".playback-bar .tc b").innerText();
     const readMetrics = () => page.evaluate(() => (window as unknown as { __aivsPreviewMetrics?: Record<string, unknown> }).__aivsPreviewMetrics ?? null);
 

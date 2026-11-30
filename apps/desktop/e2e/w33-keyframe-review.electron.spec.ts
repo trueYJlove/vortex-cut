@@ -30,6 +30,7 @@ import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
+import { openBrandMenuAction } from "./project-switcher";
 
 const require = createRequire(import.meta.url);
 const playwright = require(require.resolve("playwright", { paths: [dirname(require.resolve("@playwright/test"))] })) as {
@@ -151,7 +152,7 @@ test("W3.3 关键帧外传审阅：逐帧可见 → 单张移除 → 服务端�
     // 行容器自身的 onClick 就是 setSelectedAssetId，直接派发 click 即真实交互路径。
     const assetRow = page.locator(".asset-row").filter({ hasText: setup.asset_name }).first();
     await expect(assetRow).toBeVisible({ timeout: 30_000 });
-    await assetRow.dispatchEvent("click");
+    await assetRow.locator("button.asset-select").dispatchEvent("click");
     await expect(assetRow).toHaveClass(/sel/, { timeout: 15_000 });
 
     // 兜底：关掉任何意外残留的模态，否则菜单点击会被 modal-backdrop 吃掉。
@@ -162,10 +163,7 @@ test("W3.3 关键帧外传审阅：逐帧可见 → 单张移除 → 服务端�
     await expect(page.locator(".modal-backdrop")).toHaveCount(0, { timeout: 10_000 });
 
     // ── 1. 工具菜单入口 ────────────────────────────────────────────────
-    await page.getByRole("button", { name: "工具", exact: true }).click();
-    const menuItem = page.getByRole("menuitem", { name: "关键帧外传审阅" });
-    await expect(menuItem).toBeEnabled();
-    await menuItem.click();
+    await openBrandMenuAction(page, "工具", "关键帧外传审阅");
     const dialog = page.getByRole("dialog", { name: "关键帧外传审阅" });
     await expect(dialog).toBeVisible({ timeout: 15_000 });
     // D4 的第三条约束：界面不得用「抽样关键帧」暗示低风险
@@ -177,7 +175,7 @@ test("W3.3 关键帧外传审阅：逐帧可见 → 单张移除 → 服务端�
     await expect(providerSelect).toBeEnabled({ timeout: 15_000 });
     await dialog.getByRole("button", { name: /生成关键帧预览/ }).click();
 
-    const list = dialog.locator(".keyframe-frame-list");
+    const list = dialog.locator(".kf-list");
     try {
       await expect(list).toBeVisible({ timeout: 90_000 });
     } catch {
@@ -196,15 +194,15 @@ test("W3.3 关键帧外传审阅：逐帧可见 → 单张移除 → 服务端�
         + "；直调 prepareKeyframePreview=" + JSON.stringify(direct)
         + "；Core 侧根因见 user-data/logs/desktop.log");
     }
-    const frameCount = await list.locator(".keyframe-frame").count();
+    const frameCount = await list.locator(".kf-row").count();
     await page.screenshot({ path: join(run, "10-keyframe-preview.png"), fullPage: true });
     // 3s 素材按默认 2s 间隔抽样 ⇒ 至少 2 帧；「每张都可见」要求逐行渲染而不是汇总
     expect(frameCount).toBeGreaterThanOrEqual(2);
-    await expect(list.locator(".keyframe-frame")).toHaveCount(frameCount);
+    await expect(list.locator(".kf-row")).toHaveCount(frameCount);
 
     // 每行都有序号 + 时间码 + 尺寸·实测字节（不是「共 N 张」的汇总敷衍）
     for (let index = 0; index < frameCount; index += 1) {
-      const rowText = (await list.locator(".keyframe-frame").nth(index).innerText()).replace(/\s+/g, " ").trim();
+      const rowText = (await list.locator(".kf-row").nth(index).innerText()).replace(/\s+/g, " ").trim();
       expect(rowText).toMatch(/#\d+/);
       expect(rowText).toMatch(/\d+:\d{2}\.\d{2}/);
       expect(rowText).toMatch(/\d+×\d+ · [\d.]+ (B|KB|MB)/);
@@ -227,7 +225,7 @@ test("W3.3 关键帧外传审阅：逐帧可见 → 单张移除 → 服务端�
 
     await dialog.getByRole("button", { name: "移除第 1 帧" }).click();
     await expect(dialog.getByRole("button", { name: "第 1 帧已移除" })).toBeVisible({ timeout: 60_000 });
-    await expect(list.locator(".keyframe-frame").nth(targetFrame)).toHaveClass(/excluded/);
+    await expect(list.locator(".kf-row").nth(targetFrame)).toHaveClass(/excluded/);
     // 载荷变了 ⇒ 之前的「我确认过」自动失效（同意不能跨载荷继承）
     await expect(dialog.getByLabel(/我已逐张审阅/)).not.toBeChecked();
     await expect(confirm).toBeDisabled();
@@ -253,12 +251,11 @@ test("W3.3 关键帧外传审阅：逐帧可见 → 单张移除 → 服务端�
     // ── 6. 关掉面板重开：新预览必须从「未勾选」开始，且确认按钮禁用 ────
     await dialog.getByRole("button", { name: "关闭关键帧外传审阅" }).click();
     await expect(dialog).toHaveCount(0);
-    await page.getByRole("button", { name: "工具", exact: true }).click();
-    await page.getByRole("menuitem", { name: "关键帧外传审阅" }).click();
+    await openBrandMenuAction(page, "工具", "关键帧外传审阅");
     const reopened = page.getByRole("dialog", { name: "关键帧外传审阅" });
     await expect(reopened).toBeVisible({ timeout: 15_000 });
     await expect(reopened.getByRole("button", { name: "确认外传" })).toBeDisabled();
-    await expect(reopened.locator(".keyframe-frame-list")).toHaveCount(0);
+    await expect(reopened.locator(".kf-list")).toHaveCount(0);
     await page.screenshot({ path: join(run, "30-keyframe-reopened.png"), fullPage: true });
 
     console.log("[W3.3] 帧数=" + frameCount + "；移除帧=" + targetFrame

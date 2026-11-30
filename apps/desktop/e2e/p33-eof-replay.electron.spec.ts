@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
-import { expectCurrentProject } from "./project-switcher";
+import { createProjectInDialog, openProjectManagement, parseSmpteTimecodeUs, timelineTrackCenterY } from "./project-switcher";
 
 /**
  * P33 W2.6 真机复测：截断尾 GOP 素材（真机用户素材同结构）播到片尾后
@@ -67,12 +67,8 @@ test("P33 EOF 回卷：播到片尾后再点播放从头复播", async () => {
     await expect(page.getByText(/Core 已连接/)).toBeVisible({ timeout: 30_000 });
 
     // 建项目（Escape 关闭项目管理对话框——Dialog.tsx 支持 Escape → onClose）
-    await page.getByRole("button", { name: "切换项目" }).click();
-    await page.getByRole("listbox", { name: "选择项目" }).getByRole("menuitem", { name: "项目管理" }).click();
-    await page.getByLabel("新项目名称").fill("P33 EOF Replay");
-    await page.getByRole("button", { name: "创建项目" }).click();
-    await expectCurrentProject(page, "P33 EOF Replay");
-    await page.keyboard.press("Escape");
+    await openProjectManagement(page);
+    await createProjectInDialog(page, "P33 EOF Replay");
     await expect(page.locator(".project-management-modal")).toHaveCount(0, { timeout: 10_000 });
 
     // 导入素材（E2E env 注入绕过文件对话框）
@@ -100,11 +96,12 @@ test("P33 EOF 回卷：播到片尾后再点播放从头复播", async () => {
     // [152,216)。落到 A1/C1 时 V1 为空 → IR 投影 visual 为空 → Core manifest
     // total_frames=0 → play() 首个 tick 即片尾结束判定（2026-09-29 六轮 e2e
     // 复测根因：V2/A1 落轨 → 播放 9ms 内 暂停→播放 翻转、零合成、无错误）。
-    await page.evaluate(async name => {
+    const v1CenterY = await timelineTrackCenterY(page, "V1");
+    await page.evaluate(async ({ name, clientY }) => {
       const canvas = document.querySelector('canvas[aria-label="时间线画布"]') as HTMLCanvasElement;
       if (!canvas) throw new Error("timeline canvas missing");
       const rect = canvas.getBoundingClientRect();
-      const targetY = Math.min(112, rect.height - 8);
+      const targetY = clientY - rect.top;
       const projects = await window.desktop.listProjects({ limit: 100 });
       const project = projects.items.find(item => item.name === "P33 EOF Replay");
       const list = await window.desktop.listAssets({ project_id: project!.project_id, limit: 100 });
@@ -115,7 +112,7 @@ test("P33 EOF 回卷：播到片尾后再点播放从头复播", async () => {
       canvas.dispatchEvent(dragOver);
       const drop = new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer, clientX: rect.left + 200, clientY: rect.top + targetY });
       canvas.dispatchEvent(drop);
-    }, assetName);
+    }, { name: assetName, clientY: v1CenterY });
     // 校验落轨：V1 必须有片段（防再次静默落错轨）
     await expect.poll(async () => page.evaluate(async () => {
       const projects = await window.desktop.listProjects({ limit: 100 });
@@ -134,7 +131,7 @@ test("P33 EOF 回卷：播到片尾后再点播放从头复播", async () => {
       if (!project) throw new Error("project missing");
       const state = await window.desktop.getTimeline(project.project_id);
       const document = state.draft?.document ?? state.current_revision.document;
-      return document.clips.reduce((sum, clip) => sum + (clip.timeline_end_us - clip.timeline_start_us), 0);
+      return document.clips.reduce((max, clip) => Math.max(max, clip.timeline_end_us), 0);
     });
     // expect.poll 只做断言不返回被轮询值——先 poll 到位再显式取值
     await expect.poll(async () => (await readTotal()) > 0, { timeout: 30_000 }).toBeTruthy();
@@ -144,11 +141,7 @@ test("P33 EOF 回卷：播到片尾后再点播放从头复播", async () => {
 
     // 播放到片尾：点播放，轮询时间码直到结束（onEnded → 播放头吸附 last）。
     // 时间码为 SMPTE HH:MM:SS:FF（App.tsx formatSmpteTimecode）。
-    const parseTcUs = (text: string) => {
-      const parts = text.split(":").map(Number);
-      if (parts.length !== 4 || parts.some(Number.isNaN)) return null;
-      return ((parts[0]! * 3600 + parts[1]! * 60 + parts[2]!) * 1_000_000) + Math.round(parts[3]! * 1_000_000 / 30);
-    };
+    const parseTcUs = (text: string) => parseSmpteTimecodeUs(text, 30);
     const playBtn = page.getByRole("button", { name: "播放", exact: true });
     page.on("pageerror", err => console.log(`[p33:pageerror] ${String(err).slice(0, 300)}`));
     page.on("console", msg => {
@@ -192,6 +185,7 @@ test("P33 EOF 回卷：播到片尾后再点播放从头复播", async () => {
     // 核心验收：结束态再点播放 → 播放头回卷从头（< 5s）
     // 同首播：mouse 序列点击（见上方说明），避免 click 冒泡打断 playing 态。
     const replayBtn = page.getByRole("button", { name: "播放", exact: true });
+    await expect(replayBtn).toBeVisible({ timeout: 30_000 });
     const replayBox = await replayBtn.boundingBox();
     if (!replayBox) throw new Error("replay button not visible");
     await page.mouse.move(replayBox.x + replayBox.width / 2, replayBox.y + replayBox.height / 2);

@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { copyFile, mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { expect, test } from "@playwright/test";
+import { addTimelineTrack } from "./project-switcher";
 
 const require = createRequire(import.meta.url);
 const playwright = require(require.resolve("playwright", { paths: [dirname(require.resolve("@playwright/test"))] })) as { _electron: { launch: (options: Record<string, unknown>) => Promise<any> } };
@@ -120,8 +121,7 @@ test("多轨道：新增视频/文本轨、跨轨拖动与轨道属性", async (
     await expect(page.locator(".titlebar-project-name")).toHaveText("M6 Project Manager E2E", { timeout: 30_000 });
     const isolatedV1 = page.locator('.timeline-track-head[data-track-id="V1"]');
     await expect(isolatedV1).toBeVisible({ timeout: 30_000 });
-    await page.getByRole("button", { name: "添加轨道" }).click();
-    await page.getByRole("menuitem", { name: "视频轨道" }).click();
+    await addTimelineTrack(page, "视频轨道");
     await expect(page.locator('.timeline-track-head[data-track-id="V2"]')).toHaveCSS("height", "52px");
     await page.getByRole("button", { name: /Vortex Cut 主菜单/ }).click();
     await page.keyboard.press("ArrowRight");
@@ -169,7 +169,7 @@ test("多轨道：新增视频/文本轨、跨轨拖动与轨道属性", async (
     await page.locator(".preview-frame").click({ position: { x: 8, y: 8 } });
     await expect(page.getByRole("dialog", { name: "预览设置" })).toHaveCount(0);
 
-    const canvas = page.locator(".timeline-canvas-container canvas");
+    const canvas = page.locator('canvas[aria-label="时间线画布"]');
     const box = await canvas.boundingBox();
     if (!box) throw new Error("no box");
     // 轨道组可能在可用空间中垂直居中，按实际轨道头坐标定位。
@@ -181,7 +181,7 @@ test("多轨道：新增视频/文本轨、跨轨拖动与轨道属性", async (
     };
     // HTML5 拖放模拟：向画布指定行位置派发 dragover/drop。
     const dispatchDrop = (assetId: string, x: number, y: number, altKey = false) => page.evaluate(({ x: px, y: py, assetId: aid, alt }: { x: number; y: number; assetId: string; alt: boolean }) => {
-      const canvas = document.querySelector(".timeline-canvas-container canvas") as HTMLCanvasElement;
+      const canvas = document.querySelector('canvas[aria-label="时间线画布"]') as HTMLCanvasElement;
       const rect = canvas.getBoundingClientRect();
       const dt = new DataTransfer();
       dt.setData("application/x-vortex-cut-asset", aid);
@@ -190,18 +190,17 @@ test("多轨道：新增视频/文本轨、跨轨拖动与轨道属性", async (
       canvas.dispatchEvent(new DragEvent("drop", opts));
     }, { x, y, assetId, alt: altKey } as never);
 
-    // 1. 新增视频轨（"+"按钮 → 菜单）。
-    await page.getByRole("button", { name: "添加轨道" }).click();
-    await page.getByRole("menuitem", { name: "视频轨道" }).click();
+    // 1. 新增视频轨（画布右键菜单）。
+    await addTimelineTrack(page, "视频轨道");
     await expect.poll(() => trackIds(page, setup.project_id)).toEqual(["V2", "C1", "V1", "A1"]);
     await expect(page.locator(".timeline-track-head")).toHaveCount(4);
 
     // 2. 片段跨轨拖动：V1（行 2）→ V2（行 0），仅垂直拖动，时间位置不变。
     //    拖拽点取行顶部偏移 +8，避开行内下部的音量线。
     // 轨道顺序：V2=0, C1=1, V1=2, A1=3。
-    await page.mouse.move(box.x + 150, box.y + await rowDragY("V1"));
+    await page.mouse.move(box.x + 100, box.y + await rowDragY("V1"));
     await page.mouse.down();
-    await page.mouse.move(box.x + 150, box.y + await rowDragY("V2"), { steps: 8 });
+    await page.mouse.move(box.x + 100, box.y + await rowDragY("V2"), { steps: 8 });
     await page.mouse.up();
     await page.waitForTimeout(800);
     const movedTrackId = await page.evaluate(async (id: string) => {
@@ -239,18 +238,37 @@ test("多轨道：新增视频/文本轨、跨轨拖动与轨道属性", async (
     }, { id: setup.project_id, clipId: insertedClipId });
     if (!insertedRange) throw new Error("普通插入片段已消失");
     const v2Y = await rowDragY("V2");
+    const targetUs = insertedRange.start + Math.min(1_000_000, Math.floor((insertedRange.end - insertedRange.start) / 2));
+    const overwriteX = await page.evaluate((us: number) => {
+      const canvasEl = document.querySelector('canvas[aria-label="时间线画布"]') as HTMLCanvasElement;
+      const pps = Number(canvasEl.dataset.timelinePps || 50);
+      const scrollX = Number(canvasEl.dataset.timelineScrollX || 0);
+      return Math.round(51 + (us / 1_000_000) * pps - scrollX);
+    }, targetUs);
     await page.evaluate(({ x, y, assetId }: { x: number; y: number; assetId: string }) => {
-      const canvas = document.querySelector(".timeline-canvas-container canvas") as HTMLCanvasElement;
+      const canvas = document.querySelector('canvas[aria-label="时间线画布"]') as HTMLCanvasElement;
       const rect = canvas.getBoundingClientRect();
       const dt = new DataTransfer();
+      const assetRow = document.querySelector(`.asset-select[data-asset-id="${assetId}"]`)?.closest(".asset-row");
+      assetRow?.dispatchEvent(new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() }));
       dt.setData("application/x-vortex-cut-asset", assetId);
       canvas.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, clientX: rect.left + x, clientY: rect.top + y, dataTransfer: dt, altKey: true }));
-    }, { x: 260, y: v2Y, assetId: setup.asset_id } as never);
-    const overwriteHint = page.locator(".drop-hint").filter({ hasText: "Alt 覆盖" });
+    }, { x: overwriteX, y: v2Y, assetId: setup.asset_id } as never);
+    const overwriteHint = page.locator(".drop-hint").filter({ hasText: "释放以覆盖" });
     await expect(overwriteHint).toBeVisible();
-    const overwriteTime = Number((await overwriteHint.innerText()).match(/从\s+([\d.]+)s/)?.[1]) * 1_000_000;
+    const overwriteTime = Number((await overwriteHint.innerText()).match(/([\d.]+)s/)?.[1]) * 1_000_000;
     if (!Number.isFinite(overwriteTime)) throw new Error("覆盖提示中没有时间落点");
-    await dispatchDrop(setup.asset_id, 260, v2Y, true);
+    await page.evaluate(({ x, y, assetId }: { x: number; y: number; assetId: string }) => {
+      const canvas = document.querySelector('canvas[aria-label="时间线画布"]') as HTMLCanvasElement;
+      const rect = canvas.getBoundingClientRect();
+      const dt = new DataTransfer();
+      const assetRow = document.querySelector(`.asset-select[data-asset-id="${assetId}"]`)?.closest(".asset-row");
+      assetRow?.dispatchEvent(new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() }));
+      dt.setData("application/x-vortex-cut-asset", assetId);
+      const opts = { bubbles: true, cancelable: true, clientX: rect.left + x, clientY: rect.top + y, dataTransfer: dt, altKey: true };
+      canvas.dispatchEvent(new DragEvent("dragover", opts));
+      canvas.dispatchEvent(new DragEvent("drop", opts));
+    }, { x: overwriteX, y: v2Y, assetId: setup.asset_id } as never);
     await expect.poll(async () => await page.evaluate(async ({ id, clipId, expectedEnd, originalEnd }: { id: string; clipId: string; expectedEnd: number; originalEnd: number }) => {
       const state = await window.desktop.getTimeline(id as never);
       const clip = state.current_revision.document.clips.find(item => item.clip_id === clipId);
@@ -291,8 +309,7 @@ test("多轨道：新增视频/文本轨、跨轨拖动与轨道属性", async (
     await expect(page.getByRole("note", { name: "合成预览回退提示" })).toHaveCount(0, { timeout: 10_000 });
 
     // 4. 新增文本轨（验证头部按钮按类型增减）。
-    await page.getByRole("button", { name: "添加轨道" }).click();
-    await page.getByRole("menuitem", { name: "文本轨道" }).click();
+    await addTimelineTrack(page, "文本轨道");
     await expect.poll(() => trackIds(page, setup.project_id)).toEqual(["V2", "T1", "C1", "V1", "A1"]);
     await expect(page.getByRole("button", { name: "静音轨道 T1" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "独奏轨道 T1" })).toHaveCount(0);
@@ -376,13 +393,25 @@ test("多轨道：新增视频/文本轨、跨轨拖动与轨道属性", async (
     await expect.poll(async () => (await trackFlags(page, setup.project_id, "V2"))?.muted).toBe(false);
     await page.getByRole("button", { name: "独奏轨道 V2" }).click();
     await expect.poll(async () => (await trackFlags(page, setup.project_id, "V2"))?.solo).toBe(false);
+    // Restore desktop viewport width so dragging V3 right of the V2 sequence stays inside the canvas.
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await expect.poll(async () => (await canvas.boundingBox())?.width ?? 0).toBeGreaterThan(750);
     // Park V3 after the V2 sequence so the preview shows a single active clip, not a PIP stack.
     const currentCanvas = await canvas.boundingBox();
     if (!currentCanvas) throw new Error("no current canvas box");
     const v3Y = await rowDragY("V3");
-    await page.mouse.move(currentCanvas.x + 150, currentCanvas.y + v3Y);
+    const v3GrabX = await page.evaluate(async (id: string) => {
+      const state = await window.desktop.getTimeline(id as never);
+      const v3Clip = state.current_revision.document.clips.find(clip => clip.track_id === "V3");
+      if (!v3Clip) throw new Error("未找到 V3 片段");
+      const canvasEl = document.querySelector('canvas[aria-label="时间线画布"]') as HTMLCanvasElement;
+      const pps = Number(canvasEl.dataset.timelinePps || 50);
+      const scrollX = Number(canvasEl.dataset.timelineScrollX || 0);
+      return Math.round(51 + ((v3Clip.timeline_start_us + 1_000_000) / 1_000_000) * pps - scrollX);
+    }, setup.project_id);
+    await page.mouse.move(currentCanvas.x + v3GrabX, currentCanvas.y + v3Y);
     await page.mouse.down();
-    await page.mouse.move(currentCanvas.x + 570, currentCanvas.y + v3Y, { steps: 10 });
+    await page.mouse.move(currentCanvas.x + v3GrabX + 220, currentCanvas.y + v3Y, { steps: 10 });
     await page.mouse.up();
     await expect.poll(async () => await page.evaluate(async (id: string) => {
       const state = await window.desktop.getTimeline(id as never);
@@ -391,9 +420,9 @@ test("多轨道：新增视频/文本轨、跨轨拖动与轨道属性", async (
     // Restore a base-track shot at playhead 0 after proving cross-track dragging.
     const v2YAfterOrder = await rowDragY("V2");
     const v1Y = await rowDragY("V1");
-    await page.mouse.move(currentCanvas.x + 150, currentCanvas.y + v2YAfterOrder);
+    await page.mouse.move(currentCanvas.x + 100, currentCanvas.y + v2YAfterOrder);
     await page.mouse.down();
-    await page.mouse.move(currentCanvas.x + 150, currentCanvas.y + v1Y, { steps: 10 });
+    await page.mouse.move(currentCanvas.x + 100, currentCanvas.y + v1Y, { steps: 10 });
     await page.mouse.up();
     await expect.poll(async () => await page.evaluate(async (id: string) => {
       const state = await window.desktop.getTimeline(id as never);

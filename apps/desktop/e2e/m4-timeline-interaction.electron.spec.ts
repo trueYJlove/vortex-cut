@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { copyFile, mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { expect, test } from "@playwright/test";
+import { timelineTrackCenterY } from "./project-switcher";
 
 const require = createRequire(import.meta.url);
 const playwright = require(require.resolve("playwright", { paths: [dirname(require.resolve("@playwright/test"))] })) as { _electron: { launch: (options: Record<string, unknown>) => Promise<any> } };
@@ -59,30 +60,29 @@ test("M4 时间线交互：磁吸持久化、右键删除片段、滚轮缩放/�
     await page.waitForFunction(() => Boolean(window.desktop?.getRuntime));
     await page.evaluate(() => window.desktop.getRuntime());
     await expect(page.getByText(/Core 已连接/)).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole("button", { name: /Clip .* video/ })).toHaveCount(2, { timeout: 30_000 });
     await expect(page.getByRole("button", { name: "磁吸吸附" })).toHaveAttribute("aria-pressed", "false", { timeout: 15_000 });
     await page.getByRole("button", { name: "磁吸吸附" }).click();
     await expect(page.getByRole("button", { name: "磁吸吸附" })).toHaveAttribute("aria-pressed", "true");
 
     // 3. 右键第一个片段 → 菜单 → 删除片段 → a11y 列表只剩 1 个片段。
-    //    多轨道布局（自上而下 C1/V1/A1），V1 行中心 y = 28 + rowHeight/2。
-    const canvas = page.locator(".timeline-canvas-container canvas");
+    const canvas = page.locator('canvas[aria-label="时间线画布"]');
     await expect(canvas).toBeVisible({ timeout: 15_000 });
     const canvasBox = await canvas.boundingBox();
     if (!canvasBox) throw new Error("canvas boundingBox unavailable");
-    const rowHeight4 = 56; // 固定行高（标尺 16 + 行 56）
-    const v1RowCenterY = Math.round(16 + rowHeight4 + rowHeight4 / 2);
-    await canvas.click({ button: "right", position: { x: 150, y: v1RowCenterY } });
-    const menu = page.getByRole("menu", { name: "时间线右键菜单" });
+    const v1RowCenterY = Math.max(24, Math.round((await timelineTrackCenterY(page, "V1")) - canvasBox.y));
+    await canvas.click({ button: "right", position: { x: 100, y: v1RowCenterY } });
+    const menu = page.getByRole("menu").first();
     await expect(menu).toBeVisible({ timeout: 5_000 });
-    await page.getByRole("menuitem", { name: "删除片段" }).click();
+    await page.getByRole("menuitem", { name: /^(删除片段|删除并闭合主轨)$/ }).click();
     await expect(page.getByRole("button", { name: /Clip .* video/ })).toHaveCount(1, { timeout: 15_000 });
 
     // 4. 滚轮缩放（光标锚定）后，右键交互仍正常。
     const box = await canvas.boundingBox();
     if (!box) throw new Error("canvas boundingBox unavailable");
-    await page.mouse.move(box.x + 150, box.y + 60);
+    await page.mouse.move(box.x + 100, box.y + v1RowCenterY);
     for (let i = 0; i < 3; i += 1) await page.mouse.wheel(0, -240);
-    await canvas.click({ button: "right", position: { x: 150, y: 60 } });
+    await canvas.click({ button: "right", position: { x: 100, y: v1RowCenterY } });
     await expect(menu).toBeVisible({ timeout: 5_000 });
     await page.keyboard.press("Escape");
     await expect(menu).toBeHidden({ timeout: 5_000 });
@@ -91,7 +91,7 @@ test("M4 时间线交互：磁吸持久化、右键删除片段、滚轮缩放/�
     await page.keyboard.down("Shift");
     for (let i = 0; i < 3; i += 1) await page.mouse.wheel(0, 300);
     await page.keyboard.up("Shift");
-    await canvas.click({ button: "right", position: { x: Math.min(400, box.width - 30), y: 60 } });
+    await canvas.click({ button: "right", position: { x: Math.min(400, box.width - 30), y: v1RowCenterY } });
     await expect(menu).toBeVisible({ timeout: 5_000 });
     await page.keyboard.press("Escape");
     await expect(menu).toBeHidden({ timeout: 5_000 });
