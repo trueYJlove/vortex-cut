@@ -162,10 +162,6 @@ def caption_override_tags(
         tags += f"\\pos({round(pos_x * width)},{round(pos_y * height)})"
     elif alignment is not None:
         tags += f"\\an{int(alignment)}"
-        if margin_v is not None:
-            tags += f"\\marginv{int(margin_v)}"
-    elif margin_v is not None:
-        tags += f"\\marginv{int(margin_v)}"
     # 气泡：Dialogue 引用派生 Style（\\r 切换；行内其余标签在 \\r 后失效，
     # 故气泡引用必须放在所有行内标签**之前**——调用方将 tags 前缀按序拼接，
     # 此处先返回 \\r，后续 fx 序列由调用方约定置于 \\r 之前（见 build_ass）。
@@ -180,6 +176,15 @@ def caption_override_tags(
     if fx is not None and fx != "none":
         tags += _fx_tag_sequence(fx)
     return tags
+
+
+def _dialogue_margin_v(caption: dict[str, Any]) -> int:
+    override = caption.get("style_override")
+    if isinstance(override, dict):
+        value = override.get("margin_v")
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    return 0
 
 
 def escape_ass_text(value: str) -> str:
@@ -243,7 +248,8 @@ def build_ass(
         events.append(
             "Dialogue: 0,"
             f"{_ass_time(caption['start_us'])},{_ass_time(caption['end_us'])},"
-            f"{preset_id},,0,0,0,,{{{override_tags}}}{escape_ass_text(caption['text'])}"
+            f"{preset_id},,0,0,{_dialogue_margin_v(caption)},,"
+            f"{{{override_tags}}}{escape_ass_text(caption['text'])}"
         )
     return "\n".join(
         [
@@ -301,7 +307,8 @@ def build_rendition_ass(
         override_tags = caption_override_tags(caption, presets, (width, height))
         events.append(
             "Dialogue: 0,"
-            f"{_ass_time(caption['start_us'])},{_ass_time(caption['end_us'])},{preset_id},,0,0,0,,"
+            f"{_ass_time(caption['start_us'])},{_ass_time(caption['end_us'])},{preset_id},"
+            f",0,0,{_dialogue_margin_v(caption)},,"
             f"{{{override_tags}}}{escape_ass_text(caption['text'])}"
         )
     derived_styles = _collect_derived_styles(captions, presets, family)

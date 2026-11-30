@@ -1305,7 +1305,7 @@ class CoreState:
     async def emit(self, event: dict[str, Any]) -> None:
         message = {"event_id": new_id(), "occurred_at": utc_now(), **event}
         dead: list[WebSocket] = []
-        for socket in self.connections:
+        for socket in list(self.connections):
             try:
                 await socket.send_json(message)
             except Exception:
@@ -1406,6 +1406,7 @@ def _domain(exc: DomainError) -> HTTPException:
             "CONFLICT",
             "TIMELINE_ALREADY_EXISTS",
             "TIMELINE_CONFLICT",
+            "TIMELINE_ASSET_MISSING",
             "PREVIEW_IR_UNSUPPORTED",
             "PREVIEW_IR_TOO_LARGE",
             "TIMELINE_DRAFT_CONFLICT",
@@ -1541,17 +1542,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             state.model_manager.seed_external(Path(seed_dir))
         await state.jobs.start()
         ready_file = os.environ.get("AIVS_READY_FILE")
-        if ready_file:
+        bound_port = os.environ.get("AIVS_BOUND_PORT")
+        if ready_file and bound_port:
             Path(ready_file).write_text(
                 json.dumps(
                     {
                         "protocol_version": PROTOCOL_VERSION,
-                        "port": int(os.environ["AIVS_BOUND_PORT"]),
+                        "port": int(bound_port),
                         "pid": os.getpid(),
                         "build_version": __version__,
                     }
                 ),
                 encoding="utf-8",
+            )
+        if bound_port:
+            print(
+                "AIVS_READY "
+                + json.dumps(
+                    {
+                        "protocol_version": PROTOCOL_VERSION,
+                        "port": int(bound_port),
+                        "pid": os.getpid(),
+                        "build_version": __version__,
+                    },
+                    separators=(",", ":"),
+                ),
+                flush=True,
             )
         perf_task = asyncio.create_task(perf_diagnostics.sample_loop_lag()) if perf_diagnostics.ENABLED else None
         try:
@@ -3874,7 +3890,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     asset_id, fingerprint, request.model_id, manifest.revision
                 )
                 if latest is None:
-                    latest = state.jobs.create_transcription(
+                    latest = state.jobs.create_completed_transcription(
                         asset_id,
                         request.model_id,
                         manifest.revision,
@@ -3883,19 +3899,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         request.language,
                         request.word_timestamps,
                         asset["project_id"],
+                        existing["transcript_id"],
                     )
-                    with state.db.connection() as db:
-                        db.execute(
-                            "UPDATE jobs SET status='succeeded',stage='completed',progress=1,"
-                            "finished_at=?,updated_at=?,result_json=? WHERE id=?",
-                            (
-                                utc_now(),
-                                utc_now(),
-                                json_dumps({"transcript_id": existing["transcript_id"]}),
-                                latest["job_id"],
-                            ),
-                        )
-                    latest = state.jobs.get(latest["job_id"])
                 return {"job": latest, "transcript": existing}
             job = state.jobs.create_transcription(
                 asset_id,

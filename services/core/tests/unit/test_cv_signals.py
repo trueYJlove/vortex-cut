@@ -191,7 +191,13 @@ async def test_analyze_faces_preserves_rgb_frames_across_non_aligned_reads(
 ) -> None:
     frame_bytes = 160 * 120 * 3
     raw = b"".join(bytes([value]) * frame_bytes for value in (10, 220))
-    process = _FakeDecodeProcess(_split_non_aligned(raw))
+    stderr = b"\n".join(
+        (
+            b"[Parsed_showinfo_1 @ 0x1] n: 0 pts_time:0.250000",
+            b"[Parsed_showinfo_1 @ 0x1] n: 1 pts_time:1.750000",
+        )
+    )
+    process = _FakeDecodeProcess(_split_non_aligned(raw), stderr)
     seen: list[int] = []
 
     class Detector:
@@ -206,12 +212,14 @@ async def test_analyze_faces_preserves_rgb_frames_across_non_aligned_reads(
     monkeypatch.setattr(cv_module.asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
     faces = await analyze_faces(
         Path("ffmpeg"), Path("input.mp4"), asyncio.Event(), Detector(),
+        with_timestamps=True,
     )
 
     assert seen == [10, 220]
-    assert faces[0][0] == 1 and faces[1][0] == 1
-    assert faces[0][1] == pytest.approx(10 / 255)
-    assert faces[1][1] == pytest.approx(220 / 255)
+    assert list(faces) == [250_000, 1_750_000]
+    assert faces[250_000][0] == 1 and faces[1_750_000][0] == 1
+    assert faces[250_000][1] == pytest.approx(10 / 255)
+    assert faces[1_750_000][1] == pytest.approx(220 / 255)
 
 
 def _ametadata_dump(rows: list[tuple[float, str]]) -> str:
@@ -626,7 +634,7 @@ def test_max_gap_us_handles_empty_and_single_sample() -> None:
 
 def test_algorithm_version_is_3_for_density_knob() -> None:
     """阶段 2 采样策略语义变化 → algorithm_version 递增到 3（ADR D1）。"""
-    assert CV_ALGORITHM_VERSION == 3
+    assert CV_ALGORITHM_VERSION == 4
 
 
 def test_clamp_target_gap_defaults_to_blind_zone_threshold() -> None:

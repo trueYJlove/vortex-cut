@@ -1161,7 +1161,7 @@ class PlanningService:
             consent_id = f"consent_{new_id()}"
             invocation_id = f"invocation_{new_id()}"
             now = utc_now()
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             try:
                 db.execute(
                     "INSERT INTO egress_consents(id,egress_preview_id,payload_sha256,created_at) VALUES (?,?,?,?)",  # noqa: E501
@@ -1566,7 +1566,7 @@ class PlanningService:
         estimated_cost: float | None = None,
     ) -> None:
         with self.db.connection() as db:
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             try:
                 now = utc_now()
                 for candidate in candidates:
@@ -1689,7 +1689,7 @@ class PlanningService:
         ):
             raise DomainError("CANDIDATE_ADOPT_INVALID", "采用请求无效")
         with self.db.connection() as db:
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             try:
                 candidate_row = db.execute(
                     "SELECT * FROM candidate_plans WHERE id=? AND project_id=?",

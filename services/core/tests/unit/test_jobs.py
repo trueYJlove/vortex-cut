@@ -174,6 +174,50 @@ def test_candidate_generation_retry_is_rejected_and_restart_interrupts(tmp_path:
         assert detail and detail["status"] == "interrupted"
 
 
+def test_retry_requires_fresh_consent_for_agent_and_keyframe_jobs(tmp_path: Path) -> None:
+    db, service, _ = make_basic_service(tmp_path)
+    now = utc_now()
+    with db.connection() as connection:
+        for kind in ("agent_session", "keyframe_tagging"):
+            connection.execute(
+                "INSERT INTO jobs(id,kind,type,status,stage,progress,input_json,"
+                "resource_class,attempt,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (f"{kind}_failed", kind, kind, "failed", "failed", 0, "{}", "network", 1, now, now),
+            )
+    for kind in ("agent_session", "keyframe_tagging"):
+        with pytest.raises(ValueError, match="JOB_RETRY_RECONFIRM_REQUIRED"):
+            service.retry(f"{kind}_failed")
+
+
+def test_completed_transcription_job_is_inserted_terminal(tmp_path: Path) -> None:
+    db, service, _ = make_basic_service(tmp_path)
+    now = utc_now()
+    with db.connection() as connection:
+        connection.execute(
+            "INSERT INTO projects(id,name,status,canvas_json,root_dir,root_dir_name,"
+            "created_at,updated_at,last_opened_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            ("project-1", "p", "active", "{}", "root", "root", now, now, now),
+        )
+        connection.execute(
+            "INSERT INTO assets(id,project_id,kind,storage_mode,display_name,fingerprint,"
+            "size_bytes,availability,created_at,updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            ("asset-1", "project-1", "audio", "external", "audio.wav", "fp", 1,
+             "available", now, now),
+        )
+    job = service.create_completed_transcription(
+        "asset-1", "model", "revision-1", "fingerprint", "file:///audio.wav",
+        "auto", True, "project-1", "transcript-1",
+    )
+    assert job["status"] == "succeeded"
+    assert job["stage"] == "completed"
+    assert job["progress"] == 1
+    assert job["result"] == {"transcript_id": "transcript-1"}
+    with db.connection() as connection:
+        row = connection.execute("SELECT status,finished_at FROM jobs WHERE id=?", (job["job_id"],)).fetchone()
+    assert row["status"] == "succeeded" and row["finished_at"]
+
+
 @pytest.mark.asyncio
 async def test_job_cancel_paths_and_lifecycle(tmp_path: Path):
     db, service, source = make_basic_service(tmp_path)
@@ -197,6 +241,48 @@ async def test_job_cancel_paths_and_lifecycle(tmp_path: Path):
 
     await service.start()
     await service.stop()
+
+
+@pytest.mark.asyncio
+async def test_cancel_force_cancels_agent_and_keyframe_tasks(tmp_path: Path) -> None:
+    db, service, _ = make_basic_service(tmp_path)
+    now = utc_now()
+    with db.connection() as connection:
+        for kind in ("agent_session", "keyframe_tagging"):
+            connection.execute(
+                "INSERT INTO jobs(id,kind,type,status,stage,progress,input_json,"
+                "resource_class,attempt,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (f"{kind}_running", kind, kind, "running", "running", 0, "{}", "network", 1, now, now),
+            )
+    tasks = {}
+    for kind in ("agent_session", "keyframe_tagging"):
+        task = asyncio.create_task(asyncio.sleep(60))
+        job_id = f"{kind}_running"
+        service.tasks[job_id] = task
+        service.cancel_events[job_id] = asyncio.Event()
+        tasks[job_id] = task
+        await service.cancel(job_id)
+    await asyncio.gather(*tasks.values(), return_exceptions=True)
+    assert all(task.cancelled() for task in tasks.values())
+
+
+@pytest.mark.asyncio
+async def test_stop_gives_running_task_grace_to_observe_cancel(tmp_path: Path) -> None:
+    _db, service, _ = make_basic_service(tmp_path)
+    cancel_event = asyncio.Event()
+    service.cancel_events["graceful"] = cancel_event
+    completed = asyncio.Event()
+
+    async def cooperate():
+        await cancel_event.wait()
+        completed.set()
+
+    task = asyncio.create_task(cooperate())
+    service.tasks["graceful"] = task
+    await service.stop()
+
+    assert completed.is_set()
+    assert not task.cancelled()
 
 
 @pytest.mark.asyncio

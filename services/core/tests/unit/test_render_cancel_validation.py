@@ -86,7 +86,7 @@ def patch_exec(monkeypatch):
         async def fake_exec(*_args, **_kwargs):
             return process
 
-        async def fake_terminate(target):
+        async def fake_terminate(target, **_kwargs):
             # Windows 上真实现会启动 taskkill（不可对 fake pid 使用）；
             # fake 层面等价语义 = kill + wait 返回。
             target.kill()

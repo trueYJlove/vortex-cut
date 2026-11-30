@@ -98,6 +98,23 @@ AI_PATCH_OPERATIONS = frozenset({
 assert AI_PATCH_OPERATIONS <= PATCH_OPERATIONS, (
     "AI_PATCH_OPERATIONS contains operations absent from PATCH_OPERATIONS"
 )
+
+
+def _document_asset_ids(document: dict[str, Any]) -> set[str]:
+    clips = document.get("clips")
+    if not isinstance(clips, list):
+        return set()
+    return {
+        clip["asset_id"]
+        for clip in clips
+        if isinstance(clip, dict) and isinstance(clip.get("asset_id"), str)
+    }
+
+
+def _document_references_asset(document: dict[str, Any], asset_id: str) -> bool:
+    return asset_id in _document_asset_ids(document)
+
+
 def _ignore_link(operation: dict[str, Any]) -> bool:
     value = operation.get("ignore_link")
     if value is None:
@@ -738,7 +755,7 @@ class TimelineService:
                 "full_asset": "从完整素材创建时间线",
                 "transcript_selection": "从转录选段创建时间线",
             }[kind]
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             try:
                 latest = db.execute(
                     "SELECT current_timeline_revision_id FROM projects WHERE id=?", (project_id,)
@@ -777,14 +794,23 @@ class TimelineService:
                 "SELECT redo_stack_json FROM timeline_navigation WHERE project_id=?",
                 (project_id,),
             ).fetchone()
+            redo_stack = json_loads(redo_row[0]) if redo_row else []
+            parent_revision_id = revision["parent_revision_id"]
+            can_undo = False
+            if parent_revision_id is not None:
+                parent = self._revision(db, parent_revision_id)
+                can_undo = not self._document_has_missing_assets(db, parent["document"])
+            can_redo = False
+            if redo_stack:
+                redo_target = self._revision(db, redo_stack[-1])
+                can_redo = not self._document_has_missing_assets(db, redo_target["document"])
         draft = self._draft_dto(draft_row, revision_id) if draft_row else None
-        redo_stack = json_loads(redo_row[0]) if redo_row else []
         return {
             "project_id": project_id,
             "current_revision": revision,
             "draft": draft,
-            "can_undo": revision["parent_revision_id"] is not None,
-            "can_redo": bool(redo_stack),
+            "can_undo": can_undo,
+            "can_redo": can_redo,
             "current_preview": None,
             "active_transitions": _project_active_transitions(revision["document"]),
         }
@@ -917,7 +943,7 @@ class TimelineService:
             _drop_empty_link_groups(document)
             # 传基线文档：缺失素材上的既有引用必须放行，否则「删片段自救」被挡住。
             self._normalize_and_validate(db, document, previous_document=current["document"])
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             try:
                 latest = db.execute(
                     "SELECT current_timeline_revision_id FROM projects WHERE id=?", (project_id,)
@@ -1004,25 +1030,31 @@ class TimelineService:
         base_revision_id = _identifier(request.get("base_revision_id"), "Revision ID 不合法")
         document = copy.deepcopy(_mapping(request.get("document"), "草稿文档不合法"))
         with self.db.connection() as db:
-            project = self._project(db, project_id)
-            if project["current_timeline_revision_id"] is None:
-                raise DomainError("TIMELINE_NOT_FOUND", "项目尚未创建时间线")
-            if project["current_timeline_revision_id"] != base_revision_id:
-                raise DomainError("TIMELINE_DRAFT_CONFLICT", "草稿基线已过期")
-            if document.get("project_id") != project_id:
-                raise DomainError("TIMELINE_INVALID", "草稿不属于当前项目")
-            self._normalize_and_validate(db, document)
-            now = utc_now()
-            db.execute(
-                "INSERT INTO timeline_drafts(project_id,base_revision_id,document_json,updated_at) "
-                "VALUES (?,?,?,?) ON CONFLICT(project_id) DO UPDATE SET "
-                "base_revision_id=excluded.base_revision_id,document_json=excluded.document_json,"
-                "updated_at=excluded.updated_at",
-                (project_id, base_revision_id, json_dumps(document), now),
-            )
-            row = db.execute(
-                "SELECT * FROM timeline_drafts WHERE project_id=?", (project_id,)
-            ).fetchone()
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                project = self._project(db, project_id)
+                if project["current_timeline_revision_id"] is None:
+                    raise DomainError("TIMELINE_NOT_FOUND", "项目尚未创建时间线")
+                if project["current_timeline_revision_id"] != base_revision_id:
+                    raise DomainError("TIMELINE_DRAFT_CONFLICT", "草稿基线已过期")
+                if document.get("project_id") != project_id:
+                    raise DomainError("TIMELINE_INVALID", "草稿不属于当前项目")
+                self._normalize_and_validate(db, document)
+                now = utc_now()
+                db.execute(
+                    "INSERT INTO timeline_drafts(project_id,base_revision_id,document_json,updated_at) "
+                    "VALUES (?,?,?,?) ON CONFLICT(project_id) DO UPDATE SET "
+                    "base_revision_id=excluded.base_revision_id,document_json=excluded.document_json,"
+                    "updated_at=excluded.updated_at",
+                    (project_id, base_revision_id, json_dumps(document), now),
+                )
+                row = db.execute(
+                    "SELECT * FROM timeline_drafts WHERE project_id=?", (project_id,)
+                ).fetchone()
+                db.execute("COMMIT")
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
         return self._draft_dto(row, base_revision_id)
 
     def delete_draft(self, project_id: str) -> None:
@@ -1033,11 +1065,12 @@ class TimelineService:
             db.execute("DELETE FROM timeline_drafts WHERE project_id=?", (project_id,))
 
     def purge_asset_clips(self, db: sqlite3.Connection, asset_id: str) -> dict[str, int]:
-        """删除所有时间线 Revision 与草稿中引用某素材的片段（含级联）。
+        """Create a cleanup revision and clear draft/redo references to a deleted asset.
 
-        素材删除的级联入口：Clip 以 document_json 存于 timeline_revisions /
-        timeline_drafts（无外键），且 revisions 不可变（触发器禁止 UPDATE），
-        因此在调用方事务内临时移除不可变触发器，重写全部文档后原样重建。
+        Timeline revisions are immutable. Preserve every historical document and SHA,
+        append a child revision for each affected current project, and scrub drafts.
+        Undo/redo targets that still reference the deleted asset are guarded by
+        ``_document_has_missing_assets``.
 
         每个 document 的处理镜像 remove_clip 语义：
         - 移除引用该素材的片段（保持其余片段的 timeline_start_us，自由定位
@@ -1045,58 +1078,89 @@ class TimelineService:
         - 移除其 source_clip_id 指向被删片段的字幕；
         - 移除以被删片段为锚点、或以其“被删后同轨时间序直接后继”为锚点的转场（P231 同轨邻接）；
         - 按轨道顺序重排 order_index，并执行失去时间序后继的转场 GC；
-        - 重算 document_sha256（文档内容已变化）。
-
-        不调用 _normalize_and_validate：文档可能包含其它缺失/不可用素材，
-        且历史 Revision 仅需一致清理，不做完整校验。
+        Historical revisions are deliberately left untouched. The current cleanup
+        revision keeps its parent link to preserve the complete audit history.
 
         调用方持有事务并负责 BEGIN/COMMIT；调用前应已确认素材确有引用。
         """
-        removed_clips = 0
-        removed_captions = 0
-        rows = db.execute(
-            "SELECT id, project_id, document_json FROM timeline_revisions "
+        candidates = db.execute(
+            "SELECT tr.id,tr.project_id,tr.document_json,p.current_timeline_revision_id "
+            "FROM timeline_revisions tr JOIN projects p ON p.id=tr.project_id "
+            "WHERE tr.document_json LIKE ?",
+            (f'%"{asset_id}"%',),
+        ).fetchall()
+        affected_revision_projects: set[str] = set()
+        current_rows: list[sqlite3.Row] = []
+        for row in candidates:
+            document = json_loads(row["document_json"])
+            if not _document_references_asset(document, asset_id):
+                continue
+            affected_revision_projects.add(row["project_id"])
+            if row["id"] == row["current_timeline_revision_id"]:
+                current_rows.append(row)
+        drafts = db.execute(
+            "SELECT project_id,base_revision_id,document_json FROM timeline_drafts "
             "WHERE document_json LIKE ?",
             (f'%"{asset_id}"%',),
         ).fetchall()
-        drafts = db.execute(
-            "SELECT project_id, document_json FROM timeline_drafts WHERE document_json LIKE ?",
-            (f'%"{asset_id}"%',),
-        ).fetchall()
-        if not rows and not drafts:
+        matching_drafts = [
+            row for row in drafts
+            if _document_references_asset(json_loads(row["document_json"]), asset_id)
+        ]
+        affected_projects = affected_revision_projects | {
+            row["project_id"] for row in matching_drafts
+        }
+        if not affected_projects:
             return {"removed_clips": 0, "removed_captions": 0}
-        db.execute("DROP TRIGGER IF EXISTS timeline_revisions_no_update")
-        try:
-            for row in rows:
-                document = json_loads(row["document_json"])
-                removed = self._remove_asset_clips_from_document(document, asset_id)
-                document_json = json_dumps(document)
-                digest = f"sha256:{hashlib.sha256(document_json.encode('utf-8')).hexdigest()}"
-                db.execute(
-                    "UPDATE timeline_revisions SET document_json=?,document_sha256=? WHERE id=?",
-                    (document_json, digest, row["id"]),
-                )
-                removed_clips += removed["clips"]
-                removed_captions += removed["captions"]
-            for row in drafts:
-                document = json_loads(row["document_json"])
-                removed = self._remove_asset_clips_from_document(document, asset_id)
-                db.execute(
-                    "UPDATE timeline_drafts SET document_json=? WHERE project_id=?",
-                    (json_dumps(document), row["project_id"]),
-                )
-                removed_clips += removed["clips"]
-                removed_captions += removed["captions"]
-        finally:
-            db.execute(
-                "CREATE TRIGGER IF NOT EXISTS timeline_revisions_no_update "
-                "BEFORE UPDATE ON timeline_revisions "
-                "BEGIN SELECT RAISE(ABORT, 'timeline revisions are immutable'); END;"
-            )
-        # 被清理片段的重做已无意义：清空各项目重做栈，避免恢复出幽灵片段。
-        affected = {row["project_id"] for row in rows} | {row["project_id"] for row in drafts}
+        removed_clips = 0
+        removed_captions = 0
         now = utc_now()
-        for project_id in affected:
+        new_current_by_project: dict[str, str] = {}
+        old_current_by_project: dict[str, str] = {}
+        for row in current_rows:
+            document = json_loads(row["document_json"])
+            removed = self._remove_asset_clips_from_document(document, asset_id)
+            revision = self._insert_revision(
+                db,
+                row["project_id"],
+                row["id"],
+                document,
+                "Remove deleted asset clips",
+                "user",
+            )
+            revision_id = revision["timeline_revision_id"]
+            db.execute(
+                "UPDATE projects SET current_timeline_revision_id=?,updated_at=? "
+                "WHERE id=? AND current_timeline_revision_id=?",
+                (revision_id, now, row["project_id"], row["id"]),
+            )
+            new_current_by_project[row["project_id"]] = revision_id
+            old_current_by_project[row["project_id"]] = row["id"]
+            removed_clips += removed["clips"]
+            removed_captions += removed["captions"]
+        for row in matching_drafts:
+            document = json_loads(row["document_json"])
+            removed = self._remove_asset_clips_from_document(document, asset_id)
+            new_current = new_current_by_project.get(row["project_id"])
+            old_current = old_current_by_project.get(row["project_id"])
+            db.execute(
+                "UPDATE timeline_drafts SET base_revision_id=CASE WHEN ? IS NOT NULL "
+                "AND base_revision_id=? THEN ? ELSE base_revision_id END,"
+                "document_json=?,updated_at=? WHERE project_id=?",
+                (
+                    new_current,
+                    old_current,
+                    new_current,
+                    json_dumps(document),
+                    now,
+                    row["project_id"],
+                ),
+            )
+            removed_clips += removed["clips"]
+            removed_captions += removed["captions"]
+        # Clear all redo stacks whose graph includes the removed asset; historical
+        # revisions remain intact but must never be navigated into.
+        for project_id in affected_projects:
             db.execute(
                 "INSERT INTO timeline_navigation(project_id,redo_stack_json,updated_at) "
                 "VALUES (?,?,?) ON CONFLICT(project_id) DO UPDATE SET "
@@ -1105,14 +1169,23 @@ class TimelineService:
             )
         return {"removed_clips": removed_clips, "removed_captions": removed_captions}
 
+    @staticmethod
+    def _document_has_missing_assets(db: sqlite3.Connection, document: dict[str, Any]) -> bool:
+        return any(
+            db.execute("SELECT 1 FROM assets WHERE id=?", (asset_id,)).fetchone() is None
+            for asset_id in _document_asset_ids(document)
+        )
+
     def _remove_asset_clips_from_document(
         self, document: dict[str, Any], asset_id: str
     ) -> dict[str, int]:
         """按 remove_clip 语义从单个文档中移除引用某素材的片段。"""
         clips = document.get("clips")
         captions = document.get("captions")
-        if not isinstance(clips, list) or not isinstance(captions, list):
+        if not isinstance(clips, list):
             return {"clips": 0, "captions": 0}
+        if not isinstance(captions, list):
+            captions = []
         removed_ids = {
             clip["clip_id"]
             for clip in clips
@@ -1150,7 +1223,7 @@ class TimelineService:
     def _navigate(self, project_id: str, base_revision_id: str, *, redo: bool) -> dict[str, Any]:
         base_revision_id = _identifier(base_revision_id, "Revision ID 不合法")
         with self.db.connection() as db:
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             try:
                 project = self._project(db, project_id)
                 self._require_base(project, base_revision_id)
@@ -1164,12 +1237,17 @@ class TimelineService:
                     if not stack:
                         raise DomainError("TIMELINE_CONFLICT", "没有可重做的时间线版本")
                     target = stack.pop()
-                    self._revision(db, target)
+                    target_revision = self._revision(db, target)
                 else:
                     target = current["parent_revision_id"]
                     if target is None:
                         raise DomainError("TIMELINE_CONFLICT", "没有可撤销的时间线版本")
+                    target_revision = self._revision(db, target)
                     stack.append(base_revision_id)
+                if self._document_has_missing_assets(db, target_revision["document"]):
+                    raise DomainError(
+                        "TIMELINE_ASSET_MISSING", "目标时间线版本包含已删除素材，无法导航"
+                    )
                 now = utc_now()
                 db.execute(
                     "UPDATE projects SET current_timeline_revision_id=?,updated_at=? WHERE id=?",

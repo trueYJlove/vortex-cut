@@ -19,6 +19,7 @@ from .state import transition_sql
 # B16：同时在途 job 上限（重任务经调度器仍单槽；网络/轻量并行——此上限
 # 是总闸（防 jobs 表风暴下任务字典无界）；与调度器资源表共同生效）
 _MAX_CONCURRENT_JOBS = 4
+_STOP_GRACE_SECONDS = 5.0
 
 
 def _iso_to_epoch(value: str) -> float:
@@ -120,6 +121,7 @@ class JobService:
         self.retry_validator = retry_validator
         self.preview_source_runner = preview_source_runner
         self.waveform_runner = waveform_runner
+        self.filmstrip_runner = filmstrip_runner
         self.cv_signal_runner = cv_signal_runner
         self.beat_runner = beat_runner
         self.angle_sync_runner = angle_sync_runner
@@ -154,7 +156,13 @@ class JobService:
         if self.worker:
             self.worker.cancel()
             await asyncio.gather(self.worker, return_exceptions=True)
-        await asyncio.gather(*self.tasks.values(), return_exceptions=True)
+        running_tasks = list(self.tasks.values())
+        if running_tasks:
+            _, pending = await asyncio.wait(running_tasks, timeout=_STOP_GRACE_SECONDS)
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
         # A forced task cancellation can bypass _run's exception handling. Never
         # leave an in-flight job looking successful or runnable after shutdown;
         # the next explicit retry is the only way to resume it.
@@ -243,6 +251,62 @@ class JobService:
             input_fingerprint=input_fingerprint,
             project_id=project_id,
         )
+
+    def create_completed_transcription(
+        self,
+        asset_id: str,
+        model_id: str,
+        model_revision: str,
+        input_fingerprint: str,
+        audio_uri: str,
+        language: str,
+        word_timestamps: bool,
+        project_id: str | None,
+        transcript_id: str,
+    ) -> dict[str, Any]:
+        """Atomically create a completed job for a transcript that already exists."""
+        job_id = new_id()
+        now = utc_now()
+        input_data = {
+            "asset_id": asset_id,
+            "audio_uri": audio_uri,
+            "language": language,
+            "word_timestamps": word_timestamps,
+        }
+        with self.db.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                db.execute(
+                    "INSERT INTO jobs (id,project_id,asset_id,kind,type,status,stage,progress,"
+                    "input_json,model_id,model_revision,input_fingerprint,resource_class,attempt,"
+                    "created_at,updated_at,finished_at,result_json) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        job_id,
+                        project_id,
+                        asset_id,
+                        "transcription",
+                        "transcription",
+                        "succeeded",
+                        "completed",
+                        1,
+                        json_dumps(input_data),
+                        model_id,
+                        model_revision,
+                        input_fingerprint,
+                        "asr",
+                        1,
+                        now,
+                        now,
+                        now,
+                        json_dumps({"transcript_id": transcript_id}),
+                    ),
+                )
+                db.execute("COMMIT")
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+        return self.get(job_id) or {"job_id": job_id, "status": "succeeded", "created_at": now}
 
     def _create_special(
         self,
@@ -582,7 +646,7 @@ class JobService:
                 raise ValueError("JOB_NOT_FOUND")
             if row["status"] not in self.TERMINAL_JOB_STATUSES:
                 raise ValueError("JOB_INVALID_STATE")
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             try:
                 # artifacts.job_id 无级联：先删从表行，再删任务行。
                 db.execute("DELETE FROM artifacts WHERE job_id=?", (job_id,))
@@ -669,29 +733,40 @@ class JobService:
 
     def retry(self, job_id: str) -> dict[str, Any] | None:
         with self.db.connection() as db:
-            row = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
-            if not row:
-                return None
-            if row["status"] not in {"interrupted", "failed"}:
-                raise ValueError("JOB_INVALID_STATE")
-            if row["kind"] in {
-                "candidate_generation",
-                "timeline_patch_generation",
-                "captions_provider_generation",
-            }:
-                raise ValueError("CANDIDATE_GENERATION_RECONFIRM_REQUIRED")
-            # agent_session 允许 jobs.retry：会话级 consent 已消费，重试 =
-            # 全新会话重新走 prepare/confirm（AI-1 规划门 §2 裁决）。
-            if row["kind"] == "media_generation":
-                raise ValueError("GENERATION_RETRY_NOT_ALLOWED")
-            if self.retry_validator:
-                self.retry_validator(row)
-            db.execute(
-                "UPDATE jobs SET status='queued',stage='queued',progress=0,attempt=?,"
-                "error_code=NULL,error_message=NULL,finished_at=NULL,result_json=NULL,"
-                "cancel_requested=0,updated_at=? WHERE id=?",
-                (int(row["attempt"] or 1) + 1, utc_now(), job_id),
-            )
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                row = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+                if not row:
+                    db.execute("ROLLBACK")
+                    return None
+                if row["status"] not in {"interrupted", "failed"}:
+                    raise ValueError("JOB_INVALID_STATE")
+                if row["kind"] in {
+                    "candidate_generation",
+                    "timeline_patch_generation",
+                    "captions_provider_generation",
+                }:
+                    raise ValueError("CANDIDATE_GENERATION_RECONFIRM_REQUIRED")
+                if row["kind"] in {"agent_session", "keyframe_tagging"}:
+                    raise ValueError("JOB_RETRY_RECONFIRM_REQUIRED")
+                if row["kind"] == "media_generation":
+                    raise ValueError("GENERATION_RETRY_NOT_ALLOWED")
+                if self.retry_validator:
+                    self.retry_validator(row)
+                updated = db.execute(
+                    "UPDATE jobs SET status='queued',stage='queued',progress=0,attempt=?,"
+                    "error_code=NULL,error_message=NULL,finished_at=NULL,result_json=NULL,"
+                    "cancel_requested=0,updated_at=? WHERE id=? "
+                    "AND status IN ('interrupted','failed')",
+                    (int(row["attempt"] or 1) + 1, utc_now(), job_id),
+                )
+                if updated.rowcount != 1:
+                    raise ValueError("JOB_INVALID_STATE")
+                db.execute("COMMIT")
+            except Exception:
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+                raise
         return self.get(job_id)
 
     def list(
@@ -748,6 +823,8 @@ class JobService:
                     "candidate_generation",
                     "timeline_patch_generation",
                     "captions_provider_generation",
+                    "agent_session",
+                    "keyframe_tagging",
                 }
             ):
                 self.tasks[job_id].cancel()
@@ -1348,6 +1425,7 @@ def _job_error_message(code: str) -> str:
         "RENDER_FAILED": "渲染失败",
         "RENDER_VALIDATION_FAILED": "渲染产物校验失败",
         "RENDER_VALIDATION_TIMEOUT": "渲染产物校验超时（解码无推进或超出绝对上限）",
+        "RENDER_STALL_TIMEOUT": "渲染进程长时间没有进度",
         "RENDER_REVERSE_TOO_LONG": "倒放段超出内存预算，请缩短片段或拆分倒放",
         "EXPORT_DESTINATION_INVALID": "导出目标无效",
         "EXPORT_DESTINATION_EXISTS": "导出目标已存在",

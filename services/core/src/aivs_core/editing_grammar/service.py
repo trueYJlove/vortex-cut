@@ -12,6 +12,7 @@ from typing import Any
 from ..database import Database, json_dumps, json_loads, utc_now
 from ..ids import new_id
 from ..media.beat_grid import BEAT_ALGORITHM_VERSION
+from ..media.cv_signals import CV_ALGORITHM_VERSION
 from ..media.loudness import LoudnessProbe
 from ..planning import sha256
 from ..projects import DomainError
@@ -88,9 +89,11 @@ class EditingGrammarService:
                 return signals
             with self.db.connection() as db:
                 analysis = db.execute(
-                    "SELECT id FROM cv_analyses WHERE asset_id=? AND status='ready' "
-                    "ORDER BY created_at DESC LIMIT 1",
-                    (clip.get("asset_id"),),
+                    "SELECT ca.id FROM cv_analyses ca JOIN assets a ON a.id=ca.asset_id "
+                    "WHERE ca.asset_id=? AND ca.status='ready' "
+                    "AND ca.algorithm_version=? AND ca.source_fingerprint=a.fingerprint "
+                    "ORDER BY ca.created_at DESC LIMIT 1",
+                    (clip.get("asset_id"), CV_ALGORITHM_VERSION),
                 ).fetchone()
                 if not analysis:
                     signals["samples"] = []
@@ -299,7 +302,7 @@ class EditingGrammarService:
         if set(request) != {"base_revision_id", "proposed_document_sha256"}:
             raise DomainError("EDITING_GRAMMAR_PROPOSAL_INVALID", "应用请求无效")
         with self.db.connection() as db:
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             try:
                 row = db.execute(
                     "SELECT * FROM editing_grammar_proposals WHERE id=? AND project_id=?",

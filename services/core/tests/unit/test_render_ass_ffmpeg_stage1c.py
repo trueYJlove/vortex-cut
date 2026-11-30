@@ -525,7 +525,7 @@ def test_builder_embeds_animation_chain_for_keyframed_segment() -> None:
         captions=False,
     )
     graph = args[args.index("-filter_complex") + 1]
-    assert "fade=alpha=1:st=0.000000" in graph
+    assert "fade=alpha=1:t=out:st=0.000000:d=1.000000" in graph
     # concat 仍从各段 [vN] 消费（无转场场景）。
     assert "concat=n=2:v=1:a=1" in graph
 
@@ -554,7 +554,15 @@ def test_ass_inline_override_tags_snapshot() -> None:
     dialogue = [line for line in lines if line.startswith("Dialogue:")]
     assert len(dialogue) == 4
     assert "无覆盖正文" in dialogue[0] and not dialogue[0].split(",,")[-1].startswith("{\\")
-    assert r"\fs96" in dialogue[1] and r"\c&H30FFFF&" in dialogue[1] and r"\3c&H000000&" in dialogue[1] and r"\bord6" in dialogue[1] and r"\an8" in dialogue[1] and r"\marginv200" in dialogue[1]
+    fields = dialogue[1].split(",", 9)
+    assert (
+        r"\fs96" in dialogue[1]
+        and r"\c&H30FFFF&" in dialogue[1]
+        and r"\3c&H000000&" in dialogue[1]
+        and r"\bord6" in dialogue[1]
+        and r"\an8" in dialogue[1]
+    )
+    assert fields[7] == "200" and r"\marginv" not in dialogue[1]
     assert "\pos(270,1440)" in dialogue[2] and "\an" not in dialogue[2].split(",,")[-1]
     # 注入正文被转义：原始 {\pos(1,1)} 不出现在 Dialogue 正文（只允许我们的覆盖标签）。
     assert "{\pos(1,1)}注入" not in dialogue[3]
@@ -763,6 +771,26 @@ def test_rendered_duration_all_visual_tracks_and_same_track_borrow() -> None:
     v2["track_id"] = "V1"
     v1["transition_in"] = {"transition_id": "t", "kind": "fade", "duration_us": 300_000}
     assert _rendered_duration_us([v1, v2]) == 11_700_000
+
+
+def test_rendered_duration_keeps_base_track_adjacency_across_overlay() -> None:
+    from aivs_core.rendering.service import _rendered_duration_us
+
+    first = {
+        "clip_id": "base-a", "track_id": "V1", "asset_kind": "video",
+        "timeline_start_us": 0, "timeline_end_us": 5_000_000,
+        "transition_in": {"transition_id": "t", "kind": "fade", "duration_us": 500_000},
+    }
+    overlay = {
+        "clip_id": "pip", "track_id": "V2", "asset_kind": "video",
+        "timeline_start_us": 2_000_000, "timeline_end_us": 3_000_000,
+    }
+    second = {
+        "clip_id": "base-b", "track_id": "V1", "asset_kind": "video",
+        "timeline_start_us": 5_000_000, "timeline_end_us": 8_000_000,
+    }
+
+    assert _rendered_duration_us([first, overlay, second]) == 7_500_000
 
 
 def test_builder_composes_pip_overlay_for_track_v2() -> None:
@@ -1442,7 +1470,7 @@ def test_p231_pip_overlay_chain_supports_opacity_and_keyframes() -> None:
     args = build_timeline_args(plan, [Path("a.mp4"), Path("b.mp4")], probes, "libopenh264", "out.mp4", captions=False)
     graph = args[args.index("-filter_complex") + 1]
     assert "colorchannelmixer=aa=0.600000[pip1op]" in graph
-    assert "fade=alpha=1:st=0.000000:d=1.000000[pip1kop]" in graph
+    assert "fade=alpha=1:t=in:st=0.000000:d=1.000000[pip1kop]" in graph
     assert "*PI/180':fillcolor=black@0:ow=iw:oh=ih" in graph
     assert "(t-0.500000)" in graph
 

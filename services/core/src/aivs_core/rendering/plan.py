@@ -14,7 +14,7 @@ from ..timeline import TRANSITION_MOVE_PRESET_IDS, _project_active_transitions
 COMPILER_VERSION = "render-plan-v1"
 REFRAME_COMPILER_VERSION = "render-plan-reframe-v1"
 PRESET_VERSION = 1
-FONT_BUNDLE_VERSION = 1
+FONT_BUNDLE_VERSION = 2
 
 # Source reviewed from OpenFilm's transitions-move catalog. None of these
 # presets is silently reduced to a plain dissolve: the current Core renderers

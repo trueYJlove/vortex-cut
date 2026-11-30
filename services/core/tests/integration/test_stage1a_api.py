@@ -1,4 +1,5 @@
 import json
+import hashlib
 import sqlite3
 from os import replace
 from pathlib import Path
@@ -218,11 +219,17 @@ def test_stage1a_project_asset_lifecycle_and_redaction(tmp_path: Path, monkeypat
             "locked_elements": [],
         }
         import sqlite3 as _sqlite3
+        referenced_json = _json.dumps(referenced_doc, ensure_ascii=False, separators=(",", ":"))
+        referenced_sha = "sha256:" + hashlib.sha256(referenced_json.encode("utf-8")).hexdigest()
         with _sqlite3.connect(tmp_path / "app.db") as raw_db:
             raw_db.execute(
                 "INSERT INTO timeline_revisions(id,project_id,parent_revision_id,schema_version,"
                 "document_json,document_sha256,summary,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?)",
-                ("revision_inuse", project_id, None, 1, _json.dumps(referenced_doc), "sha256:" + "0" * 64, "in-use fixture", "user", "2026-01-01T00:00:00Z"),
+                ("revision_inuse", project_id, None, 1, referenced_json, referenced_sha, "in-use fixture", "user", "2026-01-01T00:00:00Z"),
+            )
+            raw_db.execute(
+                "UPDATE projects SET current_timeline_revision_id='revision_inuse' WHERE id=?",
+                (project_id,),
             )
         in_use = client.delete(f"/api/v1/assets/{assets[0][0]}", headers=ui)
         assert in_use.status_code == 409
@@ -235,14 +242,33 @@ def test_stage1a_project_asset_lifecycle_and_redaction(tmp_path: Path, monkeypat
             row = raw_db.execute(
                 "SELECT document_json, document_sha256 FROM timeline_revisions WHERE id='revision_inuse'"
             ).fetchone()
-            assert assets[0][0] not in row[0]
+            assert row == (referenced_json, referenced_sha)
+            current = raw_db.execute(
+                "SELECT current_timeline_revision_id FROM projects WHERE id=?", (project_id,)
+            ).fetchone()[0]
+            cleanup = raw_db.execute(
+                "SELECT parent_revision_id,document_json,document_sha256 FROM timeline_revisions WHERE id=?",
+                (current,),
+            ).fetchone()
+            assert cleanup[0] == "revision_inuse"
+            assert assets[0][0] not in cleanup[1]
+            assert cleanup[2] == "sha256:" + hashlib.sha256(cleanup[1].encode("utf-8")).hexdigest()
             assert raw_db.execute(
                 "SELECT COUNT(*) FROM timeline_revisions tr, json_each(tr.document_json, '$.clips') "
                 "WHERE json_extract(json_each.value, '$.asset_id')=?",
                 (assets[0][0],),
-            ).fetchone()[0] == 0
-            assert row[1].startswith("sha256:") and row[1] != "sha256:" + "0" * 64
+            ).fetchone()[0] == 1  # the immutable historical revision remains intact
             assert raw_db.execute("SELECT COUNT(*) FROM assets WHERE id=?", (assets[0][0],)).fetchone()[0] == 0
+        timeline = client.get(f"/api/v1/projects/{project_id}/timeline", headers=ui)
+        assert timeline.status_code == 200
+        assert timeline.json()["can_undo"] is False
+        undo = client.post(
+            f"/api/v1/projects/{project_id}/timeline/undo",
+            headers=ui,
+            json={"base_revision_id": current},
+        )
+        assert undo.status_code == 409
+        assert undo.json()["error"]["code"] == "TIMELINE_ASSET_MISSING"
         deleted = client.delete(f"/api/v1/assets/{deletable}", headers=ui)
         assert deleted.status_code == 200
         assert deleted.json() == {"removed_clips": 0, "removed_captions": 0}

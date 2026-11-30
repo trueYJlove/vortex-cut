@@ -181,7 +181,7 @@ class TranscriptRepository:
         now = utc_now()
         try:
             with self.db.connection() as db:
-                db.execute("BEGIN")
+                db.execute("BEGIN IMMEDIATE")
                 db.execute(
                     "INSERT INTO transcripts (id,asset_id,status,language,provider,model_id,"
                     "model_revision,source_fingerprint,duration_us,created_at,updated_at) "
@@ -263,7 +263,7 @@ class TranscriptRepository:
                     "TRANSCRIPTION_IN_USE",
                     "该转录已被时间线字幕引用，请先移除相关字幕或片段后再删除",
                 )
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             try:
                 # transcript_words/segments 有 ON DELETE CASCADE，但历史库可能
                 # 由兼容路径建成无级联，故显式逐层清理（与 delete_asset 同法）。

@@ -33,6 +33,7 @@ from ..ids import new_id
 from ..model_registry import ModelError
 from ..projects import DomainError
 from . import speaker as sp
+from .process import process_group_kwargs, terminate_process_tree
 from .speaker_embedding import EMBEDDING_MODEL_ID, SpeakerEmbedder
 from .speaker_vad import (
     VAD_MODEL_ID,
@@ -193,7 +194,7 @@ class SpeakerDiarizationService:
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
-            creationflags=getattr(asyncio.subprocess, "CREATE_NO_WINDOW", 0),
+            **process_group_kwargs(),
         )
         assert process.stdout is not None
         chunks: list[bytes] = []
@@ -201,7 +202,7 @@ class SpeakerDiarizationService:
         while True:
             if cancel_event is not None and cancel_event.is_set():
                 cancelled = True
-                process.kill()
+                await terminate_process_tree(process)
                 break
             chunk = await process.stdout.read(1 << 16)
             if not chunk:

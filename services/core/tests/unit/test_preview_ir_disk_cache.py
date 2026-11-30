@@ -275,3 +275,20 @@ def test_audio_only_entry_still_hits(tmp_path: Path) -> None:
     assert loaded is not None, "纯音频条目被形状闸误丢"
     assert path.exists()
     assert loaded["ir"]["inputs"][0]["geometry"]["width"] == 0
+
+
+def test_video_asset_consumed_as_audio_does_not_require_visual_geometry(tmp_path: Path) -> None:
+    cache = PreviewIrDiskCache(tmp_path)
+    key = "sha256:video-as-audio@authoritative_preview@preview-916-v1"
+    audio_role_input = {
+        "input_id": "A0",
+        "asset_id": "video0",
+        "asset_kind": "video",
+        "video_required": False,
+        "duration_us": 0,
+        "has_audio": True,
+        "geometry": {"width": 0, "height": 0, "sar": 1.0},
+    }
+    cache.store(key, ["fp"], {"ir": _ir_with_inputs(audio_role_input)})
+
+    assert cache.load(key, ["fp"]) is not None

@@ -23,7 +23,7 @@
 
 - **审计漂移**：引用的审计提交可能不可用，且代码已演进。逐条确认复现；已修复或不适用的项不重复改动。
 - **跨模块回归**：通过子波次白名单、定向测试、聚合 CI 和独立提交缩小回归面。
-- **持久化语义**：不原地改写既有时间线 revision；事务和清理先明确锁范围、哈希链和失败恢复。
+- **持久化语义**：不原地改写既有时间线 revision；事务和清理先明确锁范围、哈希链和失败恢复。素材删除回归同时核对清理计数仅反映当前 revision/草稿，不把保留的历史副本计作已删除片段。
 - **安全/兼容性**：为 Electron sandbox、IPC 凭据/路径错误及 Sidecar 恢复添加负例和失败路径覆盖；真机/打包差异需明确标注。
 - **删除风险**：`services/web/`、evidence 与 spike 目标逐个全仓检索引用并确认零活跃引用后才清理。
 
@@ -53,3 +53,13 @@
 - `services/core/tests/unit/test_bootstrap.py`
 
 本波只处理附件列出的 P0-06、P0-07、P0-09、P0-10；P0-08 WebGPU 项按原提案留到 Wave 3B。若运行时管理或进程树清理需要额外文件，先记录实际依赖并更新本白名单，再编辑。
+
+## 6. Wave 2A 实施白名单
+
+- SQLite 与事务：`services/core/src/aivs_core/database.py`、`agent_session.py`、`captions_provider_egress.py`、`editing_grammar/service.py`、`jobs.py`、`keyframe_egress.py`、`planning.py`、`projects.py`、`timeline.py`、`timeline_planning.py`、`transcription.py`、`media/cv_signals.py`、`rendering/service.py`、`renditions/batch.py`、`renditions/reframe_batch.py`。
+- 任务生命周期、进程与启动：`services/core/src/aivs_core/app.py`、`bootstrap.py`、`media/process.py`、`media/render.py`、`media/filmstrip.py`、`media/waveform.py`、`media/beat_service.py`、`media/cv_signals.py`、`media/speaker_service.py`、`rendering/ffmpeg.py`。
+- 渲染语义、资源与缓存：`services/core/src/aivs_core/rendering/ass.py`、`rendering/plan.py`、`rendering/service.py`、`rendering/validation.py`、`rendering/ir_disk_cache.py`、`media/derived_cache.py`、`media/semantic_service.py`、`editing_grammar/service.py`、`resources/fonts/bundle.json`（仅在版本对齐确有需要时）。
+- 回归测试：`services/core/tests/unit/test_database.py`、`test_agent_session.py`、`test_captions_provider_egress.py`、`test_editing_grammar.py`、`test_jobs.py`、`test_keyframe_egress.py`、`test_stage2a_planning.py`、`test_projects_sync_paths.py`、`test_timeline.py`、`test_transcription.py`、`test_asr_jobs.py`、`test_cv_signals.py`、`test_process.py`、`test_render.py`、`test_render_ass_ffmpeg_stage1c.py`、`test_render_cancel_validation.py`、`test_render_service_stage1c.py`、`test_render_validation_stage1c.py`、`test_preview_ir_disk_cache.py`、`test_derived_cache.py`、`test_semantic_index.py`、`test_semantic_model_selection.py`、`test_semantic_stale_reindex.py`、`test_semantic_zero_egress.py`、`test_stage3b_reframe_batch.py`、`test_missing_asset_deadlock.py`（素材删除计数与历史 revision 保留语义），以及 `services/core/tests/integration/test_stage1a_api.py`（删除素材并保持历史 revision 不可变）。
+
+本波先复核当前仓库中的显式事务数与每个写事务的边界，再改为 `BEGIN IMMEDIATE`；不修改迁移历史、patch whitelist 或协议事实。若 CV 算法行为变更影响缓存有效性，按 `AGENTS.md` 同步递增算法版本与 STATUS §1。素材清理必须保留历史 TimelineRevision 的原 JSON 与摘要，只对当前时间线追加清理 revision；撤销/重做不能恢复已删除素材引用，`can_undo` 应反映此限制。
+数据库备份轮转按最近 10 份保留；备份读写连接设置 5 秒 busy timeout，轮转失败不得影响已完成备份的可用性。

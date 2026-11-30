@@ -16,6 +16,8 @@ def test_sqlite_is_wal_and_running_jobs_are_interrupted(tmp_path) -> None:
             ("job", "proxy", "running", "{}", "now", "now"),
         )
         assert connection.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        assert connection.execute("PRAGMA synchronous").fetchone()[0] == 1
+        assert connection.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
     assert db.recover_interrupted() == 1
     with db.connection() as connection:
         assert (
@@ -107,3 +109,17 @@ def test_monkeypatched_migrations_detect_checksum_mismatch(tmp_path, monkeypatch
     monkeypatch.setattr(database_module, "MIGRATIONS", modified)
     with pytest.raises(MigrationError, match="迁移校验和不匹配"):
         Database(db_path).initialize()
+
+
+def test_backup_rotation_keeps_only_the_ten_newest_files(tmp_path) -> None:
+    db = Database(tmp_path / "app.db")
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    for day in range(1, 13):
+        (backup_dir / f"app-202001{day:02d}T000000000000Z.db").write_bytes(b"old")
+
+    newest = db._backup()
+
+    backups = sorted(backup_dir.glob("app-*.db"), key=lambda path: path.name, reverse=True)
+    assert len(backups) == 10
+    assert newest in backups

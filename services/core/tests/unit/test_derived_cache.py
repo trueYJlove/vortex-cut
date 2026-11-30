@@ -82,11 +82,16 @@ def test_build_and_lookup_roundtrip_with_touch(tmp_path: Path) -> None:
                              {"profile": "preview-540-v1"}, "ffmpeg-n8")
     assert root is not None
     assert cache.lookup(key) is None  # building 不是命中
+    with pytest.raises(DerivedCacheError) as inflight:
+        cache.begin_build(key, "sha256:" + "a" * 64, "video_proxy",
+                          {"profile": "preview-540-v1"}, "ffmpeg-n8")
+    assert inflight.value.code == "DERIVED_BUILD_INFLIGHT"
     final = root / "proxy.mp4"
     final.write_bytes(b"proxy-bytes")
     published = cache.commit_ready(key, "video_proxy", final)
     entry = cache.lookup(key)
     assert entry is not None and entry.status == "ready"
+    assert key not in cache._inflight
     assert entry.size_bytes == len(b"proxy-bytes")
     assert cache.resolved_path(entry) == published
 
@@ -110,6 +115,7 @@ def test_failed_build_cleans_workdir_and_marks_failed(tmp_path: Path) -> None:
     assert root is not None
     (root / "partial.mp4").write_bytes(b"partial")
     cache.mark_failed(key, "video_proxy")
+    assert key not in cache._inflight
     assert not root.exists()
     entry = cache.lookup(key)
     assert entry is None  # failed 不作命中
@@ -123,6 +129,8 @@ def test_recover_orphaned_buildings_at_startup(tmp_path: Path) -> None:
                              {"profile": "preview-540-v1"}, "ffmpeg-n8")
     assert root is not None
     (root / "half.mp4").write_bytes(b"half")
+    # 模拟进程崩溃遗留：数据库仍为 building，但当前实例已无持有者。
+    cache._release_build(orphan)
 
     active = _key(params={"profile": "preview-720-v1"})
     active_root = cache.begin_build(active, "sha256:" + "a" * 64, "video_proxy",

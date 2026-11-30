@@ -152,9 +152,9 @@
 - 工作包横跨 Core、合同包、Renderer 与 Electron；宽范围改动可能影响正在推进的时间线和预览工作。
 - 缓解：固定六个子波次顺序和每波次白名单；补针对性回归，逐波运行 `pnpm run ci`；白名单外冲突即暂停并报告。
 
-### P238-R3 · 不可变时间线与 SQLite 语义风险 {#p238-r3}
-- 事务和素材清理可能触及不可变 revision、`document_sha256` 与并发写入边界。
-- 缓解：修改前冻结语义与事务范围；禁止原地改写历史 revision、运行时删除保护 trigger；若需要迁移或契约变更，同波同步 `STATUS.md` §1 并完成 Design Gate。
+### P238-R3 · 不可变时间线与 SQLite 事务/备份语义风险 {#p238-r3}
+- 事务和素材清理可能触及不可变 revision、`document_sha256` 与并发写入边界；数据库备份无限累积会持续占用用户磁盘。清理计数若继续把保留的历史片段算作已删除，会误报素材删除结果。
+- 缓解：修改前冻结语义与事务范围；禁止原地改写历史 revision、运行时删除保护 trigger；写事务使用 `BEGIN IMMEDIATE`；清理计数只统计当前 revision 与草稿；备份连接设置 5 秒 busy timeout 并保留最近 10 份；若需要迁移或契约变更，同波同步 `STATUS.md` §1 并完成 Design Gate。
 
 ### P238-R4 · Electron 安全边界风险 {#p238-r4}
 - Sandbox、IPC 错误脱敏、凭据传递、代理参数与 URL 文件访问变更可能造成兼容性或泄密回归。

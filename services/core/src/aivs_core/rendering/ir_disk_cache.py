@@ -56,7 +56,9 @@ def payload_shape_is_current(payload: Any) -> bool:
     for item in inputs:
         if not isinstance(item, dict):
             return False
-        if item.get("asset_kind") not in VISUAL_ASSET_KINDS:
+        if item.get("asset_kind") not in VISUAL_ASSET_KINDS or not item.get(
+            "video_required", item.get("asset_kind") != "audio"
+        ):
             continue
         geometry = item.get("geometry")
         if not isinstance(geometry, dict):

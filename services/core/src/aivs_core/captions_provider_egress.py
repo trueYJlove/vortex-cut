@@ -217,7 +217,7 @@ class CaptionsProviderEgressService:
                 f"job_{new_id()}",
                 utc_now(),
             )
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             try:
                 db.execute("INSERT INTO captions_provider_egress_consents VALUES (?,?,?,?,?)", (consent_id, preview_id, payload_sha256, now, None))
                 db.execute("INSERT INTO captions_provider_generations VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (generation_id, project_id, preview_id, consent_id, row["provider_config_id"], row["base_revision_id"], row["base_document_sha256"], "queued", payload_sha256, now, now, None))
@@ -331,7 +331,7 @@ class CaptionsProviderEgressService:
                 raise DomainError("CAPTIONS_PROVIDER_SNAPSHOT_DRIFT", "Provider 配置或凭据状态已变化")
             self._require_capable(provider)
             now = utc_now()
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             try:
                 if db.execute("UPDATE captions_provider_egress_consents SET consumed_at=? WHERE id=? AND consumed_at IS NULL", (now, row["egress_consent_id"])).rowcount != 1:
                     raise DomainError("CAPTIONS_PROVIDER_GENERATION_NOT_CLAIMABLE", "字幕 Provider 授权已消费")
@@ -403,7 +403,7 @@ class CaptionsProviderEgressService:
             result_id = f"captions_result_{new_id()}"
             output_sha256 = sha256(normalized)
             with self.db.connection() as db:
-                db.execute("BEGIN")
+                db.execute("BEGIN IMMEDIATE")
                 try:
                     db.execute(
                         "INSERT INTO captions_provider_results(id,generation_id,output_json,"
@@ -451,7 +451,7 @@ class CaptionsProviderEgressService:
         status = "cancelled" if code == "PROVIDER_CANCELLED" else "failed"
         now = utc_now()
         with self.db.connection() as db:
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             try:
                 db.execute(
                     "UPDATE captions_provider_generations SET status=?,updated_at=?,"
@@ -487,7 +487,7 @@ class CaptionsProviderEgressService:
         now = utc_now()
         result_id = f"captions_result_{new_id()}"
         with self.db.connection() as db:
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             try:
                 db.execute("INSERT INTO captions_provider_results(id,generation_id,output_json,output_sha256,created_at) VALUES (?,?,?,?,?)", (result_id, generation_id, json_dumps(normalized), sha256(normalized), now))
                 db.execute("UPDATE captions_provider_generations SET status='succeeded',updated_at=?,finished_at=? WHERE id=? AND status='running'", (now, now, generation_id))
@@ -554,7 +554,7 @@ class CaptionsProviderEgressService:
         if set(request) != {"base_revision_id", "proposed_document_sha256"}:
             raise DomainError("CAPTIONS_PROVIDER_PROPOSAL_INVALID", "字幕 Provider 应用请求无效")
         with self.db.connection() as db:
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             try:
                 row = db.execute("SELECT * FROM captions_provider_proposals WHERE id=? AND project_id=?", (proposal_id, project_id)).fetchone()
                 if not row:

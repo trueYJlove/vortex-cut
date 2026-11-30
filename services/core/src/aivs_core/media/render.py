@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from .ffprobe import FFprobe
+from .process import process_group_kwargs, terminate_process_tree
 
 
 def vertical_filter() -> str:
@@ -100,7 +101,7 @@ async def render_media(
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        creationflags=getattr(asyncio.subprocess, "CREATE_NO_WINDOW", 0),
+        **process_group_kwargs(),
     )
 
     async def read_progress() -> None:
@@ -120,8 +121,7 @@ async def render_media(
     try:
         while process.returncode is None:
             if cancel_event.is_set():
-                process.kill()
-                await process.wait()
+                await terminate_process_tree(process)
                 raise RuntimeError("JOB_CANCELLED")
             try:
                 await asyncio.wait_for(asyncio.shield(process.wait()), timeout=0.05)

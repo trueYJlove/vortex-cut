@@ -15,7 +15,7 @@
   "latest_migration": 45,
   "patch_operations": 43,
   "ai_patch_operations": 23,
-  "cv_algorithm_version": 3
+  "cv_algorithm_version": 4
 }
 ```
 <!-- STATUS-FACTS-END -->
@@ -57,7 +57,7 @@
 **AI 能力线（本地优先）**：
 - **本地 ASR 转录**（`faster-whisper`，词级时间戳，按需下载）；
 - **AI 候选粗剪与修改提案**（Stage 2A/2B）+ **有界多步 agent 会话**（AI-1，迁移 v20，步数 ≤6 / 不可变 Revision）；
-- **本地 CV 信号层**（AI-2 Layer 0，迁移 v21，混合自适应采样算法版本 3）；
+- **本地 CV 信号层**（AI-2 Layer 0，迁移 v21，混合自适应采样；算法版本见本节 §1）；
 - **剪辑语法与手法**（Wave 1：声画链接、`editing_grammar` 三段式、节拍网格、卡点、L/J cut、去停顿，全本地零 egress）；
 - **多机位音频同步**（W2.1，迁移 v36，纯 numpy 样本级对齐与时钟漂移拒绝）；
 - **素材池语义检索**（W3.1，迁移 v39，英文/中文 CLIP 本地推理，当前因中文模型分发未闭环仅限自建环境）；
@@ -102,7 +102,7 @@
 | P238 | 审计修复、并发/资源加固与模块治理 | 工作包 | ⏳ 按 Wave 1A→3B 六个独立门禁推进 | [`P238 计划`](plans/P238_AUDIT_REMEDIATION_PLAN.md) / [`BACKLOG#p238`](BACKLOG.md#p238) |
 | P238-R1 | 外部审计基线与当前代码可能漂移 | 风险对策 | ⏳ 每项缺陷改前对照当前 HEAD 复核，不按旧行号盲改 | [`BACKLOG#p238-r1`](BACKLOG.md#p238-r1) |
 | P238-R2 | 跨 Core、Renderer、Electron 的回归放大 | 风险对策 | ⏳ 子波次隔离、补回归用例并运行 `pnpm run ci` | [`BACKLOG#p238-r2`](BACKLOG.md#p238-r2) |
-| P238-R3 | 时间线历史与 SQLite 审计链不可变性 | 风险对策 | ⏳ 先冻结数据语义；不得改写既有 revision 或绕开事务边界 | [`BACKLOG#p238-r3`](BACKLOG.md#p238-r3) |
+| P238-R3 | 时间线历史不可变性与 SQLite 事务/备份策略 | 风险对策 | ⏳ 不改写既有 revision；清理计数只含当前 revision/草稿；备份保留最近 10 份 | [`BACKLOG#p238-r3`](BACKLOG.md#p238-r3) |
 | P238-R4 | Electron sandbox、IPC 与凭据/路径安全 | 风险对策 | ⏳ 安全改动补负例测试并核对 Main/Preload 边界 | [`BACKLOG#p238-r4`](BACKLOG.md#p238-r4) |
 | P238-R5 | 目录或大型证据清理可能有隐藏引用 | 风险对策 | ⏳ 删除前全仓检索代码、配置、测试和文档链接 | [`BACKLOG#p238-r5`](BACKLOG.md#p238-r5) |
 
@@ -129,6 +129,6 @@
 
 ## 6. 维护本文件的规则
 
-1. **改代码改了 §1 字段 → 立刻改 §1 JSON**；正文复述数字（「算法版本 3」「23 种显式冻结」）须与 §1 一致。
+1. **改代码改了 §1 字段 → 立刻改 §1 JSON**；正文复述数字（「算法版本 4」「23 种显式冻结」）须与机器事实块一致。
 2. **新增承诺/缺陷 → 在 §4 加一行索引并在 `docs/BACKLOG.md` 记明细**；核销关闭时同提交从两处移除（Git 历史追溯）并将长期结论并入 `docs/specs/`。
 3. **本文件保持精简（< 25 KiB）**，长篇排查过程放入 `evidence/` 或本地 `.tmp/`，不再在 `docs/` 堆积过程日志。

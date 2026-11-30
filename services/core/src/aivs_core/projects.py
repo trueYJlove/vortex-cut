@@ -229,30 +229,59 @@ class ProjectAssetService:
         asset_id = f"asset_{new_id()}"
         now = utc_now()
         modified_at = modified_iso(path)
-        with self.db.connection() as db:
-            db.execute(
-                "INSERT INTO assets (id,project_id,kind,storage_mode,display_name,fingerprint,"
-                "size_bytes,modified_at,availability,media_info_json,created_at,updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    asset_id,
-                    project_id,
-                    kind,
-                    "external",
-                    path.name,
-                    fingerprint,
-                    path.stat().st_size,
-                    modified_at,
-                    availability,
-                    json_dumps(media_info) if media_info is not None else None,
-                    now,
-                    now,
-                ),
-            )
-            db.execute(
-                "INSERT INTO asset_locations(asset_id,uri,last_verified_at) VALUES (?,?,?)",
-                (asset_id, path.as_uri(), now),
-            )
+        try:
+            with self.db.connection() as db:
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    latest_project = db.execute(
+                        "SELECT status FROM projects WHERE id=?", (project_id,)
+                    ).fetchone()
+                    if latest_project is None:
+                        raise DomainError("PROJECT_NOT_FOUND", "项目不存在")
+                    if latest_project["status"] == "archived":
+                        raise DomainError("PROJECT_ARCHIVED", "项目已归档，无法导入素材")
+                    duplicate = db.execute(
+                        "SELECT 1 FROM assets WHERE project_id=? AND fingerprint=?",
+                        (project_id, fingerprint),
+                    ).fetchone()
+                    if duplicate:
+                        raise DomainError("ASSET_DUPLICATE", "素材已存在于项目中")
+                    db.execute(
+                        "INSERT INTO assets (id,project_id,kind,storage_mode,display_name,fingerprint,"
+                        "size_bytes,modified_at,availability,media_info_json,created_at,updated_at) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            asset_id,
+                            project_id,
+                            kind,
+                            "external",
+                            path.name,
+                            fingerprint,
+                            path.stat().st_size,
+                            modified_at,
+                            availability,
+                            json_dumps(media_info) if media_info is not None else None,
+                            now,
+                            now,
+                        ),
+                    )
+                    db.execute(
+                        "INSERT INTO asset_locations(asset_id,uri,last_verified_at) VALUES (?,?,?)",
+                        (asset_id, path.as_uri(), now),
+                    )
+                    db.execute("COMMIT")
+                except Exception:
+                    db.execute("ROLLBACK")
+                    raise
+        except sqlite3.IntegrityError as exc:
+            with self.db.connection() as db:
+                duplicate = db.execute(
+                    "SELECT 1 FROM assets WHERE project_id=? AND fingerprint=?",
+                    (project_id, fingerprint),
+                ).fetchone()
+            if duplicate:
+                raise DomainError("ASSET_DUPLICATE", "素材已存在于项目中") from exc
+            raise
         return self.get_asset(asset_id)  # type: ignore[return-value]
 
     def insert_generated_image_in_transaction(
@@ -364,8 +393,9 @@ class ProjectAssetService:
         时间线 Clip 以 document_json 形式存于 timeline_revisions（无外键）：
         - remove_timeline_clips=False：任一 Revision 仍引用该素材时拒绝删除
           （ASSET_IN_USE），提示先从时间线移除相关片段；
-        - remove_timeline_clips=True：级联删除所有 Revision/草稿中的相关片段
-          （字幕、转场一并清理），随后删除素材行，返回清理计数。
+        - remove_timeline_clips=True：保留历史 Revision 不变，为受影响项目追加
+          清理 Revision，并清理草稿中的相关片段（字幕、转场一并清理），随后删除素材行。
+          撤销/重做若会恢复已删除素材的引用会被拒绝。
 
         transcripts 表对 assets 无级联外键，删除前先手工清理转录数据；
         其余从表（asset_locations 等）由 ON DELETE CASCADE 处理。
@@ -392,15 +422,19 @@ class ProjectAssetService:
                 "素材被机位组引用，请先删除相关机位组后再删除素材",
             )
         with self.db.connection() as db:
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             try:
                 used = db.execute(
                     """
-                    SELECT COUNT(*) AS n
-                    FROM timeline_revisions tr, json_each(tr.document_json, '$.clips')
-                    WHERE json_extract(json_each.value, '$.asset_id') = ?
+                    SELECT
+                      (SELECT COUNT(*) FROM timeline_revisions tr,
+                        json_each(tr.document_json, '$.clips')
+                        WHERE json_extract(json_each.value, '$.asset_id') = ?) +
+                      (SELECT COUNT(*) FROM timeline_drafts td,
+                        json_each(td.document_json, '$.clips')
+                        WHERE json_extract(json_each.value, '$.asset_id') = ?) AS n
                     """,
-                    (asset_id,),
+                    (asset_id, asset_id),
                 ).fetchone()
                 clip_count = used["n"] if used else 0
                 if clip_count and not remove_timeline_clips:

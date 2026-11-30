@@ -186,6 +186,7 @@ class DerivedMediaCache:
         try:
             existing = self.lookup(cache_key, touch=False)
             if existing is not None:
+                self._release_build(cache_key)
                 return None
             root = self._validated_entry_root(cache_key, kind)
             root.mkdir(parents=True, exist_ok=True)
@@ -208,9 +209,17 @@ class DerivedMediaCache:
                      "building", now, now),
                 )
             return root
-        finally:
-            with self._lock:
-                self._inflight.pop(cache_key, None)
+        except BaseException:
+            self._release_build(cache_key)
+            raise
+
+    def _release_build(self, cache_key: str) -> None:
+        with self._lock:
+            self._inflight.pop(cache_key, None)
+
+    def _release_after_commit(self, cache_key: str) -> None:
+        # Keep the single-flight claim until the ready row and published file agree.
+        self._release_build(cache_key)
 
     def commit_ready(self, cache_key: str, kind: str, final_file: Path) -> Path:
         """临时文件验证后原子 rename 发布；SQL ready 只在文件发布后写入。"""
@@ -228,6 +237,7 @@ class DerivedMediaCache:
                 "relative_path=?, last_accessed_at=? WHERE cache_key=?",
                 (size, str(relative), utc_now(), cache_key),
             )
+        self._release_after_commit(cache_key)
         return target
 
     def mark_failed(self, cache_key: str, kind: str) -> None:
@@ -238,15 +248,18 @@ class DerivedMediaCache:
         认领成功者才清目录；single-flight 语义下失败只能由当前持有 build
         的执行者落。
         """
-        with self.db.connection() as db:
-            claimed = db.execute(
-                "UPDATE derived_media_cache SET status='failed', last_accessed_at=? "
-                "WHERE cache_key=? AND status='building'",
-                (utc_now(), cache_key),
-            ).rowcount
-        if claimed:
-            root = self._validated_entry_root(cache_key, kind)
-            shutil.rmtree(root, ignore_errors=True)
+        try:
+            with self.db.connection() as db:
+                claimed = db.execute(
+                    "UPDATE derived_media_cache SET status='failed', last_accessed_at=? "
+                    "WHERE cache_key=? AND status='building'",
+                    (utc_now(), cache_key),
+                ).rowcount
+            if claimed:
+                root = self._validated_entry_root(cache_key, kind)
+                shutil.rmtree(root, ignore_errors=True)
+        finally:
+            self._release_build(cache_key)
 
     # ---- 启动恢复与清理 ----
 

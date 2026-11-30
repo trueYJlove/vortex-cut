@@ -253,7 +253,7 @@ class AgentSessionService:
                 f"job_{new_id()}",
                 utc_now(),
             )
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             try:
                 db.execute(
                     "INSERT INTO agent_session_egress_consents(id,egress_preview_id,payload_sha256,created_at) VALUES (?,?,?,?)",  # noqa: E501
@@ -502,7 +502,7 @@ class AgentSessionService:
                 )
                 revision = None
                 with self.db.connection() as db:
-                    db.execute("BEGIN")
+                    db.execute("BEGIN IMMEDIATE")
                     try:
                         # 基线漂移防护：项目当前指针仍须等于本步起点的基线。
                         project = self.timelines._project(db, session["project_id"])
@@ -720,7 +720,7 @@ class AgentSessionService:
     def _archive_failure(self, session_id: str, code: str, message: str) -> None:
         now = utc_now()
         with self.db.connection() as db:
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             try:
                 db.execute(
                     "UPDATE agent_sessions SET status=?,updated_at=?,finished_at=? WHERE id=? "

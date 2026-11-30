@@ -11,6 +11,7 @@ from aivs_core.rendering.service import (
     RenderCoordinator,
     RenderService,
     _page,
+    _rendered_duration_us,
 )
 
 
@@ -207,6 +208,32 @@ def test_render_page_rejects_invalid_values(limit: int, cursor: str | None) -> N
     with pytest.raises(DomainError) as invalid:
         _page(limit, cursor)
     assert invalid.value.code == "RENDER_PLAN_INVALID"
+
+
+def test_rendered_duration_counts_base_track_transition_with_interleaved_overlay() -> None:
+    segments = [
+        {
+            "asset_kind": "video",
+            "track_id": "V1",
+            "timeline_start_us": 0,
+            "timeline_end_us": 4_000_000,
+            "transition_in": {"duration_us": 500_000},
+        },
+        {
+            "asset_kind": "video",
+            "track_id": "V2",
+            "timeline_start_us": 1_000_000,
+            "timeline_end_us": 10_000_000,
+        },
+        {
+            "asset_kind": "video",
+            "track_id": "V1",
+            "timeline_start_us": 4_000_000,
+            "timeline_end_us": 8_000_000,
+        },
+    ]
+
+    assert _rendered_duration_us(segments) == 9_500_000
 
 
 def test_cleanup_orphans_only_removes_failed_export_temporary_files(tmp_path: Path) -> None:

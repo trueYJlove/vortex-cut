@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..database import json_loads
+from .process import process_group_kwargs, terminate_process_tree
 
 ALGORITHM_VERSION = 1
 CELL_WIDTH = 160
@@ -122,15 +123,20 @@ async def generate_filmstrip(
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        creationflags=getattr(asyncio.subprocess, "CREATE_NO_WINDOW", 0),
+        **process_group_kwargs(),
     )
     assert process.stderr is not None
     stderr_task = asyncio.create_task(process.stderr.read())
     chunks: list[bytes] = []
     total = 0
+    cancelled = False
     try:
         assert process.stdout is not None
         while True:
+            if cancel_event.is_set():
+                cancelled = True
+                await terminate_process_tree(process)
+                break
             chunk = await process.stdout.read(1024 * 1024)
             if not chunk:
                 break
@@ -139,17 +145,13 @@ async def generate_filmstrip(
             if progress:
                 # 进度 = 已产出字节 / 期望量级（粗估：每格 ~8KB JPEG q5 @160w）
                 progress(min(0.99, total / max(1, expected_count * 8192)))
-        await process.wait()
+        if not cancelled:
+            await process.wait()
         stderr = (await stderr_task).decode("utf-8", errors="replace")[-32768:]
     finally:
         if not stderr_task.done():
             stderr_task.cancel()
-    if cancel_event.is_set():
-        try:
-            process.kill()
-        except ProcessLookupError:
-            pass
-        await process.wait()
+    if cancelled or cancel_event.is_set():
         raise FilmstripBuildError("JOB_CANCELLED", "任务已取消")
     if process.returncode != 0:
         raise FilmstripBuildError("FILMSTRIP_FFMPEG_FAILED", "FFmpeg 缩略图生成失败: " + stderr[-300:])

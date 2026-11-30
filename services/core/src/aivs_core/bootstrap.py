@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import ctypes
-import json
 import os
 import socket
 import sys
@@ -11,18 +10,23 @@ import sys
 import uvicorn
 
 try:
-    from . import PROTOCOL_VERSION, __version__
     from .app import create_app
     from .config import Settings, admin_token_from_environment
 except ImportError:
-    from aivs_core import PROTOCOL_VERSION, __version__
     from aivs_core.app import create_app
     from aivs_core.config import Settings, admin_token_from_environment
 
 
+def _loopback_host(value: str) -> str:
+    host = value.strip().lower()
+    if host not in {"127.0.0.1", "::1", "localhost"}:
+        raise argparse.ArgumentTypeError("--host must be a loopback address")
+    return host
+
+
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description="AIVideo Stage 0 Core")
-    result.add_argument("--host", default="127.0.0.1")
+    result.add_argument("--host", type=_loopback_host, default="127.0.0.1")
     result.add_argument("--port", type=int, default=0)
     result.add_argument("--parent-pid", type=int)
     result.add_argument("--data-dir", default=".aivideo")
@@ -90,20 +94,27 @@ async def _watch_shutdown(server: uvicorn.Server, event: asyncio.Event) -> None:
 
 
 async def run(settings: Settings) -> None:
+    host = _loopback_host(settings.host)
     settings.prepare()
     app = create_app(settings)
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    family = socket.AF_INET6 if host == "::1" else socket.AF_INET
+    sock = socket.socket(family, socket.SOCK_STREAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    sock.bind((settings.host, settings.port))
+    address = (host, settings.port, 0, 0) if family == socket.AF_INET6 else (host, settings.port)
+    sock.bind(address)
     sock.listen(128)
     sock.setblocking(False)
     port = int(sock.getsockname()[1])
-    if settings.ready_file:
+    previous_ready_file = os.environ.get("AIVS_READY_FILE")
+    previous_bound_port = os.environ.get("AIVS_BOUND_PORT")
+    if settings.ready_file is not None:
         os.environ["AIVS_READY_FILE"] = str(settings.ready_file)
+    else:
+        os.environ.pop("AIVS_READY_FILE", None)
     os.environ["AIVS_BOUND_PORT"] = str(port)
     config = uvicorn.Config(
         app,
-        host=settings.host,
+        host=host,
         port=port,
         log_level=settings.log_level,
         access_log=False,
@@ -111,13 +122,6 @@ async def run(settings: Settings) -> None:
         date_header=False,
     )
     server = uvicorn.Server(config)
-    ready = {
-        "protocol_version": PROTOCOL_VERSION,
-        "port": port,
-        "pid": os.getpid(),
-        "build_version": __version__,
-    }
-    print("AIVS_READY " + json.dumps(ready, separators=(",", ":")), flush=True)
     parent_task = asyncio.create_task(_watch_parent(server, settings.parent_pid))
     shutdown_task = asyncio.create_task(_watch_shutdown(server, app.state.core.shutdown_event))
     try:
@@ -126,6 +130,15 @@ async def run(settings: Settings) -> None:
         parent_task.cancel()
         shutdown_task.cancel()
         await asyncio.gather(parent_task, shutdown_task, return_exceptions=True)
+        if previous_ready_file is None:
+            os.environ.pop("AIVS_READY_FILE", None)
+        else:
+            os.environ["AIVS_READY_FILE"] = previous_ready_file
+        if previous_bound_port is None:
+            os.environ.pop("AIVS_BOUND_PORT", None)
+        else:
+            os.environ["AIVS_BOUND_PORT"] = previous_bound_port
+        sock.close()
 
 
 def main() -> None:

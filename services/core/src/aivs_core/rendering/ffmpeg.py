@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import asyncio
-import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ..media.process import process_group_kwargs, terminate_process_tree
 from ..media.windows_job import WindowsKillJob
 from ..performance import measured
 from ..projects import DomainError
@@ -15,6 +15,7 @@ from .plan import ACTIVE_TRANSITION_RENDER_STATUS, OPENFILM_MOVE_PRESET_STATUS
 # 段 RSS ≈ 4.9GiB（未压缩帧驻留）；预算取 2GiB——1080p 下约 22s 段长，
 # 540p 预览下约 89s。超出即显式失败（RENDER_REVERSE_TOO_LONG）。
 REVERSE_MEMORY_BUDGET_BYTES = 2 * (1 << 30)
+TIMELINE_RENDER_STALL_SECONDS = 120.0
 
 
 def _transition_tail_us(segment: dict[str, Any]) -> int:
@@ -131,12 +132,16 @@ def _keyframe_animation_filters(
         # 整段 fade in（从 0）。中间帧的复杂曲线为已知限制：模型保留完整
         # 帧列表，UI 数值仍按插值显示，渲染统一为线性整体渐变。
         frames = keyframes["opacity"]["frames"]
-        clauses.append(f"[{current}]format=yuva420p[{current}y]")
-        fade_target = f"{base_label}_ko{step}"
-        clauses.append(
-            f"[{current}y]fade=alpha=1:st=0.000000:d={_seconds(frames[-1]['t_us'])}[{fade_target}]"
-        )
-        current = fade_target
+        duration_us = int(frames[-1]["t_us"])
+        if duration_us > 0:
+            direction = "out" if float(frames[-1]["v"]) < float(frames[0]["v"]) else "in"
+            clauses.append(f"[{current}]format=yuva420p[{current}y]")
+            fade_target = f"{base_label}_ko{step}"
+            clauses.append(
+                f"[{current}y]fade=alpha=1:t={direction}:st=0.000000:"
+                f"d={_seconds(duration_us)}[{fade_target}]"
+            )
+            current = fade_target
         _ = black_input_index  # opacity 不需要黑底输入
     if position is not None:
         x_expr, y_expr = position
@@ -333,15 +338,25 @@ def build_timeline_args(
     # ≈ 4.9GiB——FFmpeg 滤镜缓存未压缩帧）。超出预算的倒放段显式失败
     # （RENDER_REVERSE_TOO_LONG），不伪装成可完成的长任务；分块倒放
     # （C23 实验项）未实施，见 docs/specs/preview-and-rendering.md §4.2。
-    for segment in segments:
+    for segment, probe in zip(segments, segment_probes, strict=True):
         if (
             segment["asset_kind"] == "video"
             and segment.get("reverse_playback")
             and not segment.get("track_hidden", False)
         ):
             source_us = max(int(segment["source_end_us"]) - int(segment["source_start_us"]), 0)
-            frames = source_us / 1_000_000 * fps
-            est_bytes = frames * width * height * 1.5  # yuv420p 未压缩帧
+            source_video = (probe.get("video_streams") or [{}])[0]
+            source_width = int(source_video.get("width") or width)
+            source_height = int(source_video.get("height") or height)
+            source_fps_num = int(source_video.get("avg_frame_rate_num") or 0)
+            source_fps_den = int(source_video.get("avg_frame_rate_den") or 0)
+            source_fps = (
+                source_fps_num / source_fps_den
+                if source_fps_num > 0 and source_fps_den > 0
+                else fps
+            )
+            frames = source_us / 1_000_000 * source_fps
+            est_bytes = frames * source_width * source_height * 1.5  # source yuv420p frame budget
             if est_bytes > REVERSE_MEMORY_BUDGET_BYTES:
                 raise DomainError(
                     "RENDER_REVERSE_TOO_LONG",
@@ -1222,11 +1237,14 @@ def _pip_overlay_chain(
         )
         align_label = op_label
     if keyframes and "opacity" in keyframes:
-        d_us = int(keyframes["opacity"]["frames"][-1]["t_us"])
+        frames = keyframes["opacity"]["frames"]
+        d_us = int(frames[-1]["t_us"])
         if d_us > 0:
             kop_label = f"{label}kop"
+            direction = "out" if float(frames[-1]["v"]) < float(frames[0]["v"]) else "in"
             alpha_clause.append(
-                f"[{align_label}]format=rgba,fade=alpha=1:st=0.000000:d={_seconds(d_us)}[{kop_label}]"
+                f"[{align_label}]format=rgba,fade=alpha=1:t={direction}:st=0.000000:"
+                f"d={_seconds(d_us)}[{kop_label}]"
             )
             align_label = kop_label
     picture_fade_in = max(int(segment.get("picture_fade_in_us") or 0), 0)
@@ -1285,8 +1303,6 @@ async def run_timeline_render(
     progress: Callable[[float], None],
     worker_pid: Callable[[int | None], None],
 ) -> None:
-    creationflags = getattr(asyncio.subprocess, "CREATE_NO_WINDOW", 0)
-    creationflags |= getattr(asyncio.subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     process = await asyncio.create_subprocess_exec(
         str(ffmpeg),
         *args,
@@ -1294,7 +1310,7 @@ async def run_timeline_render(
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        creationflags=creationflags,
+        **process_group_kwargs(),
     )
     try:
         kill_job = WindowsKillJob.attach(process.pid)
@@ -1302,8 +1318,13 @@ async def run_timeline_render(
         await terminate_process_tree(process)
         raise RuntimeError(f"RENDER_FAILED: unable to isolate FFmpeg: {exc}") from exc
     worker_pid(process.pid)
+    loop = asyncio.get_running_loop()
+    last_progress = loop.time()
+    stall_limit = TIMELINE_RENDER_STALL_SECONDS
+    stderr_ring = _StderrRing(32 * 1024)
 
     async def read_progress() -> None:
+        nonlocal last_progress
         assert process.stdout is not None
         async for raw in process.stdout:
             line = raw.decode("utf-8", errors="replace").strip()
@@ -1312,23 +1333,38 @@ async def run_timeline_render(
                     value = int(line.split("=", 1)[1])
                 except ValueError:
                     continue
+                last_progress = loop.time()
                 progress(min(max(value / expected_us, 0), 0.99) if expected_us else 0)
+
+    async def read_stderr() -> None:
+        assert process.stderr is not None
+        async for raw in process.stderr:
+            stderr_ring.append(raw)
 
     progress_task = asyncio.create_task(read_progress())
     assert process.stderr is not None
-    stderr_task = asyncio.create_task(process.stderr.read())
+    stderr_task = asyncio.create_task(read_stderr())
+    wait_task = asyncio.create_task(process.wait())
     try:
         while process.returncode is None:
             if cancel_event.is_set():
-                await terminate_process_tree(process)
+                await terminate_process_tree(process, kill_job=kill_job)
                 raise RuntimeError("JOB_CANCELLED")
+            if loop.time() - last_progress > stall_limit:
+                await terminate_process_tree(process, kill_job=kill_job)
+                raise RuntimeError(
+                    f"RENDER_STALL_TIMEOUT: no FFmpeg progress; {stderr_ring.tail(1000)}"
+                )
             try:
-                await asyncio.wait_for(asyncio.shield(process.wait()), timeout=0.05)
+                await asyncio.wait_for(asyncio.shield(wait_task), timeout=0.05)
             except TimeoutError:
                 pass
+        await wait_task
         await progress_task
-        stderr = (await stderr_task).decode("utf-8", errors="replace")[-32768:]
+        await stderr_task
     finally:
+        if process.returncode is None:
+            await terminate_process_tree(process, kill_job=kill_job)
         worker_pid(None)
         if kill_job is not None:
             kill_job.close()
@@ -1336,34 +1372,11 @@ async def run_timeline_render(
             progress_task.cancel()
         if not stderr_task.done():
             stderr_task.cancel()
+        await asyncio.gather(progress_task, stderr_task, wait_task, return_exceptions=True)
     if cancel_event.is_set():
         raise RuntimeError("JOB_CANCELLED")
     if process.returncode != 0:
-        raise RuntimeError(f"RENDER_FAILED: {stderr[-1000:]}")
-
-
-async def terminate_process_tree(process: asyncio.subprocess.Process) -> None:
-    if process.returncode is not None:
-        return
-    if os.name == "nt":
-        killer = await asyncio.create_subprocess_exec(
-            "taskkill",
-            "/PID",
-            str(process.pid),
-            "/T",
-            "/F",
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
-            creationflags=getattr(asyncio.subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        await killer.wait()
-    else:
-        process.kill()
-    try:
-        await asyncio.wait_for(process.wait(), timeout=5)
-    except TimeoutError:
-        process.kill()
-        await process.wait()
+        raise RuntimeError(f"RENDER_FAILED: {stderr_ring.tail(1000)}")
 
 
 @measured("validate_decode")
@@ -1396,15 +1409,13 @@ async def decode_validate(
         "null",
         "-",
     ]
-    creationflags = getattr(asyncio.subprocess, "CREATE_NO_WINDOW", 0)
-    creationflags |= getattr(asyncio.subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     process = await asyncio.create_subprocess_exec(
         str(ffmpeg),
         *args,
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        creationflags=creationflags,
+        **process_group_kwargs(),
     )
     try:
         kill_job = WindowsKillJob.attach(process.pid)
@@ -1441,31 +1452,40 @@ async def decode_validate(
 
         progress_task = asyncio.create_task(read_progress())
         stderr_task = asyncio.create_task(read_stderr())
+        wait_task = asyncio.create_task(process.wait())
         try:
             while process.returncode is None:
                 if cancel_event is not None and cancel_event.is_set():
                     cancelled = True
-                    await terminate_process_tree(process)
+                    await terminate_process_tree(process, kill_job=kill_job)
                     break
                 now = asyncio.get_running_loop().time()
                 if now - last_progress > stall_limit or now - started > absolute_limit:
-                    await terminate_process_tree(process)
+                    await terminate_process_tree(process, kill_job=kill_job)
                     raise RuntimeError(
                         "RENDER_VALIDATION_TIMEOUT: "
                         + ("no decode progress" if now - last_progress > stall_limit
                            else "absolute validation limit exceeded")
                     )
                 try:
-                    await asyncio.wait_for(asyncio.shield(process.wait()), timeout=0.05)
+                    await asyncio.wait_for(asyncio.shield(wait_task), timeout=0.05)
                 except TimeoutError:
                     pass
+            await wait_task
             await progress_task
             await stderr_task
         finally:
+            if process.returncode is None:
+                await terminate_process_tree(process, kill_job=kill_job)
             if not progress_task.done():
                 progress_task.cancel()
             if not stderr_task.done():
                 stderr_task.cancel()
+            if not wait_task.done():
+                wait_task.cancel()
+            await asyncio.gather(
+                progress_task, stderr_task, wait_task, return_exceptions=True
+            )
     finally:
         if kill_job is not None:
             kill_job.close()
