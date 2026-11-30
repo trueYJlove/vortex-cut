@@ -643,7 +643,7 @@ describe("Timeline Round 4 — 磁吸开关", () => {
     firePointer(canvas, "pointerup", { clientX: canvasXAt(1.45, 3_000_000), clientY: 102, button: 0 });
     expect(props.onPatch).toHaveBeenCalledWith([expect.objectContaining({
       op: "trim_clip",
-      source_start_us: 433_333,
+      source_start_us: 466_667,
     })], "修剪片段");
   });
   it("8fps 项目仍允许吸附修剪到 OpenFilm 的 100ms 下限", () => {

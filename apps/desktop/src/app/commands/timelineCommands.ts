@@ -15,6 +15,8 @@ import type {
   TimelineCutPayload,
   TimelineDeletePayload,
   TimelineImportCaptionsPayload,
+  TimelineApplyProposalPayload,
+  TimelineSaveDraftPayload,
   TimelinePatchPayload,
   TimelinePastePayload,
   TimelineRevisionStepPayload,
@@ -136,7 +138,9 @@ export const timelineCreateCommand: CommandDefinition<TimelineCreatePayload, { p
     },
     additionalProperties: false,
   },
-  disabledReason: ctx => (ctx.project ? (ctx.timeline ? "时间线已存在" : undefined) : "需要项目"),
+  disabledReason: ctx => (ctx.project
+    ? (ctx.timeline?.project_id === ctx.project.project_id ? "时间线已存在" : undefined)
+    : "需要项目"),
   async execute(ctx, payload) {
     if (!ctx.project) return fail("timeline.create", "PROJECT_REQUIRED", "需要项目");
     const projectId = ctx.project.project_id;
@@ -297,6 +301,7 @@ function snapshotVisualClips(ctx: CommandRuntimeContext, clips: TimelineClip[]):
     .map(item => ({
       asset_id: item.asset_id,
       asset_kind: item.asset_kind as "video" | "image",
+      duration_us: item.timeline_end_us - item.timeline_start_us,
       source_start_us: item.source_start_us,
       source_end_us: item.source_end_us,
       speed_milli: item.speed_milli ?? 1000,
@@ -354,13 +359,13 @@ export const timelineCutCommand: CommandDefinition<TimelineCutPayload, { count: 
   disabledReason: (ctx, payload) => {
     if (!ctx.timeline) return "需要时间线";
     const targetClips = resolveTargetClips(ctx, payload?.clipIds);
-    if (targetClips.length === 0 && !ctx.selectedCaption) return "请先选择要剪切的片段";
+    if (targetClips.length === 0) return "请先选择要剪切的片段";
     return undefined;
   },
   async execute(ctx, payload) {
     if (!ctx.timeline) return fail("timeline.cut", "TIMELINE_REQUIRED", "需要时间线");
     const targetClips = resolveTargetClips(ctx, payload?.clipIds);
-    if (targetClips.length === 0 && !ctx.selectedCaption) {
+    if (targetClips.length === 0) {
       return fail("timeline.cut", "SELECTION_EMPTY", "请先选择要剪切的片段");
     }
     if (targetClips.some(item => item.link_group_id)) {
@@ -437,13 +442,14 @@ export const timelinePasteCommand: CommandDefinition<TimelinePastePayload, { cou
       asset_id: snapshot.asset_id,
       at_index: cursor++,
       ...(snapshot.asset_kind === "image"
-        ? { duration_us: 3_000_000 }
+        ? { duration_us: snapshot.duration_us }
         : {
             source_start_us: snapshot.source_start_us ?? undefined,
             source_end_us: snapshot.source_end_us ?? undefined,
             speed_milli: snapshot.speed_milli !== 1000 ? snapshot.speed_milli : undefined,
             reverse_playback: snapshot.reverse_playback || undefined,
           }),
+      layout: snapshot.layout,
     }));
     const res = await executeTimelinePatch(ctx, { operations, summary: "粘贴片段" });
     if (!res.ok) return { ...res, command: "timeline.paste" };
@@ -639,6 +645,136 @@ export const timelineImportCaptionsCommand: CommandDefinition<TimelineImportCapt
   },
 };
 
+export const timelineSaveDraftCommand: CommandDefinition<TimelineSaveDraftPayload, { saved: true }> = {
+  id: "timeline.saveDraft",
+  label: "保存时间线草稿",
+  description: "将当前编辑中的 TimelineDocument 保存为可恢复草稿。",
+  scopes: ["timeline"],
+  mcpExpose: false,
+  inputSchema: {
+    type: "object",
+    properties: {
+      baseRevisionId: { type: "string", description: "草稿所基于的正式 Revision ID" },
+      document: { type: "object", description: "完整可序列化 TimelineDocument" },
+    },
+    required: ["baseRevisionId", "document"],
+    additionalProperties: false,
+  },
+  disabledReason: ctx => (ctx.project && ctx.timeline ? undefined : "需要项目和时间线"),
+  async execute(ctx, payload) {
+    if (!ctx.project) return fail("timeline.saveDraft", "PROJECT_REQUIRED", "需要项目");
+    if (!ctx.timeline) return fail("timeline.saveDraft", "TIMELINE_REQUIRED", "需要时间线");
+    const projectId = ctx.project.project_id;
+    if (payload.document.project_id !== projectId || !payload.baseRevisionId.trim()) {
+      return fail("timeline.saveDraft", "INVALID_PAYLOAD", "草稿项目或基线无效");
+    }
+    ctx.setSaveState("保存中");
+    try {
+      await window.desktop.saveTimelineDraft({
+        project_id: projectId,
+        draft: { schema_version: 1, base_revision_id: payload.baseRevisionId as never, document: payload.document },
+      });
+      if (!ctx.isCurrentProject(projectId)) return fail("timeline.saveDraft", "CANCELLED", "项目已切换");
+      ctx.setSaveState("已保存");
+      return { ok: true, command: "timeline.saveDraft", data: { saved: true } };
+    } catch (error) {
+      if (ctx.isCurrentProject(projectId) && errorCode(error).includes("DRAFT_CONFLICT")) {
+        await ctx.handleConflict(error);
+        ctx.setSaveState("已保存");
+        return fail("timeline.saveDraft", "CONFLICT", "草稿基线已变化，已丢弃过期草稿", true);
+      }
+      const message = safeErrorMessage(error, "时间线保存失败，请刷新后重试。");
+      if (ctx.isCurrentProject(projectId)) {
+        ctx.setSaveState("保存失败");
+        ctx.showNotice(message);
+      }
+      return fail("timeline.saveDraft", "EXECUTION_FAILED", message);
+    }
+  },
+};
+
+export const timelineRestoreDraftCommand: CommandDefinition<Record<string, never>, { restored: true }> = {
+  id: "timeline.restoreDraft",
+  label: "恢复时间线草稿",
+  description: "恢复当前项目上次保存且基线未冲突的时间线草稿。",
+  scopes: ["timeline"],
+  group: "时间线",
+  mcpExpose: false,
+  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  disabledReason: ctx => (ctx.timeline?.draft && !ctx.timeline.draft.conflict ? undefined : "没有可恢复的时间线草稿"),
+  execute(ctx) {
+    if (!ctx.restoreTimelineDraft()) return fail("timeline.restoreDraft", "DRAFT_PRESENT", "没有可恢复的时间线草稿");
+    return { ok: true, command: "timeline.restoreDraft", data: { restored: true } };
+  },
+};
+
+export const timelineDiscardDraftCommand: CommandDefinition<Record<string, never>, { discarded: true }> = {
+  id: "timeline.discardDraft",
+  label: "丢弃时间线草稿",
+  description: "删除当前项目的临时草稿并恢复到正式 Revision。",
+  scopes: ["timeline"],
+  group: "时间线",
+  mcpExpose: false,
+  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  disabledReason: ctx => (ctx.project && ctx.timeline?.draft ? undefined : "没有可丢弃的时间线草稿"),
+  async execute(ctx) {
+    if (!ctx.project) return fail("timeline.discardDraft", "PROJECT_REQUIRED", "需要项目");
+    if (!ctx.timeline?.draft) return fail("timeline.discardDraft", "DRAFT_PRESENT", "没有可丢弃的时间线草稿");
+    const projectId = ctx.project.project_id;
+    try {
+      await window.desktop.deleteTimelineDraft(projectId);
+      if (!ctx.isCurrentProject(projectId)) return fail("timeline.discardDraft", "CANCELLED", "项目已切换");
+      ctx.clearPendingDraft();
+      ctx.acceptState({ ...ctx.timeline, draft: null });
+      ctx.setSaveState("已保存");
+      return { ok: true, command: "timeline.discardDraft", data: { discarded: true } };
+    } catch (error) {
+      return fail("timeline.discardDraft", "EXECUTION_FAILED", safeErrorMessage(error, "丢弃草稿失败"));
+    }
+  },
+};
+
+export const timelineApplyProposalCommand: CommandDefinition<TimelineApplyProposalPayload, { revisionId: string }> = {
+  id: "timeline.applyProposal",
+  label: "应用 AI 修改提案",
+  description: "以当前时间线为基线应用已校验的 AI 修改提案。",
+  scopes: ["timeline", "ai"],
+  mcpExpose: false,
+  inputSchema: {
+    type: "object",
+    properties: {
+      proposalId: { type: "string", description: "TimelinePatchProposal ID" },
+      baseRevisionId: { type: "string", description: "提案基线 Revision ID" },
+      proposedDocumentSha256: { type: "string", description: "提案文档 SHA-256" },
+    },
+    required: ["proposalId", "baseRevisionId", "proposedDocumentSha256"],
+    additionalProperties: false,
+  },
+  disabledReason: ctx => (ctx.project && ctx.timeline ? undefined : "需要项目和时间线"),
+  async execute(ctx, payload) {
+    if (!ctx.project) return fail("timeline.applyProposal", "PROJECT_REQUIRED", "需要项目");
+    if (!ctx.timeline) return fail("timeline.applyProposal", "TIMELINE_REQUIRED", "需要时间线");
+    const projectId = ctx.project.project_id;
+    try {
+      const next = await window.desktop.applyTimelinePatchProposal({
+        project_id: projectId,
+        proposal_id: payload.proposalId as never,
+        base_revision_id: payload.baseRevisionId as never,
+        proposed_document_sha256: payload.proposedDocumentSha256,
+      });
+      if (!ctx.isCurrentProject(projectId)) return fail("timeline.applyProposal", "CANCELLED", "项目已切换");
+      ctx.clearPendingDraft();
+      ctx.acceptState(next);
+      ctx.showNotice("AI 修改已应用为新的正式 Revision；旧权威预览已过期。", "success");
+      return { ok: true, command: "timeline.applyProposal", data: { revisionId: next.current_revision.timeline_revision_id } };
+    } catch (error) {
+      if (ctx.isCurrentProject(projectId)) await ctx.handleConflict(error);
+      const conflict = isTimelineConflictError(error);
+      return fail("timeline.applyProposal", conflict ? "CONFLICT" : "EXECUTION_FAILED", safeErrorMessage(error, "应用时间线提案失败"), conflict);
+    }
+  },
+};
+
 export const timelineDurationLimit = duration;
 
 export const timelineCommands = [
@@ -653,4 +789,8 @@ export const timelineCommands = [
   timelineDeleteCommand,
   timelineAddCaptionCommand,
   timelineImportCaptionsCommand,
+  timelineSaveDraftCommand,
+  timelineRestoreDraftCommand,
+  timelineDiscardDraftCommand,
+  timelineApplyProposalCommand,
 ] as const;

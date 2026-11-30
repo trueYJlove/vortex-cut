@@ -287,7 +287,7 @@ export function createRuntimeManager({
         manifestDir: join(resourcesPath, "model-manifests"),
         buildVersion: app.getVersion(),
         adminToken,
-        launchEvidencePath: process.env.AIVS_E2E_SIDECAR_ARGV_EVIDENCE,
+        launchEvidencePath: app.isPackaged ? undefined : process.env.AIVS_E2E_SIDECAR_ARGV_EVIDENCE,
         enableImageProviderNetwork: process.env.AIVS_ENABLE_IMAGE_PROVIDER_NETWORK === "true",
         // DESK-2：设置持久化的代理模式/地址随 sidecar 启动传入（Core 启动时解析
         // 一次，运行中不热生效——生效语义 = 重启内核，规划门 §5 裁决①）。

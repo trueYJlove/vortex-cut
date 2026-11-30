@@ -1,6 +1,7 @@
 import { app, ipcMain, screen } from "electron";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { realpath } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve, win32 } from "node:path";
 import type { RestrictedMediaRegistry } from "../restricted-media.js";
 
 /**
@@ -42,21 +43,48 @@ export interface ProbeIpcHandle {
   noteRenderGone: () => void;
 }
 
-export function resolveProbeArtifactTarget(evidenceDir: string, relPathValue: unknown): string {
+export async function resolveProbeArtifactTarget(evidenceDir: string, relPathValue: unknown): Promise<string> {
   if (
     typeof relPathValue !== "string"
     || relPathValue.length === 0
-    || relPathValue.includes("..")
+    || /[\0-\x1f\x7f]/.test(relPathValue)
+    || relPathValue.includes(":")
+    || relPathValue.split(/[\\/]/).includes("..")
     || relPathValue.startsWith("/")
     || relPathValue.startsWith("\\")
     || isAbsolute(relPathValue)
+    || win32.isAbsolute(relPathValue)
   ) {
     throw new Error("Invalid artifact path");
   }
-  const target = resolve(evidenceDir, relPathValue);
-  const rel = relative(evidenceDir, target);
+  let realEvidenceDir: string;
+  try { realEvidenceDir = await realpath(evidenceDir); }
+  catch { throw new Error("Invalid evidence directory"); }
+  const target = resolve(realEvidenceDir, relPathValue);
+  const rel = relative(realEvidenceDir, target);
   if (!rel || rel === "." || rel.startsWith("..") || isAbsolute(rel)) {
     throw new Error("Artifact path escapes evidence dir");
+  }
+
+  // Resolve the closest existing target/parent so an in-tree symlink cannot
+  // redirect writes to an arbitrary location. Missing leaf directories are
+  // created only after this lexical and realpath containment check.
+  let existing = target;
+  while (true) {
+    try {
+      const actual = await realpath(existing);
+      if (actual === realEvidenceDir) break;
+      const actualRelative = relative(realEvidenceDir, actual);
+      if (!actualRelative || actualRelative === "." || actualRelative.startsWith("..") || isAbsolute(actualRelative)) {
+        throw new Error("Artifact path escapes evidence dir");
+      }
+      break;
+    } catch (error) {
+      if (error instanceof Error && error.message === "Artifact path escapes evidence dir") throw error;
+      const parent = dirname(existing);
+      if (parent === existing) throw new Error("Invalid artifact path");
+      existing = parent;
+    }
   }
   return target;
 }
@@ -101,9 +129,12 @@ export function registerProbeIpc(deps: { registry: RestrictedMediaRegistry }): P
     }
     return deps.registry.issue(entityIdValue, "asset");
   });
-  ipcMain.handle("probe:write-artifact", (_event, relPathValue: unknown, content: unknown) => {
-    const target = resolveProbeArtifactTarget(evidenceDir, relPathValue);
-    mkdirSync(join(target, ".."), { recursive: true });
+  ipcMain.handle("probe:write-artifact", async (_event, relPathValue: unknown, content: unknown) => {
+    const target = await resolveProbeArtifactTarget(evidenceDir, relPathValue);
+    mkdirSync(dirname(target), { recursive: true });
+    // Re-resolve after creating parents to catch symlinks that appeared during
+    // directory creation before any artifact bytes are written.
+    await resolveProbeArtifactTarget(evidenceDir, relPathValue);
     if (typeof content === "string") {
       writeFileSync(target, content, "utf8");
     } else if (content && typeof content === "object" && typeof (content as { base64?: unknown }).base64 === "string") {

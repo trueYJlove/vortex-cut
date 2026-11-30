@@ -30,6 +30,7 @@ import {
   parseKeyframeGenerationStatus,
   parseAssetFrameTagsSummary
 } from "@aivideo/contracts";
+import { rendererSafe } from "./shared.js";
 
 type RequestInitLike = { method?: string; body?: string };
 type IpcHandle = (channel: string, listener: (_event: unknown, input?: unknown) => Promise<unknown> | unknown) => void;
@@ -42,18 +43,8 @@ export interface AiEditingAnalysisIpcDependencies {
 const API_PREFIX = "/api/v1";
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const SHA256 = /^sha256:[a-f0-9]{64}$/;
-const rendererSensitiveKeys = new Set([
-  "path", "uri", "root_dir", "database", "database_path", "admin_token", "ui_token", "token", "authorization",
-  "installed_path", "install_dir", "source_file", "model_path", "model_dir", "runtime_dir", "ready_file",
-  "api_key", "secret", "prompt", "raw_response", "instruction", "payload", "http_body", "request_body", "system_message"
-]);
-
 export function stage2bRendererSafe(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(stage2bRendererSafe);
-  if (!value || typeof value !== "object") return value;
-  const result: Record<string, unknown> = {};
-  for (const [key, item] of Object.entries(value)) if (!rendererSensitiveKeys.has(key.toLowerCase())) result[key] = stage2bRendererSafe(item);
-  return result;
+  return rendererSafe(value);
 }
 
 /**
@@ -62,14 +53,7 @@ export function stage2bRendererSafe(value: unknown): unknown {
  * 裁剪，provider 响应正文（error_json 展开后的 message 等）不受豁免。
  */
 export function stage2bRendererSafeAllowInstruction(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(stage2bRendererSafeAllowInstruction);
-  if (!value || typeof value !== "object") return value;
-  const result: Record<string, unknown> = {};
-  for (const [key, item] of Object.entries(value)) {
-    const lowered = key.toLowerCase();
-    if (lowered === "instruction" || !rendererSensitiveKeys.has(lowered)) result[key] = stage2bRendererSafeAllowInstruction(item);
-  }
-  return result;
+  return rendererSafe(value, { allowKeys: ["instruction"] });
 }
 
 function record(value: unknown, keys: readonly string[], name: string): Record<string, unknown> {

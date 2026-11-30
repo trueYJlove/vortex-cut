@@ -161,6 +161,7 @@ export function buildDesktopApi(
   const base: DesktopApi = {
     // SystemPreloadApi
     getRuntime: vi.fn().mockResolvedValue({ protocol_version: 1, status: "ready" }),
+    onRuntimeError: vi.fn().mockReturnValue(() => undefined),
     updateEditorLoad: vi.fn().mockResolvedValue({ status: "ok" }),
     setWindowTheme: vi.fn().mockResolvedValue({ status: "ok" }),
     // 播放设置：默认开代理 + 自动档位。App 在挂载时读取它来决定是否登记代理作业，
@@ -206,6 +207,8 @@ export function buildDesktopApi(
     listJobs: vi.fn().mockResolvedValue({ items: options.jobs ?? [], next_cursor: null }),
     createJob: vi.fn(),
     getJob: vi.fn(),
+    getRecipe: vi.fn(),
+    getCandidatePlan: vi.fn(),
     cancelJob: vi.fn().mockImplementation(async (jobId: string) => ({ ...createdJob, job_id: jobId, status: "cancelled" })),
     deleteJob: vi.fn().mockResolvedValue(undefined),
     subscribeJob: vi.fn().mockReturnValue(() => undefined),

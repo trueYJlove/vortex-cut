@@ -98,9 +98,28 @@ describe("W1 DEFECT-4K60-SEEK：seek 失败落定不外抛", () => {
 
   it("回归：被更新的 seek 取代（epoch 失配）→ -1、不写错误", async () => {
     const { session, compositor } = await readySession();
+    const decode = ScriptedWorker.instances[1]!;
     decodeAndUploadReplies(compositor);
+    const normalPost = decode.postMessage.bind(decode);
+    let firstDecodeId: number | null = null;
+    decode.postMessage = (message: any) => {
+      if (message.type === "decode" && firstDecodeId === null) {
+        firstDecodeId = message.id;
+        decode.messages.push(message);
+        return;
+      }
+      if (message.type === "cancel" && message.id === firstDecodeId) {
+        decode.messages.push(message);
+        queueMicrotask(() => decode.reply({ type: "error", id: message.id, message: "DECODE_CANCELLED: stale seek" }));
+        return;
+      }
+      normalPost(message);
+    };
     const first = session.seekToFrame(10);
+    await vi.waitFor(() => expect(firstDecodeId).not.toBeNull());
     const second = session.seekToFrame(20);
+    expect(decode.messages.some(message => message.type === "flush-queue")).toBe(true);
+    expect(decode.messages.some(message => message.type === "cancel")).toBe(true);
     expect(await first).toBe(-1);
     expect(await second).toBe(20);
     expect(session.metrics().last_error).toBeNull();

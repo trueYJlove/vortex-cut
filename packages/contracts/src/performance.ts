@@ -518,14 +518,14 @@ function recordRows(value: unknown): value is Array<Record<string, unknown>> {
 }
 
 export function isPreviewIrV2ManifestInput(value: unknown): value is PreviewIrV2ManifestInput {
-  if (!record(value) || !only(value, ["project_id", "timeline_revision_id", "output_ratio"])) return false;
+  if (!record(value) || !optionalOnly(value, ["project_id"], ["timeline_revision_id", "output_ratio"])) return false;
   return id(value.project_id)
     && (value.timeline_revision_id === undefined || value.timeline_revision_id === null || id(value.timeline_revision_id))
     && (value.output_ratio === undefined || (typeof value.output_ratio === "string" && RATIO.test(value.output_ratio)));
 }
 
 export function isPreviewIrV2WindowInput(value: unknown): value is PreviewIrV2WindowInput {
-  if (!record(value) || !only(value, ["project_id", "start_frame", "frame_count", "timeline_revision_id", "output_ratio"])) return false;
+  if (!record(value) || !optionalOnly(value, ["project_id", "start_frame", "frame_count"], ["timeline_revision_id", "output_ratio"])) return false;
   return id(value.project_id)
     && integer(value.start_frame, 0, Number.MAX_SAFE_INTEGER)
     && integer(value.frame_count, 1, PREVIEW_IR_V2_MAX_WINDOW_FRAMES)
@@ -633,6 +633,8 @@ export interface DecodeFramesRequest {
   /** 合成 fps（number，承载 23.976/29.97） */
   fps: number;
   pixel_format: "nv12";
+  /** Short-lived Main-issued aivideo media ticket bound to the requested asset. */
+  ticket_ref: string;
 }
 
 export interface DecodeFramesMeta {
@@ -644,7 +646,7 @@ export interface DecodeFramesMeta {
 }
 
 export function isDecodeFramesRequest(value: unknown): value is DecodeFramesRequest {
-  if (!record(value) || !only(value, ["frame_numbers", "fps", "pixel_format"])) return false;
+  if (!record(value) || !only(value, ["frame_numbers", "fps", "pixel_format", "ticket_ref"])) return false;
   return Array.isArray(value.frame_numbers)
     && value.frame_numbers.length > 0
     && value.frame_numbers.length <= MAX_DECODE_FRAMES_PER_REQUEST
@@ -652,7 +654,9 @@ export function isDecodeFramesRequest(value: unknown): value is DecodeFramesRequ
     && typeof value.fps === "number"
     && Number.isFinite(value.fps)
     && (value.fps as number) > 0
-    && value.pixel_format === "nv12";
+    && value.pixel_format === "nv12"
+    && typeof value.ticket_ref === "string"
+    && /^aivideo:\/\/media\/[A-Za-z0-9_-]{32,128}$/.test(value.ticket_ref);
 }
 
 export const parseDecodeFramesRequest = (value: unknown): DecodeFramesRequest =>

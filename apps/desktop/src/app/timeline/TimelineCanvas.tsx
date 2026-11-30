@@ -162,6 +162,8 @@ import {
   computeActiveTransitionRects,
   TRACK_VIEW_PAD,
   dragEdgeAutoScrollStep,
+  snapTimeToFrame,
+  stepTimeByFrames,
   hitTestClips,
   scrollBounds,
   snapCandidates,
@@ -208,10 +210,7 @@ const createTimelineClipId = (): TimelineClipId => {
 };
 
 const snapUsToFrame = (us: number, fpsNum: number, fpsDen: number) => {
-  const safeNum = Number.isFinite(fpsNum) && fpsNum > 0 ? fpsNum : 30;
-  const safeDen = Number.isFinite(fpsDen) && fpsDen > 0 ? fpsDen : 1;
-  const frame = Math.round((us * safeNum) / (1_000_000 * safeDen));
-  return Math.max(0, Math.round((frame * 1_000_000 * safeDen) / safeNum));
+  return snapTimeToFrame(us, fpsNum, fpsDen);
 };
 
 /** 时间线总时长 = 所有片段最大终点（自由定位下允许空隙，列表末尾未必最晚）。 */
@@ -823,7 +822,7 @@ export function TimelinePanel({
   const fpsNum = document?.canvas?.fps_num && document?.canvas?.fps_den ? document.canvas.fps_num : 30;
   const fpsDen = document?.canvas?.fps_num && document?.canvas?.fps_den ? document.canvas.fps_den : 1;
   const frameRate = fpsNum / fpsDen;
-  const frameUs = Math.max(1, 1_000_000 * fpsDen / fpsNum);
+  const frameUs = Math.max(1, Math.round(1_000_000 * fpsDen / fpsNum));
   // Preserve OpenFilm's absolute time scale when content duration changes; on
   // viewport resize the same relative zoom naturally scales with the width.
   // The canvas starts after the 132/28/12px track head; only its 51px cover rail
@@ -1053,9 +1052,25 @@ export function TimelinePanel({
   /** 已解码 sprite 的权威库（跨 loader 换代存活）：loader 只是消费端，
    *  换代时由下面的 effect 把库里所有条目重新登记进去。 */
   const spriteStoreRef = useRef<Map<string, FilmstripSprite>>(new Map());
+  const spriteProjectIdRef = useRef<string | null>(document?.project_id ?? null);
   /** 当前 loader 的实时引用（装载链异步完成时用它投递，而非捕获启动时的实例）。 */
   const thumbnailLoaderRef = useRef<ThumbnailLoader | null>(null);
   useEffect(() => { thumbnailLoaderRef.current = thumbnailLoader; }, [thumbnailLoader]);
+  useEffect(() => {
+    const nextProjectId = document?.project_id ?? null;
+    if (spriteProjectIdRef.current === nextProjectId) return;
+    for (const cancel of spriteInflightRef.current.values()) cancel();
+    spriteInflightRef.current.clear();
+    for (const [assetId, entry] of spriteStoreRef.current) {
+      thumbnailLoaderRef.current?.disposeSprite(assetId);
+      entry.bitmap.close();
+    }
+    spriteStoreRef.current.clear();
+    spriteLoadedRef.current.clear();
+    spriteSkippedRef.current.clear();
+    thumbnailCache.current.clear();
+    spriteProjectIdRef.current = nextProjectId;
+  }, [document?.project_id]);
   useEffect(() => {
     if (!thumbnailLoader) return;
     const visualVideoAssetIds = new Set<string>(
@@ -1103,6 +1118,11 @@ export function TimelinePanel({
   useEffect(() => () => {
     for (const cancel of spriteInflightRef.current.values()) cancel();
     spriteInflightRef.current.clear();
+    for (const [assetId, entry] of spriteStoreRef.current) {
+      thumbnailLoaderRef.current?.disposeSprite(assetId);
+      entry.bitmap.close();
+    }
+    spriteStoreRef.current.clear();
   }, []);
 
   // sprite 库 → 当前 loader：loader 换代后把已解码的 sprite 重新登记进去
@@ -1182,10 +1202,13 @@ export function TimelinePanel({
             const img = new Image();
             img.src = frames[fi].url;
             img.onload = () => {
+              const sourceWidth = Math.max(2, img.naturalWidth || 96);
+              const sourceHeight = Math.max(2, img.naturalHeight || 54);
+              const scale = Math.min(1, THUMB_CELL_PX / sourceWidth, THUMB_CELL_PX / sourceHeight);
               const captured = window.document.createElement("canvas");
-              captured.width = Math.max(2, img.naturalWidth || 96);
-              captured.height = Math.max(2, img.naturalHeight || 54);
-              captured.getContext("2d")?.drawImage(img, 0, 0, captured.width, captured.height);
+              captured.width = Math.max(2, Math.round(sourceWidth * scale));
+              captured.height = Math.max(2, Math.round(sourceHeight * scale));
+              captured.getContext("2d")?.drawImage(img, 0, 0, sourceWidth, sourceHeight, 0, 0, captured.width, captured.height);
               cache.set(key, captured);
               cache.set(`${cachePrefix}:preview`, captured);
               pendingImageKeys.current.delete(`${key}:img`);
@@ -2973,8 +2996,13 @@ export function TimelinePanel({
       ? getAdvancedEditPlan(scrubMode, ids, deltaUs)
       : null;
   };
-  const canAdvancedNudge = (deltaUs: number) => Boolean(advancedNudgePlan(deltaUs)?.operations.length);
-  const nudge = (deltaUs: number) => {
+  const nudgeDeltaUs = (direction: number) => {
+    const anchorUs = selectedClip?.timeline_start_us ?? selectedClips[0]?.timeline_start_us ?? 0;
+    return stepTimeByFrames(anchorUs, direction, fpsNum, fpsDen) - anchorUs;
+  };
+  const canAdvancedNudge = (direction: number) => Boolean(advancedNudgePlan(nudgeDeltaUs(direction))?.operations.length);
+  const nudge = (direction: number) => {
+    const deltaUs = nudgeDeltaUs(direction);
     if (scrubMode === "roll" || scrubMode === "slip" || scrubMode === "slide") {
       const plan = advancedNudgePlan(deltaUs);
       if (!plan?.operations.length) {
@@ -3033,8 +3061,8 @@ export function TimelinePanel({
         {/* Frame nudge remains available through the keyboard/edit commands. OpenFilm's select/split toolbar has no
             duplicate nudge controls, so keep this row focused on its actual editing tools. */}
         {scrubMode !== "select" && scrubMode !== "split" ? <>
-          <IconButton label="向前微调一帧" title="向前微调一帧" disabled={!canAdvancedNudge(-frameUs)} onClick={() => nudge(-frameUs)}><ChevronLeft /></IconButton>
-          <IconButton label="向后微调一帧" title="向后微调一帧" disabled={!canAdvancedNudge(frameUs)} onClick={() => nudge(frameUs)}><ChevronRight /></IconButton>
+          <IconButton label="向前微调一帧" title="向前微调一帧" disabled={!canAdvancedNudge(-1)} onClick={() => nudge(-1)}><ChevronLeft /></IconButton>
+          <IconButton label="向后微调一帧" title="向后微调一帧" disabled={!canAdvancedNudge(1)} onClick={() => nudge(1)}><ChevronRight /></IconButton>
         </> : null}
         <IconButton label="添加标记" disabled={!document || totalUs <= 0}
           onClick={() => markerLaneRef.current?.addAtTime(clampRulerTime(activePlayheadStore.get()))}>

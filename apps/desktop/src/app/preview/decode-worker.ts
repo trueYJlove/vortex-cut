@@ -72,6 +72,7 @@ export class DecodeWorker {
   private readonly worker: Worker;
   private nextId = 0;
   private disposed = false;
+  private latestDecodeId: number | null = null;
   private refreshTicket: (() => Promise<string>) | null = null;
   private readonly pending = new Map<number, { resolve: (frame: VideoFrame) => void; reject: (error: Error) => void }>();
   /** B13-R：stats 往返的挂起（done 消息按 id=null 广播 → 单飞行限流）。 */
@@ -128,6 +129,7 @@ export class DecodeWorker {
       if (data.type === "frame" && data.id !== undefined) {
         const pending = this.pending.get(data.id);
         this.pending.delete(data.id);
+        if (this.latestDecodeId === data.id) this.latestDecodeId = null;
         const posted = this.postedAt.get(data.id);
         this.postedAt.delete(data.id);
         this.lastFrameInfo = {
@@ -178,6 +180,8 @@ export class DecodeWorker {
       } else if (data.type === "error" && data.id !== undefined) {
         const pending = this.pending.get(data.id);
         this.pending.delete(data.id);
+        this.postedAt.delete(data.id);
+        if (this.latestDecodeId === data.id) this.latestDecodeId = null;
         pending?.reject(new Error(data.message ?? "worker error"));
       }
   };
@@ -224,31 +228,64 @@ export class DecodeWorker {
     } catch (error) { instance.terminate(); throw error; }
   }
 
-  decode(frameN: number, fps: number): Promise<VideoFrame> {
+  decode(frameN: number, fps: number, signal?: AbortSignal): Promise<VideoFrame> {
     if (this.disposed) return Promise.reject(new Error("decode worker disposed"));
+    if (signal?.aborted) return Promise.reject(new DOMException("Decode aborted", "AbortError"));
     return new Promise((resolve, reject) => {
       const id = this.nextId++;
+      this.latestDecodeId = id;
+      let timeout: number;
+      const cleanup = () => {
+        window.clearTimeout(timeout);
+        signal?.removeEventListener("abort", abort);
+      };
+      const abort = () => {
+        const pending = this.pending.get(id);
+        if (!pending) return;
+        this.pending.delete(id);
+        this.postedAt.delete(id);
+        if (this.latestDecodeId === id) this.latestDecodeId = null;
+        try { this.worker.postMessage({ type: "cancel", id }); } catch { /* worker termination settles the request */ }
+        pending.reject(new DOMException("Decode aborted", "AbortError"));
+      };
       // 客户端兜底期限 = worker 看门狗（45s）+ 传播余量：worker 在处理请求时
       // 它的看门狗错误（类型化 message）是权威信号；客户端先到期会制造
       // "假超时"（主线程 GC/忙导致 postMessage 延迟、worker 其实健康），
       // 并被 maybeFallBackToFfmpeg 的 /timeout/ 正则误判 → 整输入永久降级
       // 到慢速 FFmpeg IPC 路径（2026-09-28 真机"丢帧不多但持续卡"的一环）。
-      const timeout = window.setTimeout(() => {
+      timeout = window.setTimeout(() => {
+        const pending = this.pending.get(id);
         this.pending.delete(id);
-        reject(new Error(`decode timeout for frame ${frameN}（worker 侧无匹配输出或长 GOP 冷启超时）`));
+        this.postedAt.delete(id);
+        if (this.latestDecodeId === id) this.latestDecodeId = null;
+        pending?.reject(new Error(`decode timeout for frame ${frameN}（worker 侧无匹配输出或长 GOP 冷启超时）`));
       }, 50_000);
       this.pending.set(id, {
-        resolve: frame => { window.clearTimeout(timeout); resolve(frame); },
-        reject: error => { window.clearTimeout(timeout); reject(error); },
+        resolve: frame => { cleanup(); resolve(frame); },
+        reject: error => { cleanup(); reject(error); },
       });
+      signal?.addEventListener("abort", abort, { once: true });
+      if (signal?.aborted) { abort(); return; }
       if (this.timingOn) this.postedAt.set(id, performance.now());
       try { this.worker.postMessage({ type: "decode", id, frameN, fps }); }
       catch (error) {
         this.postedAt.delete(id);
         this.pending.get(id)?.reject(error instanceof Error ? error : new Error(String(error)));
         this.pending.delete(id);
+        if (this.latestDecodeId === id) this.latestDecodeId = null;
       }
     });
+  }
+
+  /** 使当前 scrub 目标替代 worker 中仍在运行或排队的旧目标。 */
+  cancelPending(): void {
+    if (this.disposed) return;
+    const ids = new Set(this.pending.keys());
+    if (this.latestDecodeId !== null) ids.add(this.latestDecodeId);
+    try {
+      this.worker.postMessage({ type: "flush-queue" });
+      for (const id of ids) this.worker.postMessage({ type: "cancel", id });
+    } catch { /* worker 终止路径会统一拒绝挂起请求 */ }
   }
 
   /** B13-R：查询 worker 驻留计数（单飞行；在途时复用同一 promise）。 */
@@ -274,6 +311,7 @@ export class DecodeWorker {
   terminate(reason = new Error("decode worker disposed")): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.latestDecodeId = null;
     this.refreshTicket = null;
     this.postedAt.clear();
     // B13-R：挂起的 stats 往返随 terminate 落定

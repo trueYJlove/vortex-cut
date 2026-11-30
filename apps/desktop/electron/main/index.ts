@@ -16,6 +16,7 @@ const restrictedMedia = new RestrictedMediaRegistry();
 let probeIpc: ProbeIpcHandle | null = null;
 let logPath = "";
 let desktopSettings: DesktopSettingsStore | undefined;
+let resetEditorLoadAfterRendererExit = (): void => undefined;
 function settingsStore(): DesktopSettingsStore {
   desktopSettings ??= new DesktopSettingsStore(app.getPath("userData"));
   return desktopSettings;
@@ -24,6 +25,7 @@ function settingsStore(): DesktopSettingsStore {
 const windowManager = createMainWindowManager({
   getLogPath: () => logPath,
   getProbeIpc: () => probeIpc,
+  onRenderProcessGone: () => resetEditorLoadAfterRendererExit(),
 });
 const runtimeManager = createRuntimeManager({
   settingsStore,
@@ -31,6 +33,7 @@ const runtimeManager = createRuntimeManager({
   getLogPath: () => logPath,
   getWindow: windowManager.getWindow,
 });
+resetEditorLoadAfterRendererExit = () => runtimeManager.updateEditorLoad("idle");
 const mediaPresentation = createMediaPresentationService({
   restrictedMedia,
   requireCore: runtimeManager.requireCore,

@@ -596,7 +596,7 @@ export function isExportResolution(value: unknown): value is ExportResolution { 
 /** 导出帧率（恒定帧率；默认 30 与既有管线一致）。 */
 export type ExportFrameRate = 24 | 25 | 30 | 60;
 export const EXPORT_FRAME_RATES: ExportFrameRate[] = [24, 25, 30, 60];
-export function isExportFrameRate(value: unknown): value is ExportFrameRate { return EXPORT_FRAME_RATES.includes(Number(value) as ExportFrameRate); }
+export function isExportFrameRate(value: unknown): value is ExportFrameRate { return typeof value === "number" && EXPORT_FRAME_RATES.includes(value as ExportFrameRate); }
 /** 工具栏"比例"下拉可选值；"fit" 表示跟随时间线默认画幅。 */
 export type OutputRatio = "fit" | "169" | "916" | "11" | "43" | "34";
 export const OUTPUT_RATIOS: OutputRatio[] = ["fit", "169", "916", "11", "43", "34"];
@@ -3025,4 +3025,43 @@ export interface FilmstripMediaResponse {
   count: number;
   duration_us: number;
   size_bytes: number;
+}
+
+const FILMSTRIP_CACHE_KEY = /^sha256:[a-f0-9]{64}$/;
+const FILMSTRIP_STEP_MS_MAX = 3_600_000;
+export function isFilmstripEntryResponse(value: unknown): value is FilmstripEntryResponse {
+  return isRecord(value) && !hasSensitiveKey(value)
+    && onlyKeys(value, ["cache_key", "step_ms", "status", "job_id", "size_bytes"])
+    && isString(value.cache_key) && FILMSTRIP_CACHE_KEY.test(value.cache_key)
+    && isInteger(value.step_ms, 1) && value.step_ms <= FILMSTRIP_STEP_MS_MAX
+    && (value.status === null || ["queued", "building", "ready", "failed"].includes(String(value.status)))
+    && (value.job_id === null || isId(value.job_id))
+    && (value.size_bytes === null || isInteger(value.size_bytes));
+}
+export function isFilmstripEntryRequest(value: unknown): value is FilmstripEntryRequest {
+  return isRecord(value) && !hasSensitiveKey(value)
+    && onlyKeys(value, ["step_ms", "generate"])
+    && isInteger(value.step_ms, 1) && value.step_ms <= FILMSTRIP_STEP_MS_MAX
+    && typeof value.generate === "boolean";
+}
+export function isFilmstripMediaResponse(value: unknown): value is FilmstripMediaResponse {
+  return isRecord(value) && !hasSensitiveKey(value)
+    && onlyKeys(value, ["media_url", "cache_key", "step_ms", "cell_w", "cell_h", "count", "duration_us", "size_bytes"])
+    && isString(value.media_url) && /^aivideo:\/\/media\/[A-Za-z0-9_-]{32,128}$/.test(value.media_url)
+    && isString(value.cache_key) && FILMSTRIP_CACHE_KEY.test(value.cache_key)
+    && isInteger(value.step_ms, 1) && value.step_ms <= FILMSTRIP_STEP_MS_MAX
+    && isInteger(value.cell_w, 1) && isInteger(value.cell_h, 1)
+    && isInteger(value.count) && isInteger(value.duration_us) && isInteger(value.size_bytes);
+}
+export function parseFilmstripEntryResponse(value: unknown): FilmstripEntryResponse {
+  if (!isFilmstripEntryResponse(value)) throw new ContractValidationError("FilmstripEntryResponse");
+  return value;
+}
+export function parseFilmstripEntryRequest(value: unknown): FilmstripEntryRequest {
+  if (!isFilmstripEntryRequest(value)) throw new ContractValidationError("FilmstripEntryRequest");
+  return value;
+}
+export function parseFilmstripMediaResponse(value: unknown): FilmstripMediaResponse {
+  if (!isFilmstripMediaResponse(value)) throw new ContractValidationError("FilmstripMediaResponse");
+  return value;
 }

@@ -1,5 +1,7 @@
 import { parseProviderCapabilityTestResult } from "@aivideo/contracts";
 import { issueCandidateClipMedia } from "../candidate-media.js";
+import { rendererSafe } from "./shared.js";
+export { rendererSafe } from "./shared.js";
 
 type RequestInitLike = { method?: string; body?: string };
 type IpcHandle = (channel: string, listener: (_event: unknown, input?: any) => Promise<unknown> | unknown) => void;
@@ -16,20 +18,6 @@ export interface PlanningProviderIpcDependencies {
 const API_PREFIX = "/api/v1";
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const SHA256 = /^sha256:[a-f0-9]{64}$/;
-const rendererSensitiveKeys = new Set([
-  "path", "uri", "root_dir", "database", "database_path", "admin_token", "ui_token", "token", "authorization",
-  "installed_path", "install_dir", "source_file", "model_path", "model_dir", "runtime_dir", "ready_file",
-  "api_key", "secret", "prompt", "raw_response", "request", "response", "body", "request_body", "response_body"
-]);
-
-export function rendererSafe(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(rendererSafe);
-  if (!value || typeof value !== "object") return value;
-  const result: Record<string, unknown> = {};
-  for (const [key, item] of Object.entries(value)) if (!rendererSensitiveKeys.has(key.toLowerCase())) result[key] = rendererSafe(item);
-  return result;
-}
-
 function id(value: unknown, name: string): string {
   if (typeof value !== "string" || !ID.test(value)) throw new Error(`Invalid ${name}`);
   return value;
@@ -101,7 +89,7 @@ export function registerPlanningProviderIpc(deps: PlanningProviderIpcDependencie
   deps.handle("recipe:list", async () => {
     const page = await safeFetch<{ items: unknown[] }>(`${API_PREFIX}/recipes`);
     if (!Array.isArray(page.items)) throw safeError();
-    return { items: page.items.map(rendererSafe) };
+    return { items: page.items.map(item => rendererSafe(item)) };
   });
   deps.handle("recipe:get", (_event, recipeId) => safeFetch(`${API_PREFIX}/recipes/${encodeURIComponent(id(recipeId, "recipe_id"))}`).then(rendererSafe));
   deps.handle("provider:list", () => safeFetch(`${API_PREFIX}/providers`).then(rendererSafe));

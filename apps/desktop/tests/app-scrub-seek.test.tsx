@@ -45,7 +45,7 @@ describe("S7 scrub 15ms / S1 wheel negative control", () => {
     const appSource = readFileSync(resolve(process.cwd(), "src/app/App.tsx"), "utf8");
     const playbackSource = readFileSync(resolve(process.cwd(), "src/app/hooks/usePreviewPlayback.ts"), "utf8");
     // 负向对照：onSeek 中不得再有 videoRef.current.currentTime 直写
-    expect(appSource).toContain("onSeek={(timeUs) => { if (libraryPreviewId) exitLibraryPreview(); seekWhileScrubbing(timeUs); }}");
+    expect(appSource).toContain("onSeek={timeUs => dispatchSeek(timeUs, false)}");
     expect(appSource).not.toContain("pendingSeekRef.current = sourceStart + elapsed; videoRef.current.currentTime");
     expect(playbackSource).not.toContain("pendingSeekRef.current = sourceStart + elapsed; videoRef.current.currentTime");
 

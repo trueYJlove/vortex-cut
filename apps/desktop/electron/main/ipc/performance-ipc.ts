@@ -2,6 +2,9 @@ import {
   isDerivedMediaStats,
   parseDerivedMediaEntry,
   parseDerivedMediaLookupInput,
+  parseFilmstripEntryRequest,
+  parseFilmstripEntryResponse,
+  parseFilmstripMediaResponse,
   parsePcmChunkDescription,
   parsePcmChunkMediaResponse,
   parsePcmChunkRequestInput,
@@ -20,7 +23,7 @@ import {
   type DerivedMediaEntry,
   type DerivedMediaStats,
 } from "@aivideo/contracts";
-import { asId, asRecord } from "./shared.js";
+import { asId, asRecord, containsRendererSensitiveKey, rendererSafe } from "./shared.js";
 import { redact } from "../logging.js";
 
 type Handler = (_event: unknown, value?: unknown) => Promise<unknown> | unknown;
@@ -37,29 +40,7 @@ type FetchWithUi = (path: string, init?: RequestInit) => Promise<unknown>;
  *   aivideo:// 票据 URL，永远接触不到 path。
  */
 
-const RENDERER_SENSITIVE_KEYS = new Set([
-  "path",
-  "uri",
-  "absolute_path",
-  "root_dir",
-  "token",
-  "admin_token",
-  "ui_token",
-  "authorization",
-  "database_path",
-  "stderr",
-  "traceback",
-]);
-
-export function rendererSafe(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(rendererSafe);
-  if (!value || typeof value !== "object") return value;
-  const result: Record<string, unknown> = {};
-  for (const [key, item] of Object.entries(value)) {
-    if (!RENDERER_SENSITIVE_KEYS.has(key.toLowerCase())) result[key] = rendererSafe(item);
-  }
-  return result;
-}
+export { rendererSafe } from "./shared.js";
 
 function asParams(value: unknown): Record<string, string> {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -153,7 +134,7 @@ export function registerPerformanceIpc({ ipc, fetchWithUi, resolveDerived, resol
     const stats = rendererSafe(await fetchSafe(
       `/api/v1/projects/${projectId}/derived-media/stats`,
     )) as Record<string, unknown>;
-    if ("path" in stats || "uri" in stats) throw new Error("Invalid DerivedMediaStats");
+    if (containsRendererSensitiveKey(stats)) throw new Error("Invalid DerivedMediaStats");
     if (!isDerivedMediaStats(stats)) throw new Error("Invalid DerivedMediaStats");
     return stats;
   });
@@ -193,7 +174,7 @@ export function registerPerformanceIpc({ ipc, fetchWithUi, resolveDerived, resol
       `/api/v1/projects/${request.project_id}/assets/${request.asset_id}/preview-source`,
       { method: "POST", body: JSON.stringify(clean) },
     ));
-    if (JSON.stringify(description).includes("path")) throw new Error("Invalid PreviewSourceDescription");
+    if (containsRendererSensitiveKey(description)) throw new Error("Invalid PreviewSourceDescription");
     return parsePreviewSourceDescription(description);
   });
 
@@ -242,17 +223,15 @@ export function registerPerformanceIpc({ ipc, fetchWithUi, resolveDerived, resol
 
   ipc.handle("filmstrip:ensure", async (_event, value) => {
     const input = asRecord(value, ["project_id", "asset_id", "step_ms", "generate"], "filmstrip ensure");
-    if (typeof input.step_ms !== "number" || !Number.isFinite(input.step_ms) || input.step_ms < 1) {
-      throw new Error("Invalid filmstrip step_ms");
-    }
-    const body = JSON.stringify({ step_ms: Math.round(input.step_ms), generate: input.generate === true });
+    const request = parseFilmstripEntryRequest({ step_ms: input.step_ms, generate: input.generate === true });
+    const body = JSON.stringify(request);
     const entry = rendererSafe(await fetchSafe(
       `/api/v1/projects/${asId(input.project_id, "project_id")}/assets/${asId(input.asset_id, "asset_id")}/filmstrip`,
       { method: "POST", body },
     ));
     // path 泄漏防御（同 waveform 口径）
-    if (JSON.stringify(entry).includes("path")) throw new Error("Invalid FilmstripEntry");
-    return entry;
+    if (containsRendererSensitiveKey(entry)) throw new Error("Invalid FilmstripEntry");
+    return parseFilmstripEntryResponse(entry);
   });
 
   // ---- B14：素材级持久化波形 ----
@@ -269,7 +248,7 @@ export function registerPerformanceIpc({ ipc, fetchWithUi, resolveDerived, resol
       `/api/v1/projects/${request.project_id}/assets/${request.asset_id}/waveform`,
       { method: "POST", body: JSON.stringify(body) },
     ));
-    if (JSON.stringify(description).includes("path")) throw new Error("Invalid WaveformDescription");
+    if (containsRendererSensitiveKey(description)) throw new Error("Invalid WaveformDescription");
     return parseWaveformDescription(description);
   });
 
@@ -289,7 +268,7 @@ export function registerPerformanceIpc({ ipc, fetchWithUi, resolveDerived, resol
     if (resolved.status !== "ready" || typeof resolved.path !== "string") {
       throw new Error("DERIVED_NOT_FOUND");
     }
-    return {
+    return parseFilmstripMediaResponse({
       media_url: registerDerivedMedia(resolved.cache_key, resolved.path),
       cache_key: resolved.cache_key,
       step_ms: resolved.step_ms,
@@ -298,7 +277,7 @@ export function registerPerformanceIpc({ ipc, fetchWithUi, resolveDerived, resol
       count: resolved.count,
       duration_us: resolved.duration_us,
       size_bytes: resolved.size_bytes,
-    };
+    });
   }));
   ipc.handle("waveform:media", async (_event, value) => {
     const input = asRecord(value, ["project_id", "asset_id"], "waveform media");
@@ -339,7 +318,7 @@ export function registerPerformanceIpc({ ipc, fetchWithUi, resolveDerived, resol
       `/api/v1/projects/${request.project_id}/assets/${request.asset_id}/pcm-chunks`,
       { method: "POST", body: JSON.stringify({ start_sample: request.start_sample }) },
     ));
-    if (JSON.stringify(description).includes("path")) throw new Error("Invalid PcmChunkDescription");
+    if (containsRendererSensitiveKey(description)) throw new Error("Invalid PcmChunkDescription");
     return parsePcmChunkDescription(description);
   });
 
@@ -393,7 +372,7 @@ export function registerPerformanceIpc({ ipc, fetchWithUi, resolveDerived, resol
     const manifest = rendererSafe(await fetchSafe(
       `/api/v1/projects/${request.project_id}/preview-ir-v2/manifest${query ? `?${query}` : ""}`,
     ));
-    if (JSON.stringify(manifest).includes("path")) throw new Error("Invalid PreviewIrV2Manifest");
+    if (containsRendererSensitiveKey(manifest)) throw new Error("Invalid PreviewIrV2Manifest");
     return parsePreviewIrV2Manifest(manifest);
   });
 
@@ -420,7 +399,7 @@ export function registerPerformanceIpc({ ipc, fetchWithUi, resolveDerived, resol
     const window = rendererSafe(await fetchSafe(
       `/api/v1/projects/${request.project_id}/preview-ir-v2/window?${params.toString()}${query ? `&${query}` : ""}`,
     ));
-    if (JSON.stringify(window).includes("path")) throw new Error("Invalid PreviewIrV2Window");
+    if (containsRendererSensitiveKey(window)) throw new Error("Invalid PreviewIrV2Window");
     return parsePreviewIrV2Window(window);
   });
 }

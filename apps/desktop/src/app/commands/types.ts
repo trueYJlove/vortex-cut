@@ -2,6 +2,7 @@ import type {
   AssetId,
   CaptionPresetId,
   EncoderMode,
+  ExportBatch,
   ExportFrameRate,
   ExportQuality,
   ExportResolution,
@@ -14,6 +15,7 @@ import type {
   TimelineLayout,
   TimelinePatchOperation,
   TimelineState,
+  Job,
 } from "@aivideo/contracts";
 import type { PlayheadStore } from "../timeline/playhead-store.js";
 import type { NoticeTone } from "../appHelpers.js";
@@ -25,6 +27,11 @@ export type JsonSchemaProperty = {
   items?: JsonSchemaProperty;
   properties?: Record<string, JsonSchemaProperty>;
   required?: readonly string[];
+  additionalProperties?: boolean;
+  minimum?: number;
+  maximum?: number;
+  minItems?: number;
+  maxItems?: number;
 };
 
 export interface JsonSchemaObject {
@@ -64,6 +71,7 @@ export type CommandResult<TData = Record<string, unknown>> =
 export interface ClipboardClipSnapshot {
   asset_id: AssetId;
   asset_kind: "video" | "image";
+  duration_us: number;
   source_start_us: number | null;
   source_end_us: number | null;
   speed_milli: number;
@@ -146,6 +154,23 @@ export interface ExportCreatePayload {
   outputRatio?: OutputRatio;
 }
 
+export interface ExportBatchCreateCommandPayload {
+  timelineRevisionId: string;
+  directoryGrantId: string;
+  items: Array<{ renditionSnapshotId: string; previewArtifactId: string; encoderMode?: EncoderMode }>;
+}
+
+export interface TimelineSaveDraftPayload {
+  baseRevisionId: string;
+  document: TimelineDocument;
+}
+
+export interface TimelineApplyProposalPayload {
+  proposalId: string;
+  baseRevisionId: string;
+  proposedDocumentSha256: string;
+}
+
 export interface CommandRuntimeContext {
   project: Project | undefined;
   isCurrentProject: (projectId: Project["project_id"]) => boolean;
@@ -160,6 +185,7 @@ export interface CommandRuntimeContext {
   playheadStore: PlayheadStore;
   clipboardClips: ClipboardClipSnapshot[];
   setClipboardClips: (next: ClipboardClipSnapshot[]) => void;
+  restoreTimelineDraft: () => boolean;
   areClipboardAssetsInsertable: (snapshots: ClipboardClipSnapshot[]) => boolean;
   undoRedoInFlightRef: { current: boolean };
   acceptState: (next: TimelineState) => void;
@@ -174,6 +200,7 @@ export interface CommandRuntimeContext {
   renderDisabledReason: string | undefined;
   generatePreview: (options?: PreviewGeneratePayload) => Promise<CommandResult<{ reused: boolean; previewId: string | null; jobId: string | null }>>;
   createExport: (payload: ExportCreatePayload) => Promise<CommandResult<{ jobId: string; exportRecordId: string | null }>>;
+  createExportBatch: (payload: ExportBatchCreateCommandPayload) => Promise<CommandResult<{ batch: ExportBatch; jobs: Job[] }>>;
   openRenderPanel: () => void;
   openAi: () => Promise<void>;
   openPatch: () => Promise<void>;

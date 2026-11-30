@@ -5,6 +5,7 @@ import type { DesktopRuntime } from "./types.js";
 
 export interface SystemPreloadApi {
   getRuntime: () => Promise<DesktopRuntime>;
+  onRuntimeError: (listener: (message: string) => void) => () => void;
   // B16b 编辑器负载：playing/scrubbing/idle 推送（Main 侧 lease 心跳消费）
   updateEditorLoad: (mode: "playing" | "scrubbing" | "idle") => Promise<{ status: string }>;
   /** 原生窗口按钮（最小化/最大化/关闭）颜色跟随主题。CSS 管不到这组系统绘制的按钮。 */
@@ -24,6 +25,13 @@ export interface SystemPreloadApi {
 export function createSystemPreloadApi(): SystemPreloadApi {
   return {
     getRuntime: () => ipcRenderer.invoke("runtime:get"),
+    onRuntimeError: listener => {
+      const handler = (_event: Electron.IpcRendererEvent, message: unknown): void => {
+        if (typeof message === "string") listener(message);
+      };
+      ipcRenderer.on("runtime:error", handler);
+      return () => ipcRenderer.removeListener("runtime:error", handler);
+    },
     updateEditorLoad: mode => ipcRenderer.invoke("editor-load:update", mode),
     setWindowTheme: theme => ipcRenderer.invoke("window:set-theme", theme),
     diagnostics: () => ipcRenderer.invoke("diagnostics:get"),

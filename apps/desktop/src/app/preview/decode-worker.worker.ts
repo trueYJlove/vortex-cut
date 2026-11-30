@@ -110,6 +110,7 @@ function errorText(error: unknown): string {
 
 let demuxResult: DemuxResult | null = null;
 let sampleIndex: SampleIndex | null = null;
+let medianFrameDistanceUs = 16_667;
 /** B12：Range 源（moov-only 解析 + 按需字节读取）。整文件 dataBytes 已移除。 */
 let rangeSource: RangeSource | null = null;
 let decoder: VideoDecoder | null = null;
@@ -553,11 +554,11 @@ function createDecoder(): VideoDecoder {
         const request = activeRequest;
         activeRequest = null;
         clearActiveRequestTimer();
+        clearHeldFrames();
         try {
           decoder?.reset();
           decoder?.configure(decoderConfig as VideoDecoderConfig);
         } catch { /* reset 失败则后续请求自行暴露 */ }
-        intermediateRing.length = 0;
         fedIndex = -1;
         lastFedSample = -1;
         lastTargetKey = -1;
@@ -570,7 +571,7 @@ function createDecoder(): VideoDecoder {
       resDecoded += 1;
       const request = activeRequest;
       trace("output", { pts: frame.timestamp, active: request ? request.samplePtsUs : null });
-      // 半帧容差（一帧@30fps 的一半）：锚在 samplePtsUs（locateByPts 已完成
+      // 半个中位帧距容差：锚在 samplePtsUs（locateByPts 已完成
       // 最近邻选择）。历史教训两次：
       // - 33_334（整帧）容差 ≥ 相邻帧间距 33_333us：B 帧金字塔内先到的相邻
       //   输出会偷走匹配（activeRequest 拿到错帧、真目标输出被挤出暂存链）
@@ -578,9 +579,10 @@ function createDecoder(): VideoDecoder {
       //   仿真复现，tests/decode-reorder-playback.test.ts）。
       // - 1_000（1ms）容差在 HEVC/VFR 半帧窗上永不命中 → decode timeout
       //   （e9201e9 真机现场）。
-      // 半帧是两者平衡：相邻帧间距 ≥ 33ms > 16.7ms，永不偷相邻；VFR 半帧
-      // 偏移 16.7ms 仍可命中。
-      if (request && Math.abs(frame.timestamp - request.samplePtsUs) <= 16_667) {
+      // 30fps 时中位帧距 = 33.3ms，容差仍为 16.7ms；VFR/高低帧率素材
+      // 按本轨中位间距缩放，避免固定 30fps 容差误吞邻帧或拒绝目标帧。
+      const matchToleranceUs = Math.max(1, Math.round(medianFrameDistanceUs / 2));
+      if (request && Math.abs(frame.timestamp - request.samplePtsUs) <= matchToleranceUs) {
         activeRequest = null;
         clearActiveRequestTimer();
         pendingAnchorPts = -1;
@@ -632,11 +634,11 @@ function createDecoder(): VideoDecoder {
       activeRequest = null;
       clearActiveRequestTimer();
       // 解码器进入错误态后必须 reset 才可复用：重建配置、清热态游标
+      clearHeldFrames();
       try {
         decoder?.reset();
         decoder?.configure(decoderConfig as VideoDecoderConfig);
       } catch { /* reset 失败则后续请求自行暴露 */ }
-      intermediateRing.length = 0;
       fedIndex = -1;
       lastFedSample = -1;
       lastTargetKey = -1; // reset 后热态游标失效：下个请求按 GOP 锚重新判定
@@ -699,6 +701,14 @@ function releaseGopAnchor(): void {
   pendingAnchorPts = -1;
 }
 
+/** 解码器重置/关闭前统一回收所有 worker 持有的 VideoFrame。 */
+function clearHeldFrames(): void {
+  drainIntermediateRing();
+  releaseGopAnchor();
+  clearReadyByPts();
+  clearCache();
+}
+
 // B12 续票桥（bug 修复）：闭包/函数无法经 postMessage 结构化克隆，此前把
 // 主线程的 refreshTicket 回调随 init 消息传入会直接抛 "could not be cloned"
 // ——完整 App 合成预览不可用（B00 冒烟暴露）。改为消息往返：Worker 在
@@ -731,6 +741,13 @@ async function init(url: string, cacheFrames: number, hasTicketRefresh: boolean,
   const demuxed = demuxResult;
   sampleIndex = buildSampleIndex(demuxed.samples, demuxed.timescale); // A03：一次性索引
   ptsCursor = -1;
+  const frameGaps: number[] = [];
+  for (let index = 1; index < sampleIndex.sortedPtsUs.length; index += 1) {
+    const gap = sampleIndex.sortedPtsUs[index]! - sampleIndex.sortedPtsUs[index - 1]!;
+    if (gap > 0) frameGaps.push(gap);
+  }
+  frameGaps.sort((a, b) => a - b);
+  medianFrameDistanceUs = frameGaps.length ? frameGaps[Math.floor(frameGaps.length / 2)]! : 16_667;
   // P204 诊断（VERIFY_TRACE 门控，生产零开销）：导出索引前若干项与 timescale。
   // **为什么需要**：客户端报 `no sample for frame 0 (best diff 625000us)` 时，
   // 无法区分「索引里 PTS 起点非 0」「索引为空/极少样本」「索引正常而请求算错」
@@ -858,7 +875,10 @@ async function init(url: string, cacheFrames: number, hasTicketRefresh: boolean,
 
 function cachePut(sampleIndex: number, frame: VideoFrame): void {
   if (!cacheEnabled) return;
-  if (cache.has(sampleIndex)) return;
+  if (cache.has(sampleIndex)) {
+    try { frame.close(); resClosed += 1; } catch { /* 已关闭 */ }
+    return;
+  }
   while (cache.size >= cacheCap) {
     const oldest = cache.keys().next().value as number | undefined;
     if (oldest === undefined) break;
@@ -973,6 +993,39 @@ function pumpQueue(): void {
   }
 }
 
+function flushDecodeQueue(): void {
+  for (const request of decodeQueue.splice(0)) {
+    post({ type: "error", id: request.id, message: "DECODE_CANCELLED: stale queued scrub request" });
+  }
+}
+
+function cancelDecodeRequest(id: number): void {
+  const queuedIndex = decodeQueue.findIndex(request => request.id === id);
+  if (queuedIndex >= 0) {
+    const [request] = decodeQueue.splice(queuedIndex, 1);
+    if (request) post({ type: "error", id: request.id, message: "DECODE_CANCELLED: stale queued scrub request" });
+    return;
+  }
+  if (activeRequest?.id !== id) return;
+  const cancelled = activeRequest;
+  activeRequest = null;
+  clearActiveRequestTimer();
+  feedGeneration += 1; // 作废正在等 Range/批间让步的旧喂包流
+  clearHeldFrames();
+  try {
+    decoder?.reset();
+    if (decoderConfig) decoder?.configure(decoderConfig);
+  } catch { /* 下个请求按干净锚点重试 */ }
+  fedIndex = -1;
+  lastFedSample = -1;
+  lastTargetKey = -1;
+  pendingAnchorPts = -1;
+  requestFrontier = -1;
+  requestFrontierRank = -1;
+  emittedRankMax = -1;
+  post({ type: "error", id: cancelled.id, message: "DECODE_CANCELLED: stale active scrub request" });
+}
+
 function decodeSamples(request: DecodeRequest): void {
   if (!demuxResult || !decoder || !rangeSource || !sampleIndex) throw new Error("worker not initialized");
   const { samples, timescale } = demuxResult;
@@ -997,12 +1050,9 @@ function decodeSamples(request: DecodeRequest): void {
    *  后永久停止；裸解码器对照实验证明解码器本身无此问题）。 */
   const coldStart = (start: number, generation: number): void => {
     // A03：关键帧回退二分（原逐样本线性回退，长 GOP 深 seek O(GOP)）
-    releaseGopAnchor();
-    drainIntermediateRing();
-    clearReadyByPts();
+    clearHeldFrames();
     // 2026-09-30（seek→play 挂起根修）：缓存里的帧属于**已关闭的旧解码器**，
     // 必须一并释放——否则它们的表面一直占着 D3D11 池，新解码器分配不到表面。
-    clearCache();
     // 整例重建 vs 实例内重置：**真机 D3D11 上 close()+createDecoder() 会让新实例
     // 静默停摆**——2026-09-30 seek→play 复测（3 轮同形）：新解码器收下 ~18-38 包后
     // 既不吐输出也不再消费输入（dq 20→48→80→112 单调攀升、目标永久不吐、客户端
@@ -1210,11 +1260,19 @@ async function feedSamples(
           // P33 W2.7：Range 读单样本看门狗（10s）——读挂起（协议流停滞/票据
           // 续期挂死）时旧实现让 activeRequest 挂满 45s 看门狗才报错；快速失败
           // 走 catch（清占位 + 续队），把 I/O 类挂死从 45s 压到 10s 量级。
+          let rangeTimer: ReturnType<typeof setTimeout> | null = null;
+          const rangeTimeout = new Promise<never>((_, reject) => {
+            rangeTimer = setTimeout(
+              () => reject(new Error(`RANGE_READ_TIMEOUT: 采样 ${index} 字节读取超时（10s）`)),
+              10_000,
+            );
+          });
           const chunkData = await Promise.race([
             rangeSource!.read(sample.offset, sample.size),
-            new Promise<never>((_, reject) => setTimeout(
-              () => reject(new Error(`RANGE_READ_TIMEOUT: 采样 ${index} 字节读取超时（10s）`)), 10_000)),
-          ]);
+            rangeTimeout,
+          ]).finally(() => {
+            if (rangeTimer !== null) clearTimeout(rangeTimer);
+          });
           if (generation !== feedGeneration || activeRequest?.id !== request.id || !decoder) return; // 读期间旧请求已过期/冷启接管
           const chunk = new EncodedVideoChunk({
             type: sample.sync ? "key" : "delta",
@@ -1322,9 +1380,7 @@ async function feedSamples(
         trace("stall_retry", { target, key: retryKey, dq: decoder?.decodeQueueSize ?? -1, held: heldFrameCount() });
         lastBackpressureAt = performance.now();
         healthyDeliveries = 0;
-        releaseGopAnchor();
-        clearReadyByPts();
-        clearCache();
+        clearHeldFrames();
         try {
           decoder?.reset();
           decoder?.configure(decoderConfig as VideoDecoderConfig);
@@ -1353,9 +1409,7 @@ async function feedSamples(
       // （真机 dev 运行实测：钉死后 解码 p95 180ms、丢帧 95）。
       lastBackpressureAt = performance.now();
       healthyDeliveries = 0;
-      releaseGopAnchor();
-      clearReadyByPts();
-      clearCache();
+      clearHeldFrames();
       try {
         decoder?.reset();
         decoder?.configure(decoderConfig as VideoDecoderConfig);
@@ -1498,12 +1552,25 @@ self.onmessage = (event: MessageEvent) => {
       ticketRefreshPending.delete(data.id);
       if (typeof data.refreshUrl === "string") pending.resolve(data.refreshUrl);
       else pending.reject(new Error(data.refreshError ?? "ticket refresh failed"));
+    } else if (data.type === "flush-queue") {
+      flushDecodeQueue();
+    } else if (data.type === "cancel" && typeof data.id === "number") {
+      cancelDecodeRequest(data.id);
     } else if (data.type === "decode" && typeof data.id === "number" && typeof data.frameN === "number") {
       decodeFrame(data.id, data.frameN, data.fps ?? 30);
     } else if (data.type === "close") {
       // B12：源关闭（seek 替换/会话销毁）——释放字节缓存与解码器状态
+      feedGeneration += 1;
+      clearActiveRequestTimer();
+      activeRequest = null;
+      decodeQueue.length = 0;
+      clearHeldFrames();
+      for (const pending of ticketRefreshPending.values()) pending.reject(new Error("decode worker closed"));
+      ticketRefreshPending.clear();
       rangeSource?.close();
       rangeSource = null;
+      try { decoder?.close(); } catch { /* 已关闭 */ }
+      decoder = null;
     } else if (data.type === "stats") {
       post({ type: "done", id: null, note: JSON.stringify({ hits: cacheHits, misses: cacheMisses, evictions: cacheEvictions, size: cache.size, bytes: cacheBytes, residency: decodeResidency() }) });
     }

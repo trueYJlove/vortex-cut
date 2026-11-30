@@ -13,6 +13,7 @@ import type {
 import type { ExportRecordPresentation } from "../../../electron/preload/index.js";
 import { BoundedTaskQueue, RequestScheduler } from "../request-scheduling.js";
 import { errorCode, safeErrorMessage } from "../safeErrors.js";
+import type { CommandResult } from "../commands/types.js";
 import {
   assetCollectionSignature,
   assetReconcilePageLimit,
@@ -57,6 +58,7 @@ export interface UseProjectLifecycleParams {
   renderPanelOpenRef: React.MutableRefObject<boolean>;
   setExports: React.Dispatch<React.SetStateAction<ExportRecordPresentation[]>>;
   loadRenderData: (selected: Project) => Promise<void>;
+  dispatchCommand: (id: string, payload?: Record<string, unknown>) => Promise<CommandResult>;
   resetAiOnProjectSwitch: () => void;
   closePatch: () => void;
   setRevisionOpen: React.Dispatch<React.SetStateAction<boolean>>;
@@ -101,6 +103,7 @@ export function useProjectLifecycle({
   renderPanelOpenRef,
   setExports,
   loadRenderData,
+  dispatchCommand,
   resetAiOnProjectSwitch,
   closePatch,
   setRevisionOpen,
@@ -336,17 +339,12 @@ export function useProjectLifecycle({
         if (notFound && autoProvisionProjectId.current === projectId) {
           autoProvisionProjectId.current = undefined;
           try {
-            const value = await window.desktop.createTimeline({
-              project_id: projectId,
-              timeline: { schema_version: 1, source: { kind: "empty" }, default_layout: "blurred_background", caption_preset_id: "default-bottom" },
-            });
-            if (active && seq === timelineFetchSeq.current) {
-              setTimeline(value);
-              setWorking(value.current_revision.document);
-              setSelection(null);
+            const result = await dispatchCommand("timeline.create", { source: { kind: "empty" } });
+            if (active && seq === timelineFetchSeq.current && !result.ok) {
+              showNotice(result.message || "时间线自动创建失败。", "error");
             }
-          } catch {
-            if (active && seq === timelineFetchSeq.current) showNotice(safeErrorMessage(error, "时间线加载失败，请刷新后重试。"));
+          } catch (createError) {
+            if (active && seq === timelineFetchSeq.current) showNotice(safeErrorMessage(createError, "时间线加载失败，请刷新后重试。"));
           }
           return;
         }

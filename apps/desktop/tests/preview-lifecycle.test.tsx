@@ -90,6 +90,22 @@ describe("A01 worker 创建失败清理", () => {
     expect(activeWorkers()).toBe(0);
   });
 
+  it("解码期间 abort：清理客户端 pending 并通知 worker 取消目标", async () => {
+    installWorkers();
+    const instance = await DecodeWorker.create("aivideo://media/one");
+    const worker = ScriptedWorker.instances[0]!;
+    const controller = new AbortController();
+    const pending = instance.decode(5, 30, controller.signal);
+    await vi.waitFor(() => expect(worker.messages.some(message => message.type === "decode")).toBe(true));
+
+    controller.abort();
+
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(worker.messages).toContainEqual({ type: "cancel", id: 0 });
+    expect((instance as unknown as { pending: Map<number, unknown> }).pending.size).toBe(0);
+    instance.terminate();
+  });
+
   it("compositor initError：客户端自清理后抛错", async () => {
     class InitErrorWorker extends ScriptedWorker {
       postMessage(message: any) {
@@ -194,7 +210,7 @@ describe("Win1 late upload ring ledger", () => {
     internals.dragMode = false;
 
     const upload = internals.uploadRing(rig, "in_1", 10);
-    await vi.waitFor(() => expect(worker.decode).toHaveBeenCalledWith(10, session.ir.canvas.fps));
+    await vi.waitFor(() => expect(worker.decode).toHaveBeenCalledWith(10, session.ir.canvas.fps, expect.any(AbortSignal)));
     internals.seekEpoch = 1;
     finishDecode({ release: vi.fn() });
     await upload;
@@ -465,6 +481,20 @@ describe("A01 SyntheticPreview 组件生命周期", () => {
       expect(ScriptedWorker.instances.length).toBe(initial.length);
     });
     expect(props.onFallback).not.toHaveBeenCalled();
+  });
+
+  it("GPU 上下文丢失时显示降级原因并回退交互预览", async () => {
+    stubDesktop(fixturePreviewIr());
+    const props = baseProps();
+    render(<SyntheticPreview {...props} />);
+    await waitFor(() => expect(activeWorkers()).toBe(2));
+
+    ScriptedWorker.instances[0]!.reply({ type: "contextLost" });
+
+    await waitFor(() => expect(props.onFallback).toHaveBeenCalledWith(
+      "GPU 上下文已丢失，已切换到交互预览",
+      "PREVIEW_GPU_CONTEXT_LOST",
+    ));
   });
 
   it("切换项目：旧会话立即销毁（terminated 计数 ≥ 旧会话全部 worker）", async () => {

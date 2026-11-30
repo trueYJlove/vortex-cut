@@ -223,6 +223,18 @@ export function SyntheticPreview(props: SyntheticPreviewProps): React.ReactEleme
     const stale = () => controller.signal.aborted || generation !== generationRef.current;
     let creating: PreviewSession | null = null;
     let ready = false;
+    let stopContextLossWatch: (() => void) | null = null;
+    const watchContextLoss = (session: PreviewSession): void => {
+      stopContextLossWatch?.();
+      const subscribe = (session as unknown as { subscribeContextLost?: (listener: () => void) => () => void }).subscribeContextLost;
+      if (!subscribe) { stopContextLossWatch = null; return; }
+      stopContextLossWatch = subscribe.call(session, () => {
+        if (stale() || sessionRef.current !== session) return;
+        const message = "GPU 上下文已丢失，已切换到交互预览";
+        setLoad({ status: "error", message });
+        onFallback(message, "PREVIEW_GPU_CONTEXT_LOST");
+      });
+    };
     const sessionRefLocal = sessionRef;
     boxObserverRef.current?.observe(containerRef.current ?? document.body);
     // 同输入 revision 变更（transform/关键帧/时间编辑）→ 会话就地换 IR：
@@ -346,6 +358,7 @@ export function SyntheticPreview(props: SyntheticPreviewProps): React.ReactEleme
           // manifest 帧源（旧源所有权在组件，换装后释放其缓存/在途）。
           const existingSession = sessionRefLocal.current;
           if (existingSession && existingSession.replaceIr(ir, frameSource)) {
+            watchContextLoss(existingSession);
             frameSourceRef.current?.dispose?.();
             frameSourceRef.current = frameSource;
             frameManifestRef.current = manifest; // 与帧源同轮采纳（seed 配对一致）
@@ -372,6 +385,7 @@ export function SyntheticPreview(props: SyntheticPreviewProps): React.ReactEleme
           const session = await PreviewSession.create(container, ir, mediaUrls, audioByClip, controller.signal, sourceResolver ?? null, resourceTier, typeof projectId === "string" ? projectId : null, frameSource, forceCopyTo);
           editorPerf.record("ready_inject", performance.now() - createT0);
           creating = session;
+          watchContextLoss(session);
           if (stale()) { session.dispose(); frameSource.dispose?.(); return; }
           frameSourceRef.current = frameSource; // C20c-1：外部帧源所有权移交组件
           frameManifestRef.current = manifest; // 与帧源同轮采纳（seed 配对一致）
@@ -435,6 +449,7 @@ export function SyntheticPreview(props: SyntheticPreviewProps): React.ReactEleme
         // 后备缓冲随预览框（contain 居中，见 session.resize）；初始以 IR 画布尺寸起底
         const session = await PreviewSession.create(container, ir, mediaUrls, audioByClip, controller.signal, sourceResolver ?? null, resourceTier, typeof projectId === "string" ? projectId : null, undefined, forceCopyTo);
         creating = session;
+        watchContextLoss(session);
         if (stale()) { session.dispose(); return; }
         session.onTimeUs = (us: number) => {
           lastReportedUs.current = us;
@@ -508,6 +523,7 @@ export function SyntheticPreview(props: SyntheticPreviewProps): React.ReactEleme
       //（React 在新 body 前必然先跑本 cleanup——在此 dispose 会使"吸收保活"
       // 失效，拖拽提交即黑屏）。
       controller.abort();
+      stopContextLossWatch?.();
       if (!ready && creating) {
         creating.dispose();
         if (sessionRefLocal.current === creating) sessionRefLocal.current = null;

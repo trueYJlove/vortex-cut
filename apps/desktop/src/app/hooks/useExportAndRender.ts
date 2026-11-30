@@ -28,7 +28,7 @@ import type {
 import type { ExportSettings } from "../ExportDialog.js";
 import type { NoticeTone, ReframeAnchor, ReframeSelections, RenditionTarget } from "../appHelpers.js";
 import { safeErrorMessage } from "../safeErrors.js";
-import type { CommandResult, ExportCreatePayload, PreviewGeneratePayload } from "../commands/types.js";
+import type { CommandResult, ExportBatchCreateCommandPayload, ExportCreatePayload, PreviewGeneratePayload } from "../commands/types.js";
 
 export interface UseExportAndRenderParams {
   project: Project | undefined;
@@ -43,6 +43,7 @@ export interface UseExportAndRenderParams {
   setPreviewMode: React.Dispatch<React.SetStateAction<"interactive" | "authoritative" | "synthetic">>;
   videoRef: React.MutableRefObject<HTMLVideoElement | null>;
   getRenderRatio: () => OutputRatio;
+  dispatchCommand: (id: string, payload?: Record<string, unknown>) => Promise<CommandResult>;
   showNotice: (text: string, tone?: NoticeTone) => void;
 }
 
@@ -60,8 +61,30 @@ export function useExportAndRender({
   setPreviewMode,
   videoRef,
   getRenderRatio,
+  dispatchCommand,
   showNotice,
 }: UseExportAndRenderParams) {
+  const jobUnsubscribersRef = useRef(new Set<() => void>());
+  const subscribeManagedJob = (jobId: Job["job_id"], onUpdate: (job: Job, unsubscribe: () => void) => void) => {
+    let nativeUnsubscribe: () => void = () => undefined;
+    let stopped = false;
+    const unsubscribe = () => {
+      if (stopped) return;
+      stopped = true;
+      jobUnsubscribersRef.current.delete(unsubscribe);
+      nativeUnsubscribe();
+    };
+    nativeUnsubscribe = window.desktop.subscribeJob(jobId, updated => {
+      if (!stopped) onUpdate(updated, unsubscribe);
+    });
+    if (!stopped) jobUnsubscribersRef.current.add(unsubscribe);
+    return unsubscribe;
+  };
+  useEffect(() => () => {
+    for (const unsubscribe of [...jobUnsubscribersRef.current]) unsubscribe();
+    jobUnsubscribersRef.current.clear();
+  }, [project?.project_id]);
+
   // 项目封面：截取当前播放头画面（本地持久化，per-project）。
   const [coverUrl, setCoverUrl] = useState<string | null>(null);
   const [encoderMode, setEncoderMode] = useState<EncoderMode>("auto");
@@ -236,7 +259,8 @@ export function useExportAndRender({
     const epoch = projectDataEpochRef.current;
     if (!projectId) return;
     setJobs(items => [job, ...items.filter(item => item.job_id !== job.job_id)]);
-    const unsubscribe = window.desktop.subscribeJob(job.job_id, updated => {
+    try {
+      subscribeManagedJob(job.job_id, (updated, unsubscribe) => {
       if (projectRef.current?.project_id !== projectId || projectDataEpochRef.current !== epoch) {
         unsubscribe();
         return;
@@ -248,7 +272,12 @@ export function useExportAndRender({
           showNotice(safeErrorMessage(error, "渲染记录加载失败，请刷新后重试。")),
         );
       }
-    });
+      });
+    } catch (error) {
+      if (projectRef.current?.project_id === projectId && projectDataEpochRef.current === epoch) {
+        showNotice(safeErrorMessage(error, "任务状态订阅失败，请刷新任务状态。"));
+      }
+    }
   };
 
   const generatePreview = async (
@@ -376,15 +405,14 @@ export function useExportAndRender({
   };
 
   const submitExport = async (grant: DestinationGrant | null, settings: ExportSettings) => {
-    await createExport(
-      {
-        fileName: settings.fileName,
-        quality: settings.quality,
-        resolution: settings.resolution,
-        frameRate: settings.frameRate,
-      },
-      grant,
-    );
+    const result = await dispatchCommand("export.create", {
+      ...(grant ? { destinationGrantId: grant.destination_grant_id } : {}),
+      fileName: settings.fileName,
+      quality: settings.quality,
+      resolution: settings.resolution,
+      frameRate: settings.frameRate,
+    });
+    if (!result.ok) showNotice(result.message, result.code === "CANCELLED" ? "info" : "error");
   };
 
   const targetPreview = (target: RenditionTarget) =>
@@ -503,25 +531,27 @@ export function useExportAndRender({
 
   const createBatch = async () => {
     if (!project || !timeline || !directoryGrant || renditionTargets.some(target => !targetPreview(target))) return;
-    try {
-      const result = await window.desktop.createExportBatch({
-        project_id: project.project_id,
-        batch: {
-          timeline_revision_id: timeline.current_revision.timeline_revision_id,
-          directory_grant_id: directoryGrant.directory_grant_id,
-          items: renditionTargets.map(target => ({
-            rendition_snapshot_id: targetPreview(target)!.preview.rendition_snapshot_id,
-            preview_artifact_id: targetPreview(target)!.preview.render_artifact_id,
-            encoder_mode: encoderMode,
-          })),
-        },
-      });
-      setActiveBatch(result.batch);
-      setDirectoryGrant(undefined);
-      result.jobs.forEach(trackRenderJob);
-    } catch (error) {
-      setBatchError(safeErrorMessage(error, "创建批次失败。"));
+    const payload: ExportBatchCreateCommandPayload = {
+      timelineRevisionId: timeline.current_revision.timeline_revision_id,
+      directoryGrantId: directoryGrant.directory_grant_id,
+      items: renditionTargets.flatMap(target => {
+        const preview = targetPreview(target);
+        return preview ? [{
+          renditionSnapshotId: preview.preview.rendition_snapshot_id,
+          previewArtifactId: preview.preview.render_artifact_id,
+          encoderMode,
+        }] : [];
+      }),
+    };
+    const result = await dispatchCommand("export.createBatch", payload as unknown as Record<string, unknown>);
+    if (!result.ok) {
+      setBatchError(result.message || "创建批次失败。");
+      return;
     }
+    const data = result.data as { batch: ExportBatch; jobs: Job[] };
+    setActiveBatch(data.batch);
+    setDirectoryGrant(undefined);
+    data.jobs.forEach(trackRenderJob);
   };
 
   const retryBatchItems = async () => {
@@ -574,15 +604,18 @@ export function useExportAndRender({
 
   const generateReframePreview = async (target: RenditionTarget) => {
     if (!project) return;
+    const projectId = project.project_id;
+    const epoch = projectDataEpochRef.current;
     const base = targetPreview(target);
     const adjustments = targetAdjustments(target);
     if (!base || !adjustments.length) return;
     setReframeError("");
     try {
       const result = await window.desktop.createRenditionReframePreview({
-        project_id: project.project_id,
+        project_id: projectId,
         preview: { base_rendition_snapshot_id: base.preview.rendition_snapshot_id, adjustments, encoder_mode: encoderMode },
       });
+      if (projectRef.current?.project_id !== projectId || projectDataEpochRef.current !== epoch) return;
       if (result.preview) {
         setReframePreviews(current => ({ ...current, [target.key]: result.preview! }));
         setReframePending(current => {
@@ -596,7 +629,11 @@ export function useExportAndRender({
         const snapshotId = typeof job.input.rendition_reframe_snapshot_id === "string" ? job.input.rendition_reframe_snapshot_id : "";
         if (snapshotId) setReframePending(current => ({ ...current, [target.key]: snapshotId }));
         setJobs(items => [job, ...items.filter(item => item.job_id !== job.job_id)]);
-        const unsubscribe = window.desktop.subscribeJob(job.job_id, updated => {
+        subscribeManagedJob(job.job_id, (updated, unsubscribe) => {
+          if (projectRef.current?.project_id !== projectId || projectDataEpochRef.current !== epoch) {
+            unsubscribe();
+            return;
+          }
           setJobs(items => [updated, ...items.filter(item => item.job_id !== updated.job_id)]);
           if (!["succeeded", "failed", "cancelled", "interrupted"].includes(updated.status)) return;
           unsubscribe();
@@ -609,17 +646,22 @@ export function useExportAndRender({
             void window.desktop
               .listRenditionReframePreviews({ project_id: project.project_id, limit: 100 })
               .then(page => {
+                if (projectRef.current?.project_id !== projectId || projectDataEpochRef.current !== epoch) return;
                 const ready = page.items.find(item => item.preview.rendition_reframe_snapshot_id === snapshotId && item.preview.status === "ready");
                 if (ready) setReframePreviews(current => ({ ...current, [target.key]: ready }));
               })
-              .catch(() => setReframeError("重构图预览已完成，但刷新失败。"));
+              .catch(() => {
+                if (projectRef.current?.project_id === projectId && projectDataEpochRef.current === epoch) setReframeError("重构图预览已完成，但刷新失败。");
+              });
           } else if (updated.status !== "succeeded") {
             setReframeError("重构图预览未完成，请稍后刷新任务状态。");
           }
         });
       }
     } catch (error) {
-      setReframeError(safeErrorMessage(error, "生成重构图预览失败。"));
+      if (projectRef.current?.project_id === projectId && projectDataEpochRef.current === epoch) {
+        setReframeError(safeErrorMessage(error, "生成重构图预览失败。"));
+      }
     }
   };
 

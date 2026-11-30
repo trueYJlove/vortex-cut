@@ -3,6 +3,7 @@ import { access, lstat, readFile } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import {
   isAssetKind,
+  parseDecodeFramesRequest,
   type Asset,
   type AssetKind,
   type GrantId,
@@ -22,7 +23,7 @@ import {
 import { registerFileGrant } from "../file-grants.js";
 import { appendLog } from "../logging.js";
 import { requireAssetTicket, type RestrictedMediaRegistry } from "../restricted-media.js";
-import { API_PREFIX, asId, buildQuery, type FetchBinaryWithUi, type FetchWithUi, type IpcHandle } from "./shared.js";
+import { API_PREFIX, asId, buildQuery, rendererSafe, type FetchBinaryWithUi, type FetchWithUi, type IpcHandle } from "./shared.js";
 
 export interface AssetMediaIpcDependencies {
   handle: IpcHandle;
@@ -53,16 +54,22 @@ export function registerAssetMediaIpc({
     if (!selectedPath) return null;
     const grant = await registerFileGrant(requireCore(), selectedPath);
     const media = await fetchWithUi<MediaInfo>("/api/v1/media/probe", { method: "POST", body: JSON.stringify({ grant_id: grant.grant_id }) });
-    return { grant, media };
+    return rendererSafe({ grant, media });
   });
   handle("media:probe", (_event, grantId: GrantId) =>
-    fetchWithUi<MediaInfo>("/api/v1/media/probe", { method: "POST", body: JSON.stringify({ grant_id: asId(grantId, "grant_id") }) }),
+    fetchWithUi<MediaInfo>("/api/v1/media/probe", { method: "POST", body: JSON.stringify({ grant_id: asId(grantId, "grant_id") }) }).then(rendererSafe),
   );
   handle("decode-frames", async (_event, input: { project_id: string; asset_id: string; frame_numbers: number[]; fps: number; ticket_ref: string }) => {
     const projectId = asId(input?.project_id, "project_id");
     const assetId = asId(input?.asset_id, "asset_id");
-    const frameNumbers = Array.isArray(input?.frame_numbers) ? input.frame_numbers : [];
-    const fps = Number(input?.fps);
+    const request = parseDecodeFramesRequest({
+      frame_numbers: Array.isArray(input?.frame_numbers) ? input.frame_numbers : [],
+      fps: input?.fps,
+      pixel_format: "nv12",
+      ticket_ref: input?.ticket_ref,
+    });
+    const frameNumbers = request.frame_numbers;
+    const fps = request.fps;
     if (!frameNumbers.length || frameNumbers.some(n => !Number.isInteger(n) || n < 0)) {
       throw new Error("DECODE_WINDOW_EMPTY");
     }
@@ -71,17 +78,17 @@ export function registerAssetMediaIpc({
     if (!Number.isFinite(fps) || fps <= 0) throw new Error("DECODE_FPS_INVALID");
     // P30：复用 restricted-media 票据鉴权（§2.5）——与媒体字节同一登记表、
     // 同一 TTL/purpose 校验；票据必须属于本实体。未持票渲染面不得发起窗口解码。
-    requireAssetTicket(restrictedMedia, input?.ticket_ref, assetId);
+    requireAssetTicket(restrictedMedia, request.ticket_ref, assetId);
     return fetchBinaryWithUi(`/api/v1/projects/${projectId}/assets/${assetId}/decode-frames`, {
       method: "POST",
-      body: JSON.stringify({ frame_numbers: frameNumbers, fps, pixel_format: "nv12", ticket_ref: input.ticket_ref }),
+      body: JSON.stringify(request),
     });
   });
   handle("decode-capability", () => fetchWithUi<unknown>("/api/v1/decode-capability"));
 
   handle("asset:list", async (_event, input: { project_id: ProjectId; availability?: string; limit?: number; cursor?: string }) => {
     const page = await fetchWithUi<{ items: Asset[]; next_cursor: string | null }>(`${API_PREFIX}/projects/${asId(input.project_id, "project_id")}/assets${buildQuery(input, ["project_id"])}`);
-    return { next_cursor: page.next_cursor, items: await mapLimited(page.items, 8, mediaPresentation.assetPresentation) };
+    return rendererSafe({ next_cursor: page.next_cursor, items: await mapLimited(page.items, 8, mediaPresentation.assetPresentation) });
   });
   handle("asset:import", async (_event, input: { project_id: ProjectId; kind?: AssetKind }) => {
     const projectId = asId(input.project_id, "project_id") as ProjectId;
@@ -91,7 +98,7 @@ export function registerAssetMediaIpc({
     const grant = await registerFileGrant(requireCore(), selectedPath);
     const asset = await fetchWithUi<Asset>(`${API_PREFIX}/projects/${projectId}/assets`, { method: "POST", body: JSON.stringify({ grant_id: grant.grant_id, ...(input.kind ? { kind: input.kind } : {}) }) });
     restrictedMedia.register(asset.asset_id, selectedPath);
-    return { grant, asset, media_url: await mediaPresentation.restrictedMediaUrl(asset.asset_id) };
+    return rendererSafe({ grant, asset, media_url: await mediaPresentation.restrictedMediaUrl(asset.asset_id) });
   });
   handle("asset:import-dropped", async (event, input: { project_id: ProjectId; files: unknown[] }) => {
     const windowRef = getWindow();
@@ -149,23 +156,24 @@ export function registerAssetMediaIpc({
         failures.push({ name: file.name.slice(0, 256), reason: "import_failed" });
       }
     }
-    return { imported, failures };
+    return rendererSafe({ imported, failures });
   });
   handle("asset:refresh", async (_event, assetId: string) => {
     const asset = await fetchWithUi<Asset>(`${API_PREFIX}/assets/${asId(assetId, "asset_id")}/refresh`, { method: "POST" });
-    return await mediaPresentation.assetPresentation(asset);
+    return rendererSafe(await mediaPresentation.assetPresentation(asset));
   });
   // 按素材重签媒体票据（时间线抽帧 filmstrip worker 用）：restrictedMediaUrl
   // 已注册路径纯内存签发（零网络），未注册才走带退避的 Core resolve。与
   // asset:refresh 的区别：不触发 Core 侧素材重扫。
   handle("asset:media-ticket", async (_event, assetId: string) => {
-    return { media_url: await mediaPresentation.restrictedMediaUrl(asId(assetId, "asset_id")) };
+    return rendererSafe({ media_url: await mediaPresentation.restrictedMediaUrl(asId(assetId, "asset_id")) });
   });
   // E2E-only multi-asset import: selects from an explicit benchmark fixture map
   // (AIVS_E2E_ASSET_PATHS_LIST = {"F07.mp4": "...", ...}) instead of a dialog.
   // Outside benchmark runs the env is unset and every call fails closed — the
   // requested name must be a plain fixture file name, no paths/wildcards.
   handle("asset:import-fixture", async (_event, input: { project_id: ProjectId; fixture_file: string }) => {
+    if (app.isPackaged) throw new Error("Fixture imports are only available in development builds");
     const projectId = asId(input.project_id, "project_id") as ProjectId;
     const raw = process.env.AIVS_E2E_ASSET_PATHS_LIST;
     let selectedPath: string | undefined;
@@ -180,7 +188,7 @@ export function registerAssetMediaIpc({
     const grant = await registerFileGrant(requireCore(), selectedPath);
     const asset = await fetchWithUi<Asset>(`${API_PREFIX}/projects/${projectId}/assets`, { method: "POST", body: JSON.stringify({ grant_id: grant.grant_id, kind: "video" }) });
     restrictedMedia.register(asset.asset_id, selectedPath);
-    return { grant, asset, media_url: await mediaPresentation.restrictedMediaUrl(asset.asset_id) };
+    return rendererSafe({ grant, asset, media_url: await mediaPresentation.restrictedMediaUrl(asset.asset_id) });
   });
   handle("asset:relocate", async (_event, input: { asset_id: string }) => {
     const assetId = asId(input.asset_id, "asset_id");
@@ -189,7 +197,7 @@ export function registerAssetMediaIpc({
     const grant = await registerFileGrant(requireCore(), selectedPath);
     const asset = await fetchWithUi<Asset>(`${API_PREFIX}/assets/${assetId}/relocate`, { method: "POST", body: JSON.stringify({ grant_id: grant.grant_id }) });
     restrictedMedia.register(asset.asset_id, selectedPath);
-    return { grant, asset, media_url: await mediaPresentation.restrictedMediaUrl(asset.asset_id) };
+    return rendererSafe({ grant, asset, media_url: await mediaPresentation.restrictedMediaUrl(asset.asset_id) });
   });
 
   // 打开素材所在文件夹；文件缺失时弹框提供 重新定位 / 移除 的恢复路径。

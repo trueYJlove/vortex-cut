@@ -24,7 +24,6 @@ type VuGraph = {
   analyserR: AnalyserNode;
   dataL: Uint8Array<ArrayBuffer>;
   dataR: Uint8Array<ArrayBuffer>;
-  raf: number;
 };
 
 export interface UsePreviewPlaybackParams {
@@ -176,7 +175,7 @@ export function usePreviewPlayback({
         }
       }
     }
-  });
+  }, [jobs, playing]);
 
   // A2：自然切换点提交——播放中挂起的代理切换，在暂停那一刻读成一次重建信号。
   useEffect(() => {
@@ -298,12 +297,8 @@ export function usePreviewPlayback({
     entry.graph.analyserR.getFloatTimeDomainData(meterTimeR.current!);
     return [meterTimeL.current, meterTimeR.current!] as const;
   }, []);
-  const stopVuPolling = useCallback(() => {
-    const entry = vuGraphRef.current;
-    if (entry) cancelAnimationFrame(entry.graph.raf);
-  }, []);
   useEffect(() => {
-    if (!playing) { stopVuPolling(); return; }
+    if (!playing) return;
     const media = videoRef.current;
     if (!media || media.readyState === 0) {
       if (media) {
@@ -317,10 +312,14 @@ export function usePreviewPlayback({
     if (!AudioCtx) return;
     const attach = (): VuGraph | null => {
       if (vuGraphRef.current?.el === media) return vuGraphRef.current.graph;
-      const graph = vuGraphRef.current?.graph;
-      if (graph) cancelAnimationFrame(graph.raf);
+      const previous = vuGraphRef.current;
+      if (previous) {
+        vuGraphRef.current = null;
+        void previous.graph.ctx.close().catch(() => undefined);
+      }
+      let ctx: AudioContext | undefined;
       try {
-        const ctx = new AudioCtx();
+        ctx = new AudioCtx();
         const source = ctx.createMediaElementSource(media);
         const splitter = ctx.createChannelSplitter(2);
         const analyserL = ctx.createAnalyser();
@@ -339,20 +338,25 @@ export function usePreviewPlayback({
             analyserR,
             dataL: new Uint8Array(analyserL.frequencyBinCount),
             dataR: new Uint8Array(analyserR.frequencyBinCount),
-            raf: 0,
           },
         };
         vuGraphRef.current = entry;
         return entry.graph;
       } catch {
+        if (ctx) void ctx.close().catch(() => undefined);
         return null;
       }
     };
     const entryGraph = attach();
     if (!entryGraph) return;
     void entryGraph.ctx.resume().catch(() => undefined);
-    entryGraph.raf = requestAnimationFrame(() => undefined);
-  }, [playing, previewAsset?.media_url, previewMode, vuEpoch, stopVuPolling]);
+  }, [playing, previewAsset?.media_url, previewMode, vuEpoch]);
+
+  useEffect(() => () => {
+    const entry = vuGraphRef.current;
+    vuGraphRef.current = null;
+    if (entry) void entry.graph.ctx.close().catch(() => undefined);
+  }, []);
 
   const visibleCaption = working?.captions.find(item => playhead >= item.start_us && playhead < item.end_us) ?? selectedCaption;
   const totalUs = duration(working);

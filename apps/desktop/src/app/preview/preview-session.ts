@@ -81,6 +81,8 @@ interface AudioRig {
   streamGeneration: number;
   /** 流式已喂入 worklet 的块（start_sample 集合，避免重复 append）。 */
   streamFed: Set<number>;
+  /** 上次通知 worklet 释放旧块的位置，按 PCM 块边界节流。 */
+  streamReleaseSample: number;
   /** 已调度的淡变/增益标识（配置不变则不重排 GainNode 自动化，免得每 tick
    *  cancel+重排；见 scheduleAudioGain）。 */
   gateKey: string;
@@ -267,7 +269,7 @@ function makeAudioRig(speed: number): AudioRig {
   return {
     buffer: null, worklet: null, workletBuffer: false, workletActive: false,
     workletFailed: false, source: null, gain: null, startedAt: 0, startOffset: 0, speed,
-    streaming: false, streamGeneration: 0, streamFed: new Set<number>(), gateKey: "",
+    streaming: false, streamGeneration: 0, streamFed: new Set<number>(), streamReleaseSample: 0, gateKey: "",
   };
 }
 
@@ -891,6 +893,22 @@ export class PreviewSession {
 
   private readonly contextLostResolvers: Array<() => void> = [];
 
+  /** 订阅 GPU 上下文丢失。回调只表示真实丢失；dispose 会移除未触发的订阅。 */
+  subscribeContextLost(listener: () => void): () => void {
+    let subscribed = true;
+    const resolver = () => {
+      if (subscribed) listener();
+      subscribed = false;
+    };
+    this.contextLostResolvers.push(resolver);
+    return () => {
+      if (!subscribed) return;
+      subscribed = false;
+      const index = this.contextLostResolvers.indexOf(resolver);
+      if (index >= 0) this.contextLostResolvers.splice(index, 1);
+    };
+  }
+
   /** 字幕字体（transfer 到 worker 的 FontFaceSet；worker 侧字体就绪后强制重绘字幕层）。
    *  多字体：fonts 数组逐个注册（family 名 = 真实族名，与 ASS \fn / Canvas 取名
    *  一致）；旧单 buffer 入参保持兼容（视为单一默认字体 AppCaptionCJK）。 */
@@ -1022,10 +1040,17 @@ export class PreviewSession {
     this.externalFrames = nextFrames !== undefined;
     // B13：换表输入集合不变（sig 已校验）——池注册保持；时间窗重置活跃
     this.inputLastActive.forEach((_at, inputId) => this.inputLastActive.set(inputId, performance.now()));
+    const oldAudioCacheBindingGeneration = this.audioCacheBindingGeneration;
     this.audioCacheBindingGeneration += 1;
     for (const [clipId, rig] of [...this.audioRigs]) {
       const next = nextIr.segments.find(segment => segment.clip_id === clipId);
       if (!next) { // clip 已删除：停声、断开、清理 rig
+        const previous = oldSegs.get(clipId);
+        const input = previous && nextIr.inputs.find(item => item.input_id === previous.input_id);
+        if (input && this.audioCtx) {
+          const key = `${input.asset_id}|${oldAudioCacheBindingGeneration}|${this.audioCtx.sampleRate}`;
+          this.audioCache?.release(key, clipId);
+        }
         this.stopAudioSource(rig);
         try { rig.worklet?.disconnect(); } catch { /* 已断开 */ }
         this.audioRigs.delete(clipId);
@@ -1228,9 +1253,6 @@ export class PreviewSession {
           const old = rig.worker;
           rig.worker = null;
           void old.dispose();
-          if (rig.decoderRetry && this.decoderFactory && !rig.decoderRecreate) {
-            rig.decoderRecreate = this.recreateDecoder(rig);
-          }
         }
         void this.compositor?.releaseInput(inputId, entry.generation)
           .then(() => pool.release(inputId, entry.generation))
@@ -1268,6 +1290,7 @@ export class PreviewSession {
    *  落定槽位。 */
   private resetChains(): void {
     for (const [, rig] of this.rigs) {
+      (rig.worker as (MediaDecoder & { cancelPending?: () => void }) | null)?.cancelPending?.();
       rig.chainGeneration += 1;
       rig.fed = -1;
       rig.inFlight.clear();
@@ -1431,12 +1454,12 @@ export class PreviewSession {
       if (!this.disposed) this.lastError = `解码器重建失败: ${error instanceof Error ? error.message : String(error)}`;
     } finally {
       rig.decoderRecreate = undefined;
-      if (!this.disposed && this.playing) this.pump(this.latestTarget);
     }
   }
 
   /** Route one frame request and preserve per-input backend evidence. */
   private async decodeInput(rig: InputRig, inputId: string, frameN: number): Promise<DecodedFrame> {
+    if (this.disposed) throw new DOMException("Preview session disposed", "AbortError");
     const worker = rig.worker;
     if (!worker) throw new Error(`no worker for input ${inputId}`);
     const usage = this.decodeUsageByInput.get(inputId);
@@ -1444,13 +1467,22 @@ export class PreviewSession {
       usage.decode_requests += 1;
       if (worker.backend === "ffmpeg") usage.ffmpeg_decode_requests += 1;
     }
-    const decoded = await worker.decode(frameN, this.ir.canvas.fps);
+    const decoded = await worker.decode(frameN, this.ir.canvas.fps, this.lifetime.signal);
     if (usage && worker.backend === "ffmpeg") usage.ffmpeg_frames_returned += 1;
     return decoded;
   }
 
   private uploadRing(rig: InputRig, inputId: string, srcN: number): Promise<void> {
-    if (!rig.worker || rig.decoderRecreate) return Promise.reject(new Error(`no worker for input`));
+    if (this.disposed) return Promise.resolve();
+    if (rig.decoderRecreate) return rig.decoderRecreate.then(() => this.uploadRing(rig, inputId, srcN));
+    if (!rig.worker) {
+      if (!rig.decoderRetry || !this.decoderFactory) return Promise.reject(new Error(`no worker for input`));
+      const recreate = this.recreateDecoder(rig);
+      rig.decoderRecreate = recreate;
+      return recreate.then(() => rig.worker
+        ? this.uploadRing(rig, inputId, srcN)
+        : Promise.reject(new Error(`no worker for input`)));
+    }
     this.beginUpload(); // P196：一笔上传开始 = 采样 timer 起（落定时收）
     const slotIndex = rig.ringSeq % this.ringDepth;
     rig.ringSeq += 1;
@@ -1511,7 +1543,7 @@ export class PreviewSession {
       //  快速拖动是空间上相邻的 seek 风暴，被作废的那次解码大概率正是下一个
       //  seek 要的帧。入环即重armed ±1 零解码快径，拖动中环从"永不填上"变
       //  "边拖边填"。上传语义不变（uploadDecoded 幂等，槽位覆盖即可）。
-      if (epoch !== this.seekEpoch || generation !== rig.chainGeneration) {
+      if (this.disposed || epoch !== this.seekEpoch || generation !== rig.chainGeneration) {
         // Win1 修订（实测 538ms 尾刺）：拖拽风暴中**不**收留过期解码——收留会让
         // 上传与下一个 seek 的解码抢 GPU/上传通道，尾部 p99 反超基线近 13 倍。
         // 收留仅在非拖拽态生效（refine 落定后的过期解码仍可入环）。
@@ -1540,6 +1572,7 @@ export class PreviewSession {
 
   /** 影子槽上传（转场共享输入第二帧；单槽，同样 ack 后就绪）。过期作废同上。 */
   private uploadShadow(rig: InputRig, inputId: string, srcN: number): Promise<void> {
+    if (this.disposed) return Promise.resolve();
     if (!rig.worker) return Promise.reject(new Error(`no worker for input`));
     this.beginUpload(); // P196：影子槽在途同样算"还在路上"
     const epoch = this.seekEpoch;
@@ -1557,7 +1590,7 @@ export class PreviewSession {
         this.recordDecodeTime(inputId, decodeMs);
         editorPerf.record("decode", decodeMs, this.perfId, perfRequest, epoch, srcN, perfInput);
         if (this.decodeTimes.length > 600) this.decodeTimes.splice(0, this.decodeTimes.length - 600);
-        if (epoch !== this.seekEpoch || generation !== rig.chainGeneration) { decoded.release(); return; }
+        if (this.disposed || epoch !== this.seekEpoch || generation !== rig.chainGeneration) { decoded.release(); return; }
         await this.compositor!.uploadShadowDecoded(inputId, srcN, decoded);
         if (this.disposed || epoch !== this.seekEpoch || generation !== rig.chainGeneration) return;
         rig.shadowUploaded = srcN;
@@ -1961,6 +1994,7 @@ export class PreviewSession {
 
   private noteDecodeError(inputId: string, srcN: number, error: unknown): void {
     if (this.disposed) return;
+    if (/DECODE_CANCELLED/.test(error instanceof Error ? error.message : String(error))) return;
     this.lastError = `解码失败 ${inputId}#${srcN}: ${error instanceof Error ? error.message : String(error)}`;
   }
 
@@ -2107,6 +2141,21 @@ export class PreviewSession {
       rig.streamFed.add(startSample);
       this.pcmChunkCache?.pin(assetId, rig.streamGeneration, startSample);
     }
+    if (positionSample - rig.streamReleaseSample >= PCM_CHUNK_SAMPLES) {
+      // worklet 依据自己的 OLA 回读窗保留最近必要帧；此通知只让它丢弃更旧块。
+      // 缓存 pin 至少多留出 loader 的 2s 后视窗，避免缓存提前驱逐仍可重喂的块。
+      rig.worklet.port.postMessage({ type: "release-before", sample: positionSample });
+      const retainSamples = Math.ceil(2 * this.audioCtx.sampleRate * Math.max(1, rig.speed));
+      const releaseThrough = positionSample - retainSamples;
+      for (const startSample of rig.streamFed) {
+        const chunk = this.pcmChunkCache?.readyChunk(assetId, rig.streamGeneration, startSample);
+        const endSample = startSample + (chunk?.validSamples ?? PCM_CHUNK_SAMPLES);
+        if (endSample > releaseThrough) continue;
+        loader.releaseBefore(assetId, rig.streamGeneration, startSample);
+        rig.streamFed.delete(startSample);
+      }
+      rig.streamReleaseSample = positionSample;
+    }
   }
 
   /** seek/重锚：流式世代递增（旧块不接入新位置），重置喂块簿记。 */
@@ -2182,26 +2231,25 @@ export class PreviewSession {
    *  （parity 由 preview-audio-fade 测试现场对拍 Python）。 */
   private audioFadeOf(cfg: SegmentAudioConfig, segment: Ir["segments"][number]): { span: AudioFadeSpan; durationUs: number } {
     const durationUs = Math.max(0, segment.timeline_end_us - segment.timeline_start_us);
-    return { span: resolveAudioFade(cfg.fadeInUs, cfg.fadeOutUs, durationUs), durationUs };
+    return { span: resolveAudioFade(cfg.fadeInUs ?? 0, cfg.fadeOutUs ?? 0, durationUs), durationUs };
   }
 
   /** 片段已播的**段内**位置（微秒；输出时间轴口径 = afade 的 st/d 同一时间域）。
-   *  源域 offset 换算：段内 = (offset − source_start) / rigSpeed + 时间轴增量；
+   *  源域 offset 换算：段内 = (offset − source_start) / 段速 + 时间轴增量；
    *  rigSpeed = 段速 × playRate（effectiveRigSpeed），由音源自身消耗（worklet
-   *  拉伸 / playbackRate）。时间轴域与墙钟只差全局倍速系数（playAudioTargetUs
-   *  的缩放），墙钟增量 ÷ playRate = 时间轴增量——段内时间由此与时间轴 1:1，
-   *  按时间轴排 ramp 得到的就是段内包络，与导出侧「先 atempo 再 afade」的
-   *  时间域一致（playRate = 1 时时间轴增量 = 墙钟增量，与旧式逐位同式）。 */
+   *  拉伸 / playbackRate）。墙钟增量 × playRate = 时间轴增量——段内时间由此与
+   *  时间轴 1:1；自动化的 timeline 秒再除以 playRate，换算成 AudioContext 墙钟
+   *  时间，与导出侧「先 atempo 再 afade」的时间域一致（1x 与旧式同式）。 */
   private segmentPositionUs(rig: AudioRig, segment: Ir["segments"][number]): number {
     if (!this.audioCtx) return 0;
     const sourceStartS = segment.source_start_us / 1_000_000;
     const rigSpeed = rig.speed || 1;
     const globalRate = this.playRate;
     // 段速 = 合速 ÷ 全局倍速：源域 offset 的段内跨度只由段速决定（与全局倍速
-    // 无关）；锚后的段内推进 = 墙钟增量 ÷ 全局倍速（时间轴域 1:1）。
+    // 无关）；锚后的段内推进 = 墙钟增量 × 全局倍速（时间轴域 1:1）。
     const segmentSpeed = rigSpeed / globalRate;
     const elapsedTimelineS = (rig.startOffset - sourceStartS) / segmentSpeed
-      + (this.audioCtx.currentTime - rig.startedAt) / globalRate;
+      + (this.audioCtx.currentTime - rig.startedAt) * globalRate;
     return Math.max(0, elapsedTimelineS * 1_000_000);
   }
 
@@ -2227,7 +2275,7 @@ export class PreviewSession {
     const now = ctx.currentTime;
     param.cancelScheduledValues(now);
     for (const step of steps) {
-      const at = now + Math.max(0, step.atS);
+      const at = now + Math.max(0, step.atS / this.playRate);
       if (step.kind === "set") param.setValueAtTime(step.value, at);
       else param.linearRampToValueAtTime(step.value, at);
     }
@@ -2322,6 +2370,14 @@ export class PreviewSession {
       const effectiveSpeed = this.effectiveRigSpeed(speed);
       if (activeSource && Math.abs(drift) <= PreviewSession.AUDIO_REANCHOR_S) {
         if (rig.speed !== effectiveSpeed) {
+          // 保持源位置连续，再用新速率从此刻重锚。否则 startedAt/startOffset
+          // 仍按旧速率解释，淡变与音源会逐渐错位。
+          rig.startOffset = clamp(
+            rig.startOffset + (this.audioCtx.currentTime - rig.startedAt) * rig.speed,
+            segment.source_start_us / 1e6,
+            segment.source_end_us / 1e6,
+          );
+          rig.startedAt = this.audioCtx.currentTime;
           rig.speed = effectiveSpeed;
           if (rig.workletActive) rig.worklet!.port.postMessage({ type: "speed", value: effectiveSpeed });
           else rig.source!.playbackRate.value = effectiveSpeed;
@@ -2500,6 +2556,7 @@ export class PreviewSession {
       await ensure.catch(() => undefined); // 取窗失败按缺帧处理（-1），不再向上抛
       // dispose 后抵达：与作废的上传任务同语义（rejected），不产出 compose
       if (this.disposed) throw new Error("session disposed");
+      if (epoch !== this.seekEpoch) return -1;
     }
     const frame = this.frames.getFrame(index);
     // P196：缓冲判定放在取窗落定之后（此刻的"缺帧"才是用户真的在等）
@@ -2887,7 +2944,7 @@ export class PreviewSession {
     this.rigs.clear();
     this.compositor?.terminate();
     this.compositor = null;
-    for (const resolve of this.contextLostResolvers.splice(0)) resolve();
+    this.contextLostResolvers.length = 0;
     this.canvasEl?.remove();
     this.canvasEl = null;
   }

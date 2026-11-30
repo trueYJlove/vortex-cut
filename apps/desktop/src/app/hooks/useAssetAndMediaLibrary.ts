@@ -87,6 +87,27 @@ export function useAssetAndMediaLibrary({
   exitLibraryPreview,
   showNotice,
 }: UseAssetAndMediaLibraryParams) {
+  const jobUnsubscribersRef = useRef(new Set<() => void>());
+  const subscribeManagedJob = useCallback((jobId: Job["job_id"], onUpdate: (job: Job, unsubscribe: () => void) => void) => {
+    let nativeUnsubscribe: () => void = () => undefined;
+    let stopped = false;
+    const unsubscribe = () => {
+      if (stopped) return;
+      stopped = true;
+      jobUnsubscribersRef.current.delete(unsubscribe);
+      nativeUnsubscribe();
+    };
+    nativeUnsubscribe = window.desktop.subscribeJob(jobId, updated => {
+      if (!stopped) onUpdate(updated, unsubscribe);
+    });
+    if (!stopped) jobUnsubscribersRef.current.add(unsubscribe);
+    return unsubscribe;
+  }, []);
+  useEffect(() => () => {
+    for (const unsubscribe of [...jobUnsubscribersRef.current]) unsubscribe();
+    jobUnsubscribersRef.current.clear();
+  }, [project?.project_id]);
+
   const [assets, setAssets] = useState<AssetPresentation[]>([]);
   // P199：资产对账要读"界面此刻到底有哪些素材"。直接用 state 镜像而不是另存一份
   // "上次看到的签名"——装载、UI 导入的乐观追加、刷新素材库都写同一个 state。
@@ -746,7 +767,8 @@ export function useAssetAndMediaLibrary({
     const projectId = project?.project_id;
     const epoch = projectDataEpochRef.current;
     if (!projectId) return;
-    const unsubscribe = window.desktop.subscribeJob(job.job_id, updated => {
+    try {
+      subscribeManagedJob(job.job_id, (updated, unsubscribe) => {
       if (projectRef.current?.project_id !== projectId || projectDataEpochRef.current !== epoch) {
         unsubscribe();
         return;
@@ -758,34 +780,58 @@ export function useAssetAndMediaLibrary({
           void loadProjectData(projectRef.current).catch(() => undefined);
         }
       }
-    });
+      });
+    } catch (error) {
+      if (projectRef.current?.project_id === projectId && projectDataEpochRef.current === epoch) {
+        showNotice(safeErrorMessage(error, "任务状态订阅失败，请刷新任务状态。"));
+      }
+    }
   };
   const submitTranscription = async () => {
     if (!transcriptionAsset) return;
     const model = models.find(item => item.status === "ready" && item.provider_status === "installed");
     if (!model) return;
-    const result = await window.desktop.createTranscription({
-      asset_id: transcriptionAsset.asset_id,
-      model_id: model.model_id,
-      language,
-      word_timestamps: wordTimestamps,
-      license_acceptance: null,
-    });
-    setJobs(items => [result.job, ...items]);
-    setTranscriptionAsset(undefined);
-    trackTranscriptionJob(result.job);
+    const projectId = projectRef.current?.project_id;
+    if (!projectId) return;
+    const epoch = projectDataEpochRef.current;
+    try {
+      const result = await window.desktop.createTranscription({
+        asset_id: transcriptionAsset.asset_id,
+        model_id: model.model_id,
+        language,
+        word_timestamps: wordTimestamps,
+        license_acceptance: null,
+      });
+      if (projectRef.current?.project_id !== projectId || projectDataEpochRef.current !== epoch) return;
+      setJobs(items => [result.job, ...items]);
+      setTranscriptionAsset(undefined);
+      trackTranscriptionJob(result.job);
+    } catch (error) {
+      if (projectRef.current?.project_id === projectId && projectDataEpochRef.current === epoch) {
+        showNotice(safeErrorMessage(error, "启动转录失败。"));
+      }
+    }
   };
   const retryTranscription = async (job: Job) => {
     if (!job.asset_id || !job.model_id) return;
-    const result = await window.desktop.createTranscription({
-      asset_id: job.asset_id,
-      model_id: job.model_id,
-      language: "auto",
-      word_timestamps: true,
-      license_acceptance: null,
-    });
-    setJobs(items => [result.job, ...items]);
-    trackTranscriptionJob(result.job);
+    const projectId = projectRef.current?.project_id;
+    const epoch = projectDataEpochRef.current;
+    try {
+      const result = await window.desktop.createTranscription({
+        asset_id: job.asset_id,
+        model_id: job.model_id,
+        language: "auto",
+        word_timestamps: true,
+        license_acceptance: null,
+      });
+      if (projectRef.current?.project_id !== projectId || projectDataEpochRef.current !== epoch) return;
+      setJobs(items => [result.job, ...items]);
+      trackTranscriptionJob(result.job);
+    } catch (error) {
+      if (projectRef.current?.project_id === projectId && projectDataEpochRef.current === epoch) {
+        showNotice(safeErrorMessage(error, "重试转录失败。"));
+      }
+    }
   };
   const cancelJob = async (job: Job) => {
     const updated = await window.desktop.cancelJob(job.job_id);
@@ -794,32 +840,42 @@ export function useAssetAndMediaLibrary({
 
   const refreshCvSummary = useCallback(
     async (assetId: AssetId) => {
-      if (!project) return;
+      const currentProject = projectRef.current;
+      if (!currentProject) return;
+      const epoch = projectDataEpochRef.current;
       try {
-        const summary = await window.desktop.getCvAnalysis({ project_id: project.project_id, asset_id: assetId, generate: false });
+        const summary = await window.desktop.getCvAnalysis({ project_id: currentProject.project_id, asset_id: assetId, generate: false });
+        if (projectRef.current?.project_id !== currentProject.project_id || projectDataEpochRef.current !== epoch) return;
         setCvSummaries(current => ({ ...current, [assetId]: summary }));
       } catch {
         /* 摘要拉取失败不打断素材列表 */
       }
     },
-    [project],
+    [projectRef, projectDataEpochRef],
   );
   const startCvAnalysis = (item: AssetPresentation, knobs?: { target_gap_us?: number; budget_per_minute_s?: number }) => {
     const assetId = item.asset.asset_id;
     if (!project || cvBusy) return;
+    const projectId = project.project_id;
+    const epoch = projectDataEpochRef.current;
     setCvBusy(assetId);
     void (async () => {
       try {
         const summary = await window.desktop.getCvAnalysis({
-          project_id: project.project_id,
+          project_id: projectId,
           asset_id: assetId,
           generate: true,
           ...(knobs?.target_gap_us ? { target_gap_us: knobs.target_gap_us } : {}),
           ...(knobs?.budget_per_minute_s ? { budget_per_minute_s: knobs.budget_per_minute_s } : {}),
         });
+        if (projectRef.current?.project_id !== projectId || projectDataEpochRef.current !== epoch) return;
         setCvSummaries(current => ({ ...current, [assetId]: summary }));
         if (summary.job_id) {
-          const unsubscribe = window.desktop.subscribeJob(summary.job_id, job => {
+          subscribeManagedJob(summary.job_id, (job, unsubscribe) => {
+            if (projectRef.current?.project_id !== projectId || projectDataEpochRef.current !== epoch) {
+              unsubscribe();
+              return;
+            }
             if (["succeeded", "failed", "cancelled", "interrupted"].includes(job.status)) {
               unsubscribe();
               void refreshCvSummary(assetId);
@@ -829,9 +885,11 @@ export function useAssetAndMediaLibrary({
           void refreshCvSummary(assetId);
         }
       } catch (caught) {
-        showNotice(safeErrorMessage(caught, "CV 信号分析发起失败。"), "error");
+        if (projectRef.current?.project_id === projectId && projectDataEpochRef.current === epoch) {
+          showNotice(safeErrorMessage(caught, "CV 信号分析发起失败。"), "error");
+        }
       } finally {
-        setCvBusy(null);
+        if (projectRef.current?.project_id === projectId && projectDataEpochRef.current === epoch) setCvBusy(null);
       }
     })();
   };

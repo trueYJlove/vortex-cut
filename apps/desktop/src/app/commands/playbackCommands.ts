@@ -1,4 +1,5 @@
 import { duration } from "../appHelpers.js";
+import { stepTimeByFrames } from "../timeline/geometry.js";
 import type {
   CommandDefinition,
   CommandResult,
@@ -19,7 +20,7 @@ export const playPauseCommand: CommandDefinition<Record<string, never>, { toggle
     properties: {},
     additionalProperties: false,
   },
-  disabledReason: ctx => (ctx.previewAssetMediaUrl ? undefined : "需要预览素材"),
+  disabledReason: ctx => (ctx.previewAssetMediaUrl || ctx.timeline ? undefined : "需要预览素材"),
   execute(ctx) {
     ctx.togglePlayback();
     return { ok: true, command: "play.pause", data: { toggled: true } };
@@ -46,7 +47,7 @@ export const playbackSeekCommand: CommandDefinition<PlaybackSeekPayload, { timeU
     if (!ctx.timeline) {
       return { ok: false, command: "playback.seek", code: "TIMELINE_REQUIRED", message: "需要时间线" };
     }
-    if (typeof payload?.timeUs !== "number" || !Number.isFinite(payload.timeUs) || payload.timeUs < 0) {
+    if (typeof payload?.timeUs !== "number" || !Number.isSafeInteger(payload.timeUs) || payload.timeUs < 0) {
       return { ok: false, command: "playback.seek", code: "INVALID_PAYLOAD", message: "timeUs 必须为非负有限数值" };
     }
     const maxUs = duration(ctx.working);
@@ -78,15 +79,13 @@ export const playbackStepFramesCommand: CommandDefinition<PlaybackStepFramesPayl
     if (!ctx.working) {
       return { ok: false, command: "playback.stepFrames", code: "TIMELINE_REQUIRED", message: "需要时间线" };
     }
-    if (typeof payload?.frames !== "number" || !Number.isFinite(payload.frames)) {
+    if (typeof payload?.frames !== "number" || !Number.isSafeInteger(payload.frames)) {
       return { ok: false, command: "playback.stepFrames", code: "INVALID_PAYLOAD", message: "frames 必须为有效整数" };
     }
-    const fps = ctx.working.canvas.fps_num && ctx.working.canvas.fps_den
-      ? ctx.working.canvas.fps_num / ctx.working.canvas.fps_den
-      : 30;
-    const frameUs = Math.round(1_000_000 / fps);
+    const fpsNum = ctx.working.canvas.fps_num || 30;
+    const fpsDen = ctx.working.canvas.fps_den || 1;
     const currentUs = ctx.playheadStore.get();
-    const nextUs = Math.max(0, Math.min(duration(ctx.working), currentUs + frameUs * payload.frames));
+    const nextUs = Math.max(0, Math.min(duration(ctx.working), stepTimeByFrames(currentUs, payload.frames, fpsNum, fpsDen)));
     ctx.exitLibraryPreview();
     ctx.seekFromUser(nextUs);
     return { ok: true, command: "playback.stepFrames", data: { timeUs: nextUs, frames: payload.frames } };

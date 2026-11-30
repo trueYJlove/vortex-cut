@@ -24,20 +24,40 @@ describe("Desktop preload 白名单", () => {
     await api.testCandidateProviderCapability("provider_1");
     await api.testTimelinePatchProviderCapability("provider_1");
     await api.getCandidateClipMedia({ project_id: "project_1", candidate_plan_id: "candidate_1", candidate_clip_id: "candidate_clip_1" });
+    await api.getRecipe("recipe_1");
+    await api.getCandidatePlan("candidate_1");
     expect(invoke.mock.calls).toEqual([
       ["provider:set-secret", { provider_config_id: "provider_1", secret: "test-secret" }],
       ["provider:delete-secret", "provider_1"],
       ["planning:test-provider-capability", "provider_1"],
       ["planning-patch:test-provider-capability", "provider_1"],
-      ["planning:clip-media", { project_id: "project_1", candidate_plan_id: "candidate_1", candidate_clip_id: "candidate_clip_1" }]
+      ["planning:clip-media", { project_id: "project_1", candidate_plan_id: "candidate_1", candidate_clip_id: "candidate_clip_1" }],
+      ["recipe:get", "recipe_1"],
+      ["planning:get", "candidate_1"]
     ]);
   });
 
-  it("Job 订阅使用固定派生 channel，且解除订阅会删除相同 listener", () => {
+  it("Job 订阅轮询 job:get，且解除订阅后停止继续轮询", async () => {
     const api = expose.mock.calls[0][1] as { subscribeJob(jobId: string, listener: (job: unknown) => void): () => void };
+    const job = { job_id: "job_1", status: "running" };
+    invoke.mockResolvedValueOnce(job);
     const listener = vi.fn(); const stop = api.subscribeJob("job_1", listener);
-    expect(on).toHaveBeenCalledWith("job:event:job_1", expect.any(Function));
-    stop(); expect(removeListener).toHaveBeenCalledWith("job:event:job_1", expect.any(Function));
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("job:get", "job_1"));
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledWith(job));
+    stop();
+    expect(on).not.toHaveBeenCalled();
+    expect(removeListener).not.toHaveBeenCalled();
+  });
+  it("runtime error 通过类型化订阅暴露，并在取消时移除相同 listener", () => {
+    const api = expose.mock.calls[0][1] as { onRuntimeError(listener: (message: string) => void): () => void };
+    const listener = vi.fn();
+    const stop = api.onRuntimeError(listener);
+    const [channel, handler] = on.mock.calls[0]!;
+    expect(channel).toBe("runtime:error");
+    (handler as (event: unknown, message: unknown) => void)({}, "core unavailable");
+    expect(listener).toHaveBeenCalledWith("core unavailable");
+    stop();
+    expect(removeListener).toHaveBeenCalledWith("runtime:error", handler);
   });
   it("native File path is resolved only inside preload and never returned in import metadata", async () => {
     const api = expose.mock.calls[0][1] as { importDroppedAssets(input: { project_id: string; files: readonly File[] }): Promise<unknown> };
@@ -76,8 +96,9 @@ describe("Desktop preload 白名单", () => {
       ["getPreviewIrV2Manifest", [{}]], ["getPreviewIrV2Window", [{}]],
       ["updateEditorLoad", ["playing"]], ["diagnostics", []]
     ];
+    invoke.mockClear();
     for (const [name, args] of calls) await api[name](...args);
-    expect(invoke).toHaveBeenCalledTimes(6 + calls.length);
+    expect(invoke).toHaveBeenCalledTimes(calls.length);
     expect(invoke.mock.calls.every(([channel]) => typeof channel === "string" && !channel.includes("secret:get") && !channel.includes("admin"))).toBe(true);
   });
 });

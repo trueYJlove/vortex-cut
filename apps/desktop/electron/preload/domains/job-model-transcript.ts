@@ -12,6 +12,8 @@ import type {
   TranscriptId,
   TranscriptPage,
   TranscriptionCreateResponse,
+  CandidatePlan,
+  Recipe,
 } from "@aivideo/contracts";
 
 export interface JobModelTranscriptPreloadApi {
@@ -22,6 +24,8 @@ export interface JobModelTranscriptPreloadApi {
   /** 移除一条已结束的任务记录（历史清理）；运行中/排队中由 Core 拒绝。 */
   deleteJob: (jobId: JobId) => Promise<void>;
   subscribeJob: (jobId: JobId, listener: (job: Job) => void) => () => void;
+  getRecipe: (recipeId: Recipe["recipe_id"]) => Promise<Recipe>;
+  getCandidatePlan: (candidatePlanId: CandidatePlan["candidate_plan_id"]) => Promise<CandidatePlan>;
   listModels: (params?: { status?: string; limit?: number; cursor?: string }) => Promise<ModelDownloadPage>;
   getModel: (modelId: ModelId) => Promise<ModelDetail>;
   downloadModel: (input: { model_id: ModelId; license_acceptance: string | null }) => Promise<ModelDownloadResponse>;
@@ -42,11 +46,32 @@ export function createJobModelTranscriptPreloadApi(): JobModelTranscriptPreloadA
     cancelJob: jobId => ipcRenderer.invoke("job:cancel", jobId),
     deleteJob: jobId => ipcRenderer.invoke("job:delete", jobId),
     subscribeJob: (jobId, listener) => {
-      const channel = `job:event:${jobId}`;
-      const handler = (_event: Electron.IpcRendererEvent, job: Job) => listener(job);
-      ipcRenderer.on(channel, handler);
-      return () => ipcRenderer.removeListener(channel, handler);
+      // Main has no Core push-event channel. Poll the registered job:get invoke
+      // route instead of subscribing to a renderer event that Main never emits.
+      let active = true;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let lastSnapshot = "";
+      const poll = async () => {
+        try {
+          const job = await ipcRenderer.invoke("job:get", jobId) as Job;
+          if (active && job && typeof job === "object") {
+            const snapshot = JSON.stringify(job);
+            if (snapshot !== lastSnapshot) {
+              lastSnapshot = snapshot;
+              listener(job);
+            }
+          }
+        } catch { /* temporary Core restarts are retried while subscribed */ }
+        if (active) timer = setTimeout(() => { void poll(); }, 1_000);
+      };
+      void poll();
+      return () => {
+        active = false;
+        if (timer !== undefined) clearTimeout(timer);
+      };
     },
+    getRecipe: recipeId => ipcRenderer.invoke("recipe:get", recipeId),
+    getCandidatePlan: candidatePlanId => ipcRenderer.invoke("planning:get", candidatePlanId),
     listModels: params => ipcRenderer.invoke("model:list", params),
     getModel: modelId => ipcRenderer.invoke("model:get", modelId),
     downloadModel: input => ipcRenderer.invoke("model:download", input),
