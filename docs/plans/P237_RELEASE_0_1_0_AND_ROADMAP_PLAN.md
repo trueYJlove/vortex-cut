@@ -11,6 +11,7 @@
 | D2 | P235-R4 HTML `page` | **降级挂起**：保留已冻结架构与 Schema 预留（`asset_kind=page` 不删），移出 P235 验收范围；待 P236 Agent 工作区落地且出现真实“Agent 生成动效”需求后再单独立项 | 执行用户 HTML 安全面大（sandbox/网络/资源白名单/越权负例），与 ADR-0003 隐私承诺张力大；核心场景已由字幕/花字/关键帧覆盖 |
 | D3 | P220 色彩令牌 | **以 Graphite `--dlg-primary`（`#35d6ae`）为单一来源**：先 `--vc-accent: var(--dlg-primary)` 别名收敛，再逐步替换约 29 处引用，最后删除旧令牌 | 两色（`#25d3ac` vs `#35d6ae`）肉眼几乎无差，本质是单源化；别名零视觉风险；与 P217 方向一致 |
 | D4 | 版本节奏 | **定义 0.1.0 发布门**（见 §5）；P236 作为 0.2.0 主题 | 用客观门槛逼迫收口；0.1.0 聚焦“稳定可用”，0.2.0 聚焦“Agent 协作” |
+| D5 | 0.7 / 0.8 人工核销项 | **先豁免放行 0.1.0 发布**（2026-11-29 用户确认），保留在 `STATUS.md` §4 / `BACKLOG.md` 后续核销 | 不阻塞 0.1.0 过门发布；自动化门禁与主链 E2E 已覆盖可机判项 |
 
 ## 1. 阶段 0：签字/补证收口（约 1 周，不新增功能）
 
@@ -22,8 +23,8 @@
 - [x] **0.4 P231** 补 A2 `ffmpeg`/IR 逐像素对拍证据，达标后核销。（2026-11-28 已核销：修复 ffmpeg.py 4 处多轨/盒模型缺陷，test_p231_a2_pixel_parity_real.py + 真媒体回归 + pnpm run ci 全绿）
 - [x] **0.5 P206** 补 `App.tsx` `assetOriginalRatio` 在“适应”模式读取 `rotation` + 竖拍铺满画布回归锁测试，完成后核销。（2026-11-28 已核销：原「适应」assetOriginalRatio 已由 2026-11-18 画布比例真源裁决取代；补修 ffmpeg.py _pip_overlay_chain 旋转换轴并补全 IR/FFmpeg 真渲染/Desktop texSwap 竖拍铺满回归锁，同时在 setup.ts 同步 asyncUtilTimeout 至 5s，pnpm run ci 全绿）
 - [x] **0.6 P220** 按 D3 写入别名 `--vc-accent: var(--dlg-primary)`（第一步），后续替换随日常改动推进；别名落地后 P220 行改为“迁移中”。（2026-11-28 已完成第一步：`01-shell-and-timeline.css` 改为 `--vc-accent: var(--dlg-primary)`、移除 `08-workspace-studio-and-theme.css` 浅色重复字面量、新增 `theme-token-coverage.test.ts` 单源守卫，`STATUS.md` / `BACKLOG.md` 已更新为「迁移中」，`pnpm run ci` 全绿）
-- [ ] **0.7 Wave1-L3**（需人工）：用户真机听感/审美签字。
-- [ ] **0.8 P227**（需人工真机）：4K 对照、`VITE_AIVS_GPU=1` 回退无黑屏、假硬解提示验证。
+- [ ] **0.7 Wave1-L3**（需人工）：用户真机听感/审美签字。（2026-11-29 按 D5 豁免放行 0.1.0，保留在 `STATUS.md` §4 / `BACKLOG.md`）
+- [ ] **0.8 P227**（需人工真机）：4K 对照、`VITE_AIVS_GPU=1` 回退无黑屏、假硬解提示验证。（2026-11-29 按 D5 豁免放行 0.1.0，保留在 `STATUS.md` §4 / `BACKLOG.md`）
 
 ## 2. 阶段 1：P235 语义正确性优先（2–3 周）
 
@@ -47,15 +48,15 @@
 
 ## 5. 0.1.0 发布门（Release Gate）
 
-必须全部满足：
-1. 阶段 0 核销清单完成（人工项 0.7/0.8 已签字或用户明确豁免）；
-2. P235-R1/R2/R3 闭环；
-3. iPhone 素材兼容包（P203/P204/P206）闭环；
-4. `pnpm run ci` 与 `pnpm run ci:release` 全绿（`p33-seek-play` 的 `test.fixme` 与 `stage4d` env-gate 用例按现状可接受）。
+已满足（2026-11-29 过门放行 `0.1.0`）：
+1. [x] 阶段 0 核销清单完成（0.1–0.6 已核销；人工项 0.7/0.8 按 D5 用户明确豁免放行）；
+2. [x] P235-R1/R2/R3 闭环；
+3. [x] iPhone 素材兼容包（P203/P204/P206 + P216）闭环；
+4. [x] `pnpm run ci` 与 `pnpm run ci:release` 全绿（`p33-seek-play` 的 `test.fixme` 与 `stage4d` env-gate 用例按现状可接受）。
 
 **明确不阻塞**：P200（按 B.2 降级为已知边界）、P161（按 D1）、P236（0.2.0）、W2.2/W2.3（冻结）。
 
-发布动作：`package.json` 版本 0.0.1 → 0.1.0，同步 STATUS.md §2 发布版本字段，按 Rule 7 清理已核销文档。
+发布动作（已完成）：`package.json` 等版本清单 `0.0.1 → 0.1.0`，已同步 [`../STATUS.md`](../STATUS.md) §2 发布版本字段，并将 0.7/0.8 豁免留存 §4 后续跟踪。
 
 ## 6. 阶段 2（0.2.0 主题）：P236 规划门与切片
 
