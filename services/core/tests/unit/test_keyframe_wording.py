@@ -61,7 +61,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[4]
 DOCS = REPO / "docs"
 
-# 扫描范围：递归 glob 全量（覆盖 keyframe-understanding 活规格与历史 W3_3_*/KEYFRAME_UNDERSTANDING_* 命名）。
+# 扫描范围：递归 glob 全量（覆盖 keyframe-understanding 活规格与历史
+# W3_3_*/KEYFRAME_UNDERSTANDING_* 命名）。
 # **不要**换成写死的文件名列表——那会让将来新增的实施记录自动逃逸。
 SCAN_GLOBS = ("**/keyframe-understanding*.md", "**/W3_3_*.md", "**/KEYFRAME_UNDERSTANDING_*.md")
 

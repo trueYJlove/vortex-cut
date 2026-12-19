@@ -92,7 +92,7 @@ class DerivedMediaCache:
         self.db = db
         self.cache_root = cache_root
         self.disk_budget_bytes = disk_budget_bytes
-        self._inflight: dict[str, object] = {}
+        self._inflight: dict[str, float] = {}
         self._pins: dict[str, float] = {}
         self._lock = threading.Lock()
 
@@ -283,7 +283,7 @@ class DerivedMediaCache:
         now = _time.monotonic()
         for row in rows:
             holder = inflight.get(row["cache_key"])
-            if holder is not None and now - float(holder) < _PIN_TIMEOUT_S:
+            if holder is not None and now - holder < _PIN_TIMEOUT_S:
                 continue  # 在途（同进程）：留给 commit/mark_failed
             try:
                 root = self._validated_entry_root(row["cache_key"], row["kind"])

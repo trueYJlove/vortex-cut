@@ -65,12 +65,19 @@ CREATE TABLE agent_session_egress_consents (
   consumed_at TEXT NULL
 );
 
-CREATE TRIGGER agent_session_previews_no_update BEFORE UPDATE ON agent_session_egress_previews BEGIN SELECT RAISE(ABORT,'agent session previews are immutable'); END;
-CREATE TRIGGER agent_session_previews_no_delete BEFORE DELETE ON agent_session_egress_previews BEGIN SELECT RAISE(ABORT,'agent session previews are immutable'); END;
-CREATE TRIGGER agent_session_consents_no_delete BEFORE DELETE ON agent_session_egress_consents BEGIN SELECT RAISE(ABORT,'agent session consents are immutable'); END;
+CREATE TRIGGER agent_session_previews_no_update BEFORE UPDATE ON agent_session_egress_previews\
+ BEGIN SELECT RAISE(ABORT,'agent session previews are immutable'); END;
+CREATE TRIGGER agent_session_previews_no_delete BEFORE DELETE ON agent_session_egress_previews\
+ BEGIN SELECT RAISE(ABORT,'agent session previews are immutable'); END;
+CREATE TRIGGER agent_session_consents_no_delete BEFORE DELETE ON agent_session_egress_consents\
+ BEGIN SELECT RAISE(ABORT,'agent session consents are immutable'); END;
 CREATE TRIGGER agent_session_consents_only_consume BEFORE UPDATE ON agent_session_egress_consents
-WHEN NOT (OLD.consumed_at IS NULL AND NEW.consumed_at IS NOT NULL AND NEW.id=OLD.id AND NEW.egress_preview_id=OLD.egress_preview_id AND NEW.payload_sha256=OLD.payload_sha256 AND NEW.created_at=OLD.created_at)
+WHEN NOT (OLD.consumed_at IS NULL AND NEW.consumed_at IS NOT NULL AND NEW.id=OLD.id AND\
+ NEW.egress_preview_id=OLD.egress_preview_id AND NEW.payload_sha256=OLD.payload_sha256 AND\
+ NEW.created_at=OLD.created_at)
 BEGIN SELECT RAISE(ABORT,'agent session consents are immutable except first consumption'); END;
-CREATE TRIGGER agent_steps_no_update BEFORE UPDATE ON agent_steps BEGIN SELECT RAISE(ABORT,'agent steps are immutable'); END;
-CREATE TRIGGER agent_steps_no_delete BEFORE DELETE ON agent_steps BEGIN SELECT RAISE(ABORT,'agent steps are immutable'); END;
+CREATE TRIGGER agent_steps_no_update BEFORE UPDATE ON agent_steps BEGIN SELECT RAISE(ABORT,\
+'agent steps are immutable'); END;
+CREATE TRIGGER agent_steps_no_delete BEFORE DELETE ON agent_steps BEGIN SELECT RAISE(ABORT,\
+'agent steps are immutable'); END;
 """

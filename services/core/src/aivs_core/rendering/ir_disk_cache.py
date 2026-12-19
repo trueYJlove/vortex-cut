@@ -15,7 +15,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -102,7 +101,9 @@ class PreviewIrDiskCache:
             self._discard(path)
             return None
 
-    def store(self, manifest_id: str, asset_fingerprints: list[str], payload: dict[str, Any]) -> None:
+    def store(
+        self, manifest_id: str, asset_fingerprints: list[str], payload: dict[str, Any]
+    ) -> None:
         entry = {
             "meta": {
                 "manifest_id": manifest_id,

@@ -21,7 +21,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from aivs_core.rendering.ass import build_ass, CaptionResources
+from aivs_core.rendering.ass import CaptionResources, build_ass
 
 # 由 __file__ 推导（而非依赖 pytest 的 cwd）：本测试的 subprocess 用独立
 # render_cwd，仓库路径必须与进程 cwd 解耦（与 test_cv_signals_real 同款做法）。

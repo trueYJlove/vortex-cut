@@ -13,8 +13,9 @@ from __future__ import annotations
 
 import hashlib
 import subprocess
+from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any, Callable
+from typing import Any
 
 # 与 contracts DECODE_CAPABILITY_CODECS 对齐。
 DECODE_CAPABILITY_CODECS = ("avc", "hevc", "av1")
@@ -68,7 +69,9 @@ class DecodeCapabilityProbe:
         if self._cache is None or self._cache["ffmpeg_fingerprint"] != fingerprint:
             self._cache = {
                 "decoders": self._probe_decoders(),
-                "probed_at": datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+                "probed_at": datetime.now(UTC)
+                .isoformat(timespec="milliseconds")
+                .replace("+00:00", "Z"),
                 "ffmpeg_fingerprint": fingerprint,
             }
         return dict(self._cache)

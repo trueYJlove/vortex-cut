@@ -16,7 +16,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
@@ -165,7 +165,7 @@ def test_aging_step_boundaries() -> None:
 
 def test_persisted_wall_clock_age_is_projected_to_monotonic_domain() -> None:
     scheduler = JobScheduler(clock=LeaseClock())
-    created_at = datetime.fromtimestamp(1_000.0, timezone.utc).isoformat()
+    created_at = datetime.fromtimestamp(1_000.0, UTC).isoformat()
     projected = _iso_to_monotonic(
         created_at, wall_now=1_095.0, monotonic_now=500.0,
     )

@@ -45,7 +45,7 @@ class FakeResponse:
 
 
 class FakeStream:
-    def __init__(self, client: "FakeClient", call: dict) -> None:
+    def __init__(self, client: FakeClient, call: dict) -> None:
         self.client = client
         self.call = call
 

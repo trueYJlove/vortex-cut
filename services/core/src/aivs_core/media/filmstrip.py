@@ -21,8 +21,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from ..database import json_loads
 from .process import process_group_kwargs, terminate_process_tree
@@ -154,7 +155,9 @@ async def generate_filmstrip(
     if cancelled or cancel_event.is_set():
         raise FilmstripBuildError("JOB_CANCELLED", "任务已取消")
     if process.returncode != 0:
-        raise FilmstripBuildError("FILMSTRIP_FFMPEG_FAILED", "FFmpeg 缩略图生成失败: " + stderr[-300:])
+        raise FilmstripBuildError(
+            "FILMSTRIP_FFMPEG_FAILED", "FFmpeg 缩略图生成失败: " + stderr[-300:]
+        )
 
     sprite = b"".join(chunks)
     if not sprite:
@@ -289,7 +292,9 @@ class FilmstripService:
         return ladder_step_ms(raw_step_ms)
 
     def duration_us_of(self, asset_row: dict[str, Any]) -> int:
-        media_info = json_loads(asset_row["media_info_json"]) if asset_row["media_info_json"] else {}
+        media_info = (
+            json_loads(asset_row["media_info_json"]) if asset_row["media_info_json"] else {}
+        )
         return int(media_info.get("duration_us") or 0)
 
     # ---- 作业登记 ----
@@ -357,7 +362,7 @@ class FilmstripService:
             if not (probe.get("video_streams") or []):
                 raise FilmstripBuildError("MEDIA_NO_VIDEO", "素材无视频流")
             if duration_us <= 0:
-                duration_us = int((probe.get("duration_us") or 0))
+                duration_us = int(probe.get("duration_us") or 0)
             if duration_us <= 0:
                 raise FilmstripBuildError("FILMSTRIP_NO_DURATION", "素材时长未知")
             if stage:

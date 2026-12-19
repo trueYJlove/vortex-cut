@@ -23,8 +23,8 @@ MAX_DECODE_FRAMES_PER_REQUEST = 32
 NV12_MAGIC = b"AIV1"
 
 # PTS 表缓存：ffprobe -show_frames 对长片可达数秒～数十秒，逐帧请求不可重复付
-_pts_cache: dict[tuple[str, int, int], list["FramePts"]] = {}
-_pts_inflight: dict[tuple[str, int, int], asyncio.Task[list["FramePts"]]] = {}
+_pts_cache: dict[tuple[str, int, int], list[FramePts]] = {}
+_pts_inflight: dict[tuple[str, int, int], asyncio.Task[list[FramePts]]] = {}
 _PTS_CACHE_MAX = 8
 # 条目数之外再限制总帧数，避免 8 个长片的完整 FramePts 表常驻占满 Core 内存。
 _PTS_CACHE_MAX_FRAMES = 500_000
@@ -73,7 +73,8 @@ def locate_nearest_pts(target_us: int, pts_list: list[FramePts]) -> FramePts:
     if diff > PTS_NEAREST_MAX_DIFF_US:
         raise FrameDecodeError(
             "DECODE_FRAME_NOT_FOUND",
-            f"目标 {target_us}μs 无帧（最近 {best.pts_us}μs，diff {diff}μs > {PTS_NEAREST_MAX_DIFF_US}）",
+            f"目标 {target_us}μs 无帧（最近 {best.pts_us}μs，"
+            f"diff {diff}μs > {PTS_NEAREST_MAX_DIFF_US}）",
         )
     return best
 
@@ -192,7 +193,9 @@ def pack_nv12_response(
     return b"".join(parts)
 
 
-async def _probe_frame_pts(ffprobe: Path, input_path: Path, timeout: float = 120.0) -> list[FramePts]:
+async def _probe_frame_pts(
+    ffprobe: Path, input_path: Path, timeout: float = 120.0
+) -> list[FramePts]:
     """ffprobe -show_packets（解封装）取视频帧 PTS（P69 快速通道）。
 
     结果按 (path, size, mtime) 缓存——逐帧 decode-frames 不可每次重付全表探测。
@@ -233,7 +236,10 @@ async def _probe_frame_pts(ffprobe: Path, input_path: Path, timeout: float = 120
     if not pts:
         raise FrameDecodeError("DECODE_NO_FRAMES", "ffprobe 未给出视频帧时间戳")
     _pts_cache[cache_key] = pts
-    while len(_pts_cache) > _PTS_CACHE_MAX or sum(len(item) for item in _pts_cache.values()) > _PTS_CACHE_MAX_FRAMES:
+    while (
+        len(_pts_cache) > _PTS_CACHE_MAX
+        or sum(len(item) for item in _pts_cache.values()) > _PTS_CACHE_MAX_FRAMES
+    ):
         _pts_cache.pop(next(iter(_pts_cache)))
     return pts
 
@@ -354,7 +360,6 @@ async def decode_nv12_frames(
             f"期望 {len(unique_indices)} 帧，得到 {produced}",
         )
     y_size = width * height
-    uv_size = y_size // 2
     by_index: dict[int, DecodedPlaneFrame] = {}
     for slot, index in enumerate(unique_indices):
         base = slot * frame_size

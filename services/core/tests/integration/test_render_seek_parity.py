@@ -244,7 +244,9 @@ class TestDeepSeekParity:
         _run(*deep_args, cwd=tmp_path)
         assert legacy_out.exists() and deep_out.exists()
 
-        assert _frame_digest(legacy_out) == _frame_digest(deep_out), "深定位帧序列必须与 legacy 逐位一致"
+        assert _frame_digest(legacy_out) == _frame_digest(deep_out), (
+            "深定位帧序列必须与 legacy 逐位一致"
+        )
         # 音频：幅值容差对拍（AAC 非比特精确解码——容差 1024/32767 ≈ 3%；
         # 实测量化噪声 max 617 ≈ 1.9%，容差取上限的稳健值）
         max_diff, total = _audio_max_abs_diff(legacy_out, deep_out)

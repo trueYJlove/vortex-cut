@@ -43,9 +43,9 @@ from .migrations.database_v42 import V42_SQL
 from .migrations.database_v43 import V43_SQL
 from .migrations.database_v44 import V44_SQL
 from .migrations.database_v45 import V45_SQL, backfill_legacy_transition_identities
+from .performance import measured
 
 _MAX_DATABASE_BACKUPS = 10
-from .performance import measured
 
 
 def utc_now() -> str:

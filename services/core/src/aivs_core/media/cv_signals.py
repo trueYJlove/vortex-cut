@@ -21,8 +21,9 @@ from __future__ import annotations
 import asyncio
 import math
 import time
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable
+from typing import Any
 
 import numpy as np
 
@@ -489,7 +490,12 @@ class FaceDetector:
         """一帧人脸检测（输入任意尺寸 HxWx3 RGB；返回过阈分数列表）。"""
         blob = _letterbox_640(frame_rgb)
         outputs = self._session.run(None, {self._input_name: blob})
-        return _decode_yunet_detections(outputs)
+        tensors: list[np.ndarray] = []
+        for output in outputs:
+            if not isinstance(output, np.ndarray):
+                raise ValueError("YuNet output must be a dense array")
+            tensors.append(output)
+        return _decode_yunet_detections(tensors)
 
 
 def _letterbox_640(frame_rgb: np.ndarray) -> np.ndarray:
@@ -687,7 +693,7 @@ async def analyze_faces(
 async def analyze_video(
     ffmpeg: Path,
     input_path: Path,
-    cancel_event: asyncio.Event,
+    cancel_event: asyncio.Event | _CombinedCancel,
     *,
     skip_frame: bool = False,
     sample_interval_s: float = MIN_SAMPLE_INTERVAL,
@@ -1183,7 +1189,8 @@ class CvSignalService:
                 try:
                     db.executemany(
                         "INSERT INTO cv_samples(id,analysis_id,sample_index,timestamp_us,"
-                        "scene_cut,motion_energy,sharpness,brightness,audio_energy,face_count,face_score) "
+                        "scene_cut,motion_energy,sharpness,brightness,audio_energy,face_count,"
+                        "face_score) "
                         "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                         [
                             (

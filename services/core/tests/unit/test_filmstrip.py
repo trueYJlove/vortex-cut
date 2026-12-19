@@ -8,10 +8,10 @@
 """
 from __future__ import annotations
 
-import pytest
-
 from aivs_core.media.filmstrip import (
-    _jpeg_size, filmstrip_args, ladder_step_ms,
+    _jpeg_size,
+    filmstrip_args,
+    ladder_step_ms,
 )
 
 

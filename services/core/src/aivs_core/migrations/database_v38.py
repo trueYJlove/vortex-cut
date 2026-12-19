@@ -7,7 +7,8 @@ from __future__ import annotations
 # 必须在**代码里**拒绝，靠读文档的约束会腐烂。
 #
 # 三列语义：
-#   quality_status   'unvalidated' = 未通过精度门（本门交付态）；另有 'validated' 供将来精度门通过后升级
+# quality_status   'unvalidated' = 未通过精度门（本门交付态）；另有 'validated'
+# 供将来精度门通过后升级
 #   quality_basis     判定所依据的门（含阈值文本），便于回溯「当时按哪条线判的」
 #   usable_for        JSON 数组；'reference' 恒在，'multicam_switch' **不在其中**
 #                     （下游检查**按取值**而非版本号，故将来升级无需改下游代码）

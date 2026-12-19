@@ -7,7 +7,8 @@ CREATE TABLE worklists (
   project_id TEXT NOT NULL REFERENCES projects(id),
   base_revision_id TEXT NOT NULL,
   base_document_sha256 TEXT NOT NULL,
-  status TEXT NOT NULL CHECK(status IN ('prepared','confirmed','running','waiting_for_apply','succeeded','failed','cancelled','expired')),
+  status TEXT NOT NULL CHECK(status IN ('prepared','confirmed','running','waiting_for_apply',\
+'succeeded','failed','cancelled','expired')),
   current_step_ordinal INTEGER NOT NULL DEFAULT 0,
   step_count INTEGER NOT NULL,
   max_steps INTEGER NOT NULL,
@@ -24,7 +25,8 @@ CREATE TABLE worklist_steps (
   kind TEXT NOT NULL CHECK(kind IN ('roughcut','editing_grammar','captions','style')),
   planner_id TEXT NOT NULL,
   params_json TEXT NOT NULL,
-  status TEXT NOT NULL CHECK(status IN ('pending','running','waiting_for_apply','succeeded','failed','cancelled','expired')),
+  status TEXT NOT NULL CHECK(status IN ('pending','running','waiting_for_apply','succeeded',\
+'failed','cancelled','expired')),
   base_revision_id TEXT NULL,
   input_sha256 TEXT NULL,
   proposal_id TEXT NULL,

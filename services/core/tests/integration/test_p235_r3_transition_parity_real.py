@@ -37,7 +37,9 @@ def _make_solid_mp4(path: Path, color: str, duration_s: float = 2.0) -> Path:
     return path
 
 
-def _sample_rgb_at(path: Path, t_sec: float, width: int = 320, height: int = 180) -> tuple[int, int, int]:
+def _sample_rgb_at(
+    path: Path, t_sec: float, width: int = 320, height: int = 180
+) -> tuple[int, int, int]:
     result = subprocess.run(
         [
             str(FFMPEG), "-hide_banner", "-v", "error",
@@ -59,8 +61,17 @@ def _setup_project(tmp_path: Path) -> tuple[Database, TimelineService, RenderPla
         db.execute(
             "INSERT INTO projects(id,name,status,canvas_json,root_dir,root_dir_name,"
             "created_at,updated_at,last_opened_at) VALUES (?,?,?,?,?,?,?,?,?)",
-            ("p1", "P235-R3", "active", json_dumps({"width": 320, "height": 180, "fps_num": 30, "fps_den": 1}),
-             str(tmp_path), "tmp", "now", "now", "now"),
+            (
+                "p1",
+                "P235-R3",
+                "active",
+                json_dumps({"width": 320, "height": 180, "fps_num": 30, "fps_den": 1}),
+                str(tmp_path),
+                "tmp",
+                "now",
+                "now",
+                "now",
+            ),
         )
     return database, TimelineService(database), RenderPlanCompiler(database)
 
@@ -88,7 +99,11 @@ def _patch(service: TimelineService, state: dict, operations: list[dict]) -> dic
 
 
 async def _render_and_validate(
-    plan: dict, probes: dict[str, tuple[Path, dict]], output: Path, work_dir: Path, ffprobe: FFprobe,
+    plan: dict,
+    probes: dict[str, tuple[Path, dict]],
+    output: Path,
+    work_dir: Path,
+    ffprobe: FFprobe,
 ) -> dict:
     plan["output"]["width"] = 320
     plan["output"]["height"] = 180
@@ -128,13 +143,25 @@ def test_p235_r3_active_transitions_and_dormant_compatibility_real_ffmpeg(tmp_pa
     red_probe = asyncio.run(ffprobe.probe(red_path))
     blue_probe = asyncio.run(ffprobe.probe(blue_path))
     green_probe = asyncio.run(ffprobe.probe(green_path))
-    probes = {"a_red": (red_path, red_probe), "a_blue": (blue_path, blue_probe), "a_green": (green_path, green_probe)}
+    probes = {
+        "a_red": (red_path, red_probe),
+        "a_blue": (blue_path, blue_probe),
+        "a_green": (green_path, green_probe),
+    }
 
     # 1. Same-track dip-black: V1 red[0..2s] fade_out=600ms -> V1 blue[2..4s] fade_in=600ms
     db1, svc1, comp1 = _setup_project(tmp_path / "case1")
     for aid, (p, pr) in probes.items():
         _insert_asset(db1, aid, p, pr)
-    s1 = svc1.create("p1", {"schema_version": 1, "source": {"kind": "empty"}, "default_layout": "fit", "caption_preset_id": "default-bottom"})
+    s1 = svc1.create(
+        "p1",
+        {
+            "schema_version": 1,
+            "source": {"kind": "empty"},
+            "default_layout": "fit",
+            "caption_preset_id": "default-bottom",
+        },
+    )
     s1 = _patch(svc1, s1, [
         {"op": "insert_asset_clip", "asset_id": "a_red", "at_index": 0, "track_id": "V1"},
         {"op": "insert_asset_clip", "asset_id": "a_blue", "at_index": 1, "track_id": "V1"},
@@ -178,23 +205,59 @@ def test_p235_r3_active_transitions_and_dormant_compatibility_real_ffmpeg(tmp_pa
     db2, svc2, comp2 = _setup_project(tmp_path / "case2")
     for aid, (p, pr) in probes.items():
         _insert_asset(db2, aid, p, pr)
-    s2 = svc2.create("p1", {"schema_version": 1, "source": {"kind": "empty"}, "default_layout": "fit", "caption_preset_id": "default-bottom"})
-    s2 = _patch(svc2, s2, [
-        {"op": "add_track", "kind": "video", "track_id": "V2"},
-        {"op": "insert_asset_clip", "asset_id": "a_red", "at_index": 0, "track_id": "V1"},
-        {"op": "insert_asset_clip", "asset_id": "a_blue", "at_index": 0, "track_id": "V2", "timeline_start_us": 1_000_000, "edit_mode": "overwrite"},
-    ])
+    s2 = svc2.create(
+        "p1",
+        {
+            "schema_version": 1,
+            "source": {"kind": "empty"},
+            "default_layout": "fit",
+            "caption_preset_id": "default-bottom",
+        },
+    )
+    s2 = _patch(
+        svc2,
+        s2,
+        [
+            {"op": "add_track", "kind": "video", "track_id": "V2"},
+            {"op": "insert_asset_clip", "asset_id": "a_red", "at_index": 0, "track_id": "V1"},
+            {
+                "op": "insert_asset_clip",
+                "asset_id": "a_blue",
+                "at_index": 0,
+                "track_id": "V2",
+                "timeline_start_us": 1_000_000,
+                "edit_mode": "overwrite",
+            },
+        ],
+    )
     v1_clip = next(c for c in s2["current_revision"]["document"]["clips"] if c["track_id"] == "V1")
     v2_clip = next(c for c in s2["current_revision"]["document"]["clips"] if c["track_id"] == "V2")
-    s2 = _patch(svc2, s2, [
-        {"op": "set_clip_transition_facts", "clip_id": v1_clip["clip_id"], "picture_fade_out_us": 1_000_000},
-        {"op": "set_clip_transition_facts", "clip_id": v2_clip["clip_id"], "picture_fade_in_us": 1_000_000},
-    ])
+    s2 = _patch(
+        svc2,
+        s2,
+        [
+            {
+                "op": "set_clip_transition_facts",
+                "clip_id": v1_clip["clip_id"],
+                "picture_fade_out_us": 1_000_000,
+            },
+            {
+                "op": "set_clip_transition_facts",
+                "clip_id": v2_clip["clip_id"],
+                "picture_fade_in_us": 1_000_000,
+            },
+        ],
+    )
     assert len(s2["active_transitions"]) == 1
     assert s2["active_transitions"][0]["kind"] == "dissolve"
-    assert (s2["active_transitions"][0]["start_us"], s2["active_transitions"][0]["end_us"]) == (1_000_000, 2_000_000)
+    assert (s2["active_transitions"][0]["start_us"], s2["active_transitions"][0]["end_us"]) == (
+        1_000_000,
+        2_000_000,
+    )
 
-    p2_export = comp2.compile("p1", s2["current_revision"]["timeline_revision_id"], mode="final_export")
+    p2_export = comp2.compile(
+        "p1", s2["current_revision"]["timeline_revision_id"], mode="final_export"
+    )
     ir2 = project_preview_ir(
         p2_export,
         {inp["asset_id"]: probes[inp["asset_id"]][1] for inp in p2_export["inputs"]},
@@ -213,20 +276,49 @@ def test_p235_r3_active_transitions_and_dormant_compatibility_real_ffmpeg(tmp_pa
     db3, svc3, comp3 = _setup_project(tmp_path / "case3")
     for aid, (p, pr) in probes.items():
         _insert_asset(db3, aid, p, pr)
-    s3 = svc3.create("p1", {"schema_version": 1, "source": {"kind": "empty"}, "default_layout": "fit", "caption_preset_id": "default-bottom"})
+    s3 = svc3.create(
+        "p1",
+        {
+            "schema_version": 1,
+            "source": {"kind": "empty"},
+            "default_layout": "fit",
+            "caption_preset_id": "default-bottom",
+        },
+    )
     s3 = _patch(svc3, s3, [
         {"op": "insert_asset_clip", "asset_id": "a_red", "at_index": 0, "track_id": "V1"},
         {"op": "insert_asset_clip", "asset_id": "a_blue", "at_index": 1, "track_id": "V1"},
     ])
     ca = s3["current_revision"]["document"]["clips"][0]["clip_id"]
     cb = s3["current_revision"]["document"]["clips"][1]["clip_id"]
-    s3 = _patch(svc3, s3, [{"op": "add_transition", "after_clip_id": ca, "kind": "fade", "duration_us": 500_000}])
+    s3 = _patch(
+        svc3,
+        s3,
+        [{"op": "add_transition", "after_clip_id": ca, "kind": "fade", "duration_us": 500_000}],
+    )
     s3 = _patch(svc3, s3, [{"op": "add_track", "kind": "video", "track_id": "V2"}])
-    s3 = _patch(svc3, s3, [{"op": "position_clip", "clip_id": cb, "track_id": "V2", "timeline_start_us": 4_000_000}])
-    s3 = _patch(svc3, s3, [
-        {"op": "insert_asset_clip", "asset_id": "a_green", "at_index": 1, "track_id": "V1", "timeline_start_us": 2_000_000, "edit_mode": "overwrite"}
-    ])
-    p3_export = comp3.compile("p1", s3["current_revision"]["timeline_revision_id"], mode="final_export")
+    s3 = _patch(
+        svc3,
+        s3,
+        [{"op": "position_clip", "clip_id": cb, "track_id": "V2", "timeline_start_us": 4_000_000}],
+    )
+    s3 = _patch(
+        svc3,
+        s3,
+        [
+            {
+                "op": "insert_asset_clip",
+                "asset_id": "a_green",
+                "at_index": 1,
+                "track_id": "V1",
+                "timeline_start_us": 2_000_000,
+                "edit_mode": "overwrite",
+            }
+        ],
+    )
+    p3_export = comp3.compile(
+        "p1", s3["current_revision"]["timeline_revision_id"], mode="final_export"
+    )
     assert p3_export["compatibility_transitions"] == []
     assert p3_export["active_transitions"] == []
     out3 = tmp_path / "out_dormant.mp4"

@@ -214,7 +214,9 @@ def test_completed_transcription_job_is_inserted_terminal(tmp_path: Path) -> Non
     assert job["progress"] == 1
     assert job["result"] == {"transcript_id": "transcript-1"}
     with db.connection() as connection:
-        row = connection.execute("SELECT status,finished_at FROM jobs WHERE id=?", (job["job_id"],)).fetchone()
+        row = connection.execute(
+            "SELECT status,finished_at FROM jobs WHERE id=?", (job["job_id"],)
+        ).fetchone()
     assert row["status"] == "succeeded" and row["finished_at"]
 
 
@@ -252,7 +254,19 @@ async def test_cancel_force_cancels_agent_and_keyframe_tasks(tmp_path: Path) -> 
             connection.execute(
                 "INSERT INTO jobs(id,kind,type,status,stage,progress,input_json,"
                 "resource_class,attempt,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                (f"{kind}_running", kind, kind, "running", "running", 0, "{}", "network", 1, now, now),
+                (
+                    f"{kind}_running",
+                    kind,
+                    kind,
+                    "running",
+                    "running",
+                    0,
+                    "{}",
+                    "network",
+                    1,
+                    now,
+                    now,
+                ),
             )
     tasks = {}
     for kind in ("agent_session", "keyframe_tagging"):

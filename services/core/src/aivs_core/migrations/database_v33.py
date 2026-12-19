@@ -9,5 +9,6 @@ CREATE TABLE captions_provider_proposal_applications (
   timeline_revision_id TEXT NOT NULL UNIQUE REFERENCES timeline_revisions(id),
   created_at TEXT NOT NULL
 );
-CREATE INDEX captions_provider_proposal_applications_project ON captions_provider_proposal_applications(project_id,created_at DESC);
+CREATE INDEX captions_provider_proposal_applications_project ON\
+ captions_provider_proposal_applications(project_id,created_at DESC);
 """

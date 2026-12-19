@@ -10,15 +10,17 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from . import signal_fusion
 from .database import Database, json_dumps, json_loads, utc_now
-from .hashing import canonical_json, sha256_canonical as sha256
+from .hashing import canonical_json as canonical_json
+from .hashing import sha256_canonical as sha256
 from .ids import new_id, validate_id
 from .payload_store import ExpiringPayloadStore
 from .projects import DomainError
 from .providers import (
     CANDIDATE_ADAPTER_IDS,
-    RETRYABLE_PROVIDER_ERRORS,
     CANDIDATE_PROBE_PROTOCOL_VERSION,
+    RETRYABLE_PROVIDER_ERRORS,
     OpenAICompatibleTextProvider,
     ProviderError,
     ProviderSecretVault,
@@ -27,7 +29,6 @@ from .providers import (
     candidate_adapter_supported,
     validate_candidate_output_value,
 )
-from . import signal_fusion
 from .timeline import CAPTION_PRESETS, LAYOUTS, TimelineService
 
 VARIANTS = ("balanced", "compact", "bold")
@@ -276,9 +277,15 @@ class ProviderRepository:
             "captions_provider_capability_status": row["captions_provider_capability_status"],
             "captions_provider_capability_tested_at": row["captions_provider_capability_tested_at"],
             "captions_provider_response_adapter_id": row["captions_provider_response_adapter_id"],
-            "captions_provider_probe_protocol_version": row["captions_provider_probe_protocol_version"],
-            "captions_provider_capability_failure_code": row["captions_provider_capability_failure_code"],
-            "captions_provider_capability_probe_sha256": row["captions_provider_capability_probe_sha256"],
+            "captions_provider_probe_protocol_version": row[
+                "captions_provider_probe_protocol_version"
+            ],
+            "captions_provider_capability_failure_code": row[
+                "captions_provider_capability_failure_code"
+            ],
+            "captions_provider_capability_probe_sha256": row[
+                "captions_provider_capability_probe_sha256"
+            ],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
             "candidate_capability_status": row["candidate_capability_status"],
@@ -749,7 +756,9 @@ class PlanningService:
                         {
                             "segment_count": len(payload_segments),
                             "character_count": sum(len(x["text"]) for x in payload_segments),
-                            "estimated_tokens": max(1, sum(len(x["text"]) for x in payload_segments) // 4),
+                            "estimated_tokens": max(
+                                1, sum(len(x["text"]) for x in payload_segments) // 4
+                            ),
                             "cv_scene_count": len(cv_scenes),
                             "candidate_source": source,
                             **stats_extra,
@@ -827,7 +836,13 @@ class PlanningService:
         tr_rows: list[dict[str, Any]] = []
         if selected:
             keys = set(
-                (brief["topic"] + " " + brief["narrative_goal"] + " " + " ".join(brief["must_keep"]))
+                (
+                    brief["topic"]
+                    + " "
+                    + brief["narrative_goal"]
+                    + " "
+                    + " ".join(brief["must_keep"])
+                )
                 .lower()
                 .split()
             )
@@ -869,7 +884,8 @@ class PlanningService:
         if self.beats is not None:
             with self.db.connection() as db:
                 assets = db.execute(
-                    "SELECT id,fingerprint,availability FROM assets WHERE project_id=? AND kind='video'",
+                    "SELECT id,fingerprint,availability FROM assets WHERE project_id=? AND "
+                    "kind='video'",
                     (project_id,),
                 ).fetchall()
             for asset in assets:
@@ -966,7 +982,11 @@ class PlanningService:
         for asset in assets:
             if asset["availability"] != "available":
                 continue
-            samples = self.cv_signals.samples_for_range(asset["id"], 0, 1 << 62) if self.cv_signals else []
+            samples = (
+                self.cv_signals.samples_for_range(asset["id"], 0, 1 << 62)
+                if self.cv_signals
+                else []
+            )
             if not samples:
                 continue
             # ADR-0005 阶段 1：sparse 分析的运动能量系统性偏低（采样帧间差分，
@@ -1762,7 +1782,8 @@ class PlanningService:
                             )
                     else:
                         transcript = db.execute(
-                            "SELECT * FROM transcripts WHERE id=?", (candidate_clip["transcript_id"],)
+                            "SELECT * FROM transcripts WHERE id=?",
+                            (candidate_clip["transcript_id"],),
                         ).fetchone()
                         ids = candidate_clip["segment_ids"]
                         marks = ",".join("?" * len(ids))
@@ -1778,7 +1799,9 @@ class PlanningService:
                             or transcript["status"] != "ready"
                             or len(segments) != len(ids)
                         ):
-                            raise DomainError("CANDIDATE_SOURCE_INVALID", "候选引用的素材或转录已变化")
+                            raise DomainError(
+                                "CANDIDATE_SOURCE_INVALID", "候选引用的素材或转录已变化"
+                            )
                     duration = candidate_clip["source_end_us"] - candidate_clip["source_start_us"]
                     clip_id = f"clip_{new_id()}"
                     clips.append(

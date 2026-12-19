@@ -838,7 +838,8 @@ class JobService:
         """B16 调度循环：分级 FIFO + 资源令牌准入（重任务单槽、network/light
         有界并行）；无调度器时回退旧单槽行为（兼容测试/旧构造）。"""
         while True:
-            if self.scheduler is None:
+            scheduler = self.scheduler
+            if scheduler is None:
                 if not self.tasks:
                     # 旧路径：一次一个（行为与 B16 前完全一致）
                     with self.db.connection() as db:
@@ -872,8 +873,8 @@ class JobService:
                 ]
                 ranked = sorted(
                     candidates,
-                    key=lambda item: (
-                        self.scheduler.effective_priority(
+                    key=lambda item, scheduler=scheduler: (
+                        scheduler.effective_priority(
                             policy_for(str(item["kind"])), float(item["created_ts"])),
                         float(item["created_ts"]),
                         str(item["job_id"]),
@@ -882,7 +883,7 @@ class JobService:
                 for candidate in ranked:
                     if len(self.tasks) >= _MAX_CONCURRENT_JOBS:
                         break
-                    admission = await self.scheduler.admit(
+                    admission = await scheduler.admit(
                         str(candidate["kind"]), str(candidate["job_id"]))
                     if admission is None:
                         continue  # 资源不足/lease 暂缓：试下一候选（防头阻塞）
@@ -1290,6 +1291,8 @@ class JobService:
             return
         if "cache_key" in payload:
             # B11 全源代理：产物进 B10 派生缓存（不做 artifacts 行）
+            if self.preview_source_runner is None:
+                raise RuntimeError("RENDER_FAILED")
             result = await self.preview_source_runner(
                 row, cancel_event,
                 lambda value: self._set_progress(job_id, value),

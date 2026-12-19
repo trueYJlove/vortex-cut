@@ -25,6 +25,7 @@ CREATE TABLE beat_grids (
   finished_at TEXT NULL
 );
 CREATE INDEX idx_beat_grids_asset ON beat_grids(asset_id, algorithm_version, created_at DESC);
-CREATE UNIQUE INDEX idx_beat_grids_ready ON beat_grids(asset_id, algorithm_version, source_fingerprint)
+CREATE UNIQUE INDEX idx_beat_grids_ready ON beat_grids(asset_id, algorithm_version,\
+ source_fingerprint)
   WHERE status IN ('ready','unavailable');
 """

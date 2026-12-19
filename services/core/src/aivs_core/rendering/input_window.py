@@ -22,6 +22,7 @@
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -64,7 +65,7 @@ def _stream_seekable(probe: dict[str, Any] | None) -> tuple[bool, str]:
 
 def plan_input_windows(
     plan: dict[str, Any],
-    probes_by_segment: list[dict[str, Any] | None],
+    probes_by_segment: Sequence[dict[str, Any] | None],
 ) -> list[InputWindow]:
     """按 plan 段序生成每段输入的深定位窗口（C21b 放行集）。
 

@@ -15,7 +15,9 @@ from aivs_core.media.angle_sync import ANGLE_SYNC_ALGORITHM_VERSION, AngleSyncSe
 from aivs_core.projects import DomainError
 
 
-def _service(tmp_path: Path, *, fingerprints: tuple[str, str] = ("sha256:aaa", "sha256:bbb")) -> tuple[Database, AngleSyncService]:
+def _service(
+    tmp_path: Path, *, fingerprints: tuple[str, str] = ("sha256:aaa", "sha256:bbb")
+) -> tuple[Database, AngleSyncService]:
     db = Database(tmp_path / "app.db")
     db.initialize()
     now = utc_now()
@@ -37,7 +39,9 @@ def _service(tmp_path: Path, *, fingerprints: tuple[str, str] = ("sha256:aaa", "
                              "video_streams": [{"index": 0, "codec": "h264"}]}),
                  now, now),
             )
-    service = AngleSyncService(db, Path("ffmpeg-missing"), lambda asset_id: {"path": str(tmp_path / asset_id)})
+    service = AngleSyncService(
+        db, Path("ffmpeg-missing"), lambda asset_id: {"path": str(tmp_path / asset_id)}
+    )
     return db, service
 
 
@@ -81,7 +85,6 @@ def test_create_group_starts_missing(tmp_path: Path) -> None:
 def test_reference_row_is_persisted_with_is_reference_flag(tmp_path: Path) -> None:
     """复核 M-c：is_reference 必须**落库**为 1（此前恒传 0，使
     CHECK(is_reference=0 OR offset_us=0) 形同虚设）。"""
-    import asyncio
 
     db, service = _service(tmp_path)
     group_id = service.create_group("p1", "双机位", "a1", ["a1", "a2"])["group_id"]
@@ -91,8 +94,12 @@ def test_reference_row_is_persisted_with_is_reference_flag(tmp_path: Path) -> No
     service._insert_row(group_id, "a2", 1234, 0.9, "ready", None, "auto",
                         "sha256:aaa", "sha256:bbb")
     with db.connection() as con:
-        flags = {row["asset_id"]: row["is_reference"] for row in con.execute(
-            "SELECT asset_id, is_reference FROM angle_syncs WHERE group_id=?", (group_id,)).fetchall()}
+        flags = {
+            row["asset_id"]: row["is_reference"]
+            for row in con.execute(
+                "SELECT asset_id, is_reference FROM angle_syncs WHERE group_id=?", (group_id,)
+            ).fetchall()
+        }
     assert flags == {"a1": 1, "a2": 0}, flags
 
 
@@ -240,12 +247,32 @@ def test_sync_job_idempotent_and_retryable(tmp_path: Path) -> None:
 
     now = utc_now()
     for row in (
-        {"id": "k1", "group_id": group_id, "asset_id": "a1", "offset_us": 0, "confidence": 1.0,
-         "status": "ready", "reason": None, "source": "auto",
-         "reference_fingerprint": "sha256:aaa", "asset_fingerprint": "sha256:aaa", "created_at": now},
-        {"id": "k2", "group_id": group_id, "asset_id": "a2", "offset_us": 700, "confidence": 0.9,
-         "status": "ready", "reason": None, "source": "auto",
-         "reference_fingerprint": "sha256:aaa", "asset_fingerprint": "sha256:bbb", "created_at": now},
+        {
+            "id": "k1",
+            "group_id": group_id,
+            "asset_id": "a1",
+            "offset_us": 0,
+            "confidence": 1.0,
+            "status": "ready",
+            "reason": None,
+            "source": "auto",
+            "reference_fingerprint": "sha256:aaa",
+            "asset_fingerprint": "sha256:aaa",
+            "created_at": now,
+        },
+        {
+            "id": "k2",
+            "group_id": group_id,
+            "asset_id": "a2",
+            "offset_us": 700,
+            "confidence": 0.9,
+            "status": "ready",
+            "reason": None,
+            "source": "auto",
+            "reference_fingerprint": "sha256:aaa",
+            "asset_fingerprint": "sha256:bbb",
+            "created_at": now,
+        },
     ):
         _insert_row(db, row)
     # 让首个作业收尾（模拟 worker 完成），否则在飞短路会一直生效

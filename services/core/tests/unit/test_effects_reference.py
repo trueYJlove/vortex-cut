@@ -77,10 +77,28 @@ def _mask_expr_alpha(mask: dict, nx: float, ny: float, pw: float = PW, ph: float
 def test_ts_mirror_matches_authoritative_geq() -> None:
     masks = [
         {"kind": "ellipse", "x": 0.5, "y": 0.5, "width": 0.5, "height": 0.5, "feather": 0.9},
-        {"kind": "ellipse", "x": 0.4, "y": 0.6, "width": 0.8, "height": 0.5, "rotation": 30.0, "feather": 0.1, "invert": True},
+        {
+            "kind": "ellipse",
+            "x": 0.4,
+            "y": 0.6,
+            "width": 0.8,
+            "height": 0.5,
+            "rotation": 30.0,
+            "feather": 0.1,
+            "invert": True,
+        },
         {"kind": "ellipse", "x": 0.5, "y": 0.5, "width": 0.5, "height": 0.5},  # feather=0 硬边
-        {"kind": "rect", "x": 0.5, "y": 0.5, "width": 0.5, "height": 0.5},     # feather=0 硬边
-        {"kind": "rect", "x": 0.3, "y": 0.7, "width": 0.9, "height": 0.4, "rotation": -45.0, "feather": 0.3, "invert": True},
+        {"kind": "rect", "x": 0.5, "y": 0.5, "width": 0.5, "height": 0.5},  # feather=0 硬边
+        {
+            "kind": "rect",
+            "x": 0.3,
+            "y": 0.7,
+            "width": 0.9,
+            "height": 0.4,
+            "rotation": -45.0,
+            "feather": 0.3,
+            "invert": True,
+        },
         {"kind": "linear", "x": 0.5, "y": 0.5, "rotation": 0, "feather": 0.1},
         {"kind": "linear", "x": 0.6, "y": 0.4, "rotation": 60.0, "feather": 0.35},
     ]

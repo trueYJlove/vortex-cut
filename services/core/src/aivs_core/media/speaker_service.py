@@ -384,7 +384,7 @@ class SpeakerDiarizationService:
     def latest_row(self, asset_id: str) -> dict[str, Any] | None:
         with self.db.connection() as db:
             row = db.execute(
-                f"SELECT {SUMMARY_COLUMNS} FROM speaker_diarizations "  # noqa: S608（常量投影）
+                f"SELECT {SUMMARY_COLUMNS} FROM speaker_diarizations "
                 "WHERE asset_id=? AND algorithm_version=? "
                 "ORDER BY created_at DESC LIMIT 1",
                 (asset_id, SPEAKER_ALGORITHM_VERSION),

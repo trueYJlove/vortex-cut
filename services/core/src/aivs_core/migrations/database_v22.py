@@ -74,7 +74,8 @@ WHEN (NEW.timeline_patch_capability_status='supported' AND (
 )) OR (NEW.timeline_patch_capability_status='unsupported' AND (
   NEW.timeline_patch_response_adapter_id IS NOT NULL
   OR NEW.timeline_patch_probe_protocol_version IS NOT NULL
-  OR NEW.timeline_patch_capability_tested_at IS NULL OR NEW.timeline_patch_capability_failure_code IS NULL
+  OR NEW.timeline_patch_capability_tested_at IS NULL OR\
+ NEW.timeline_patch_capability_failure_code IS NULL
   OR NEW.timeline_patch_capability_probe_sha256 IS NULL
 )) OR (NEW.timeline_patch_capability_status='untested' AND (
   NEW.timeline_patch_response_adapter_id IS NOT NULL
@@ -106,7 +107,8 @@ WHEN (NEW.timeline_patch_capability_status='supported' AND (
 )) OR (NEW.timeline_patch_capability_status='unsupported' AND (
   NEW.timeline_patch_response_adapter_id IS NOT NULL
   OR NEW.timeline_patch_probe_protocol_version IS NOT NULL
-  OR NEW.timeline_patch_capability_tested_at IS NULL OR NEW.timeline_patch_capability_failure_code IS NULL
+  OR NEW.timeline_patch_capability_tested_at IS NULL OR\
+ NEW.timeline_patch_capability_failure_code IS NULL
   OR NEW.timeline_patch_capability_probe_sha256 IS NULL
 )) OR (NEW.timeline_patch_capability_status='untested' AND (
   NEW.timeline_patch_response_adapter_id IS NOT NULL

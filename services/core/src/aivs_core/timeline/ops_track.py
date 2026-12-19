@@ -1,10 +1,19 @@
 from __future__ import annotations
 
-from .schema import AUDIO_TRACK_ID
-from .schema import CAPTION_TRACK_ID
-from .schema import MAIN_TRACK_ID
-from .validators import _empty_track
 from typing import Any
+
+from .schema import AUDIO_TRACK_ID, CAPTION_TRACK_ID, MAIN_TRACK_ID
+
+
+def _empty_track(track_id: str, kind: str) -> dict[str, Any]:
+    return {
+        "id": track_id,
+        "kind": kind,
+        "locked": False,
+        "hidden": False,
+        "muted": False,
+        "solo": False,
+    }
 
 
 class TimelineOpsTrackOperations:

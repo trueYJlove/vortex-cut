@@ -49,7 +49,8 @@ BEGIN SELECT RAISE(ABORT,'agent session previews are immutable'); END;
 
 -- captions_provider_egress_previews
 DROP TRIGGER IF EXISTS captions_provider_previews_no_update;
-CREATE TRIGGER captions_provider_previews_no_update BEFORE UPDATE ON captions_provider_egress_previews
+CREATE TRIGGER captions_provider_previews_no_update BEFORE UPDATE ON\
+ captions_provider_egress_previews
 WHEN NOT (
   NEW.provider_config_id IS NULL
   AND   NEW.id IS OLD.id

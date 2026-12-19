@@ -8,12 +8,11 @@ P229 修复了 audio-role TimelineClip 引用 video asset 时 RenderPlan 对比�
 """
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from aivs_core.database import Database, json_dumps
-from aivs_core.rendering.plan import RenderPlanCompiler
 from aivs_core.rendering.ir import project_preview_ir
+from aivs_core.rendering.plan import RenderPlanCompiler
 
 
 def _build(db_path: Path, asset_kind: str, has_audio: bool) -> RenderPlanCompiler:

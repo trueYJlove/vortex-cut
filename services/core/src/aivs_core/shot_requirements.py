@@ -5,7 +5,7 @@ import json
 import re
 import sqlite3
 import unicodedata
-from typing import Any
+from typing import Any, Never
 
 from .database import Database, utc_now
 from .ids import new_id, validate_id
@@ -30,7 +30,7 @@ _SENSITIVE_KEYS = {
 }
 
 
-def _fail(code: str, message: str) -> None:
+def _fail(code: str, message: str) -> Never:
     raise DomainError(code, message)
 
 

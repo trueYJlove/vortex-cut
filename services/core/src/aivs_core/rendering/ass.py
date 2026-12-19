@@ -83,7 +83,11 @@ def _fx_tag_sequence(fx_preset: str) -> str:
 def _style_variant_name(preset_id: str, override: dict[str, Any]) -> str | None:
     """气泡覆盖（border_style/back_color/shadow）需要派生 Style 变体——
     ASS 无行内 BorderStyle 切换。返回派生 Style 名；无需变体返回 None。"""
-    if override.get("border_style") != 3 and override.get("back_color") is None and override.get("shadow") is None:
+    if (
+        override.get("border_style") != 3
+        and override.get("back_color") is None
+        and override.get("shadow") is None
+    ):
         return None
     parts = [preset_id, f"bs{int(override.get('border_style') or 0)}"]
     if override.get("back_color") is not None:
@@ -97,7 +101,9 @@ def _style_variant_name(preset_id: str, override: dict[str, Any]) -> str | None:
     return name
 
 
-def _derived_style_line(name: str, base: dict[str, Any], override: dict[str, Any], family: str) -> str:
+def _derived_style_line(
+    name: str, base: dict[str, Any], override: dict[str, Any], family: str
+) -> str:
     """从预设派生一行 Style（气泡字段覆盖 back_color/border_style/shadow）。"""
     return (
         "Style: "
@@ -124,8 +130,6 @@ def caption_override_tags(
     override = caption.get("style_override")
     if not isinstance(override, dict) or not override:
         return ""
-    preset_id = caption.get("preset_id")
-    preset = preset_values.get(preset_id, {})
     tags = ""
     font_name = override.get("font_name")
     if font_name is not None:
@@ -153,7 +157,6 @@ def caption_override_tags(
     if outline is not None:
         tags += f"\\bord{int(outline)}"
     alignment = override.get("alignment")
-    margin_v = override.get("margin_v")
     pos_x = override.get("pos_x")
     pos_y = override.get("pos_y")
     if pos_x is not None and pos_y is not None:
@@ -205,6 +208,8 @@ def _collect_derived_styles(
         if not isinstance(override, dict) or not override:
             continue
         preset_id = caption.get("preset_id")
+        if not isinstance(preset_id, str):
+            continue
         base = preset_values.get(preset_id)
         if not isinstance(base, dict):
             continue

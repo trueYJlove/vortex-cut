@@ -64,7 +64,7 @@ class FakeResponse:
 
 
 class FakeStream:
-    def __init__(self, client: "FakeClient", call: dict) -> None:
+    def __init__(self, client: FakeClient, call: dict) -> None:
         self.client = client
         self.call = call
 
@@ -243,12 +243,12 @@ async def test_app_state_wires_vision_probe_client_factory(
     """
     import aivs_core.app as app_module
 
-    client = FakeClient(_ok_response())
+    fake_client = FakeClient(_ok_response())
     factory_kwargs: dict = {}
 
     def fake_async_client(**kwargs):
         factory_kwargs.update(kwargs)
-        return client
+        return fake_client
 
     monkeypatch.setattr(
         app_module, "httpx",
@@ -261,6 +261,7 @@ async def test_app_state_wires_vision_probe_client_factory(
     async with factory(
         timeout=5.0, trust_env=False, follow_redirects=False, verify=True,
     ) as client:
+        assert client is fake_client
         assert hasattr(client, "stream"), f"工厂必须产出异步 client，实得 {client!r}"
         assert client.is_closed is False
     assert factory_kwargs["verify"] is True

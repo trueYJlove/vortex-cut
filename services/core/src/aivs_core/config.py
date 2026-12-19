@@ -128,7 +128,7 @@ def proxy_display_value(proxy: str | None) -> str | None:
         return None
 
 
-def resolve_provider_proxy(settings: "Settings") -> str | None:
+def resolve_provider_proxy(settings: Settings) -> str | None:
     """Provider 代理三级回退（PROXY_SUPPORT 规划门 §1）。
 
     custom：显式 provider_proxy 值；direct：None（强制直连）；

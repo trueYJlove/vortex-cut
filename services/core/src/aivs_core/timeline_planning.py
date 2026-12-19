@@ -9,7 +9,8 @@ from typing import Any
 
 from .database import Database, json_dumps, json_loads, utc_now
 from .ids import new_id
-from .payload_store import ExpiringPayloadStore, is_expired as _expired
+from .payload_store import ExpiringPayloadStore
+from .payload_store import is_expired as _expired
 from .planning import ProviderRepository, canonical_json, invocation_cost, sha256
 from .projects import DomainError
 from .providers import (
@@ -24,7 +25,6 @@ from .providers import (
     timeline_patch_adapter_supported,
 )
 from .timeline import AI_PATCH_OPERATIONS, TimelineService, timeline_diff
-
 
 TimelinePatchPayloadStore = ExpiringPayloadStore
 PendingTimelinePatchEgressStore = ExpiringPayloadStore

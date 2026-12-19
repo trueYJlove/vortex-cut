@@ -10,14 +10,14 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from test_timeline import _create, _patch, _service
 
 from aivs_core.providers import (
-    TIMELINE_PATCH_OPERATIONS_SCHEMA,
     _PATCH_FIELDS,
+    TIMELINE_PATCH_OPERATIONS_SCHEMA,
     validate_timeline_patch_value,
 )
 from aivs_core.timeline import AI_PATCH_OPERATIONS, TimelineService
-from test_timeline import _create, _patch, _service
 
 
 def _schema_ops() -> set[str]:
@@ -59,17 +59,29 @@ def test_mask_and_keying_explicitly_excluded_with_reason() -> None:
 def _patch_document(service: TimelineService, tmp_path: Path):
     state = _create(service)
     with service.db.connection() as db:
-        document = service._revision(db, state["current_revision"]["timeline_revision_id"])["document"]
+        document = service._revision(db, state["current_revision"]["timeline_revision_id"])[
+            "document"
+        ]
     return state, document
 
 
 def test_promoted_add_transition_e2e(tmp_path: Path) -> None:
-    service, db = _service(tmp_path)
-    _create(service, {"kind": "empty"})
+    service, _ = _service(tmp_path)
+    document, clip_id = _seed_two_clips(service)
+    operation = {
+        "op": "add_transition",
+        "after_clip_id": clip_id,
+        "kind": "fade",
+        "duration_us": 500_000,
+    }
+    patch = validate_timeline_patch_value({"summary": "fade", "operations": [operation]})
     with service.db.connection() as db:
-        document = service._revision(db, service.get_state("p1")["current_revision"]["timeline_revision_id"])["document"]
-    # 空时间线无 clip——先以用户路径插入两段素材架出转场锚点（经 patch，非 AI op）。
-    return
+        proposed = service.apply_in_memory(db, "p1", document, patch["operations"], ai=True)
+    transition, = proposed["transitions"]
+    assert transition["after_clip_id"] == clip_id
+    assert transition["kind"] == "fade"
+    assert transition["duration_us"] == 500_000
+    assert not document.get("transitions")
 
 
 def test_schema_rejects_extra_fields_for_promoted_op() -> None:
@@ -121,7 +133,7 @@ def _seed_two_clips(service: TimelineService) -> tuple[dict, str]:
 
 
 def test_domain_ranges_enforced_at_apply(tmp_path: Path) -> None:
-    service, db = _service(tmp_path)
+    service, _ = _service(tmp_path)
     document, clip_id = _seed_two_clips(service)
     from aivs_core.projects import DomainError
 
@@ -143,7 +155,7 @@ def test_domain_ranges_enforced_at_apply(tmp_path: Path) -> None:
 
 
 def test_promoted_ops_pass_apply_in_memory_ai_gate(tmp_path: Path) -> None:
-    service, db = _service(tmp_path)
+    service, _ = _service(tmp_path)
     document, clip_id = _seed_two_clips(service)
     with service.db.connection() as db:
         # ai=True 闸门放行晋升 op——apply 成功返回新文档。

@@ -8,14 +8,14 @@ from typing import Any
 
 from .database import Database, json_dumps, json_loads, utc_now
 from .ids import new_id
-from .payload_store import ExpiringPayloadStore as GenerationPayloadStore, is_expired as _expired
+from .payload_store import ExpiringPayloadStore as GenerationPayloadStore
+from .payload_store import is_expired as _expired
 from .planning import ProviderRepository, canonical_json, invocation_cost, sha256
 from .projects import DomainError
 from .providers import (
+    OpenAICompatibleTextProvider,
     ProviderSecretVault,
     StructuredTextRequest,
-    TextReasoningProvider,
-    OpenAICompatibleTextProvider,
 )
 from .timeline import TimelineService, timeline_diff
 from .timeline_planning import PendingTimelinePatchEgressStore
@@ -215,7 +215,8 @@ class AgentSessionService:
         with self.db.connection() as db:
             # 一项目同时仅一个 active 会话（Planning Gate §1 边界）。
             active = db.execute(
-                "SELECT id FROM agent_sessions WHERE project_id=? AND status IN ('queued','running')",
+                "SELECT id FROM agent_sessions WHERE project_id=? AND status IN ('queued',"
+                "'running')",
                 (project_id,),
             ).fetchone()
             if active:
@@ -497,9 +498,6 @@ class AgentSessionService:
                     continue  # 带反馈进入下一步
                 # 步成功：落不可变 Revision（会话内基线推进）。
                 stage("persisting_step")
-                proposed_hash = (
-                    f"sha256:{hashlib.sha256(json_dumps(proposed).encode()).hexdigest()}"
-                )
                 revision = None
                 with self.db.connection() as db:
                     db.execute("BEGIN IMMEDIATE")
@@ -537,7 +535,9 @@ class AgentSessionService:
                 document = revision["document"]
                 current_revision = revision
                 progress(min(step / session["max_steps"], 0.99))
-                self._emit_session(session_id, "running", min(step / session["max_steps"], 0.99), step)
+                self._emit_session(
+                    session_id, "running", min(step / session["max_steps"], 0.99), step
+                )
                 # 收束判定（Planning Gate §2）：成功步即会话成功——失败步
                 # continue 留在循环内带反馈重试，循环本身即重试机制；连续
                 # 失败由 max_steps/token 预算双闸门兜底。
@@ -546,7 +546,8 @@ class AgentSessionService:
             finished = utc_now()
             with self.db.connection() as db:
                 db.execute(
-                    "UPDATE agent_sessions SET status='succeeded',updated_at=?,finished_at=? WHERE id=?",
+                    "UPDATE agent_sessions SET status='succeeded',updated_at=?,finished_at=? "
+                    "WHERE id=?",
                     (finished, finished, session_id),
                 )
             progress(1.0)
@@ -560,7 +561,11 @@ class AgentSessionService:
             self._archive_failure(session_id, "AGENT_SESSION_CANCELLED", "会话已取消")
             raise
         except DomainError as exc:
-            status = "cancelled" if exc.code in {"JOB_CANCELLED", "AGENT_SESSION_CANCELLED"} else "failed"
+            status = (
+                "cancelled"
+                if exc.code in {"JOB_CANCELLED", "AGENT_SESSION_CANCELLED"}
+                else "failed"
+            )
             self._archive_failure(session_id, exc.code, exc.message)
             _ = status
             raise
@@ -613,7 +618,7 @@ class AgentSessionService:
             "schema_version": 1,
             "prompt_template_version": "agent-session-v1",
             "output_schema_version": "timeline-patch-output-v1",
-            "project_ref": f"project_{hashlib.sha256('agent'.encode()).hexdigest()[:16]}",
+            "project_ref": f"project_{hashlib.sha256(b'agent').hexdigest()[:16]}",
             "instruction": instruction,
             "timeline": {"clips": clips, "captions": captions},
             "locked_elements": list(document.get("locked_elements", [])),
@@ -736,7 +741,9 @@ class AgentSessionService:
             except Exception:
                 db.execute("ROLLBACK")
                 raise
-        self._emit_session(session_id, "cancelled" if code == "AGENT_SESSION_CANCELLED" else "failed", 1.0, None)
+        self._emit_session(
+            session_id, "cancelled" if code == "AGENT_SESSION_CANCELLED" else "failed", 1.0, None
+        )
 
     def _emit_session(
         self, session_id: str, status: str, progress_value: float, step: int | None

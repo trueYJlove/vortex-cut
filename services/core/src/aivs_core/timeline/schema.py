@@ -107,15 +107,36 @@ TRANSITION_KINDS = {
     "slideleft", "slideup", "zoomin",
 }
 
-TRANSITION_MOVE_PRESET_IDS = frozenset({
-    "motions/move-push-left", "motions/move-push-right", "motions/move-push-up", "motions/move-push-down",
-    "motions/move-slide-left", "motions/move-slide-right", "motions/move-slide-up", "motions/move-slide-down",
-    "motions/move-reveal-left", "motions/move-squeeze", "motions/move-flip", "motions/move-wipe-right",
-    "motions/move-wipe-left", "motions/move-wipe-down", "motions/move-wipe-up", "motions/move-soft-wipe",
-    "motions/move-iris", "motions/move-diamond", "motions/move-split-open", "motions/move-split-across",
-    "motions/move-blur-dissolve", "motions/move-blur-rush", "motions/move-flash-dissolve",
-    "motions/move-zoom-in", "motions/move-zoom-out", "motions/move-spin",
-})
+TRANSITION_MOVE_PRESET_IDS = frozenset(
+    {
+        "motions/move-push-left",
+        "motions/move-push-right",
+        "motions/move-push-up",
+        "motions/move-push-down",
+        "motions/move-slide-left",
+        "motions/move-slide-right",
+        "motions/move-slide-up",
+        "motions/move-slide-down",
+        "motions/move-reveal-left",
+        "motions/move-squeeze",
+        "motions/move-flip",
+        "motions/move-wipe-right",
+        "motions/move-wipe-left",
+        "motions/move-wipe-down",
+        "motions/move-wipe-up",
+        "motions/move-soft-wipe",
+        "motions/move-iris",
+        "motions/move-diamond",
+        "motions/move-split-open",
+        "motions/move-split-across",
+        "motions/move-blur-dissolve",
+        "motions/move-blur-rush",
+        "motions/move-flash-dissolve",
+        "motions/move-zoom-in",
+        "motions/move-zoom-out",
+        "motions/move-spin",
+    }
+)
 
 MAX_TRANSITIONS = 50
 

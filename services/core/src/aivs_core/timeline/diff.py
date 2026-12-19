@@ -1,12 +1,21 @@
 from __future__ import annotations
 
+import sqlite3
+from typing import Any, Protocol
+
+from ..database import Database
 from ..errors import DomainError
-from typing import Any
+
+
+class _RevisionReader(Protocol):
+    db: Database
+
+    def _revision(self, db: sqlite3.Connection, revision_id: str) -> dict[str, Any]: ...
 
 
 class TimelineDiffMixin:
     def compare_revisions(
-        self, project_id: str, base_revision_id: str, target_revision_id: str
+        self: _RevisionReader, project_id: str, base_revision_id: str, target_revision_id: str
     ) -> dict[str, Any]:
         with self.db.connection() as db:
             base = self._revision(db, base_revision_id)
@@ -15,7 +24,6 @@ class TimelineDiffMixin:
             raise DomainError("TIMELINE_DIFF_INVALID", "Revision 不属于当前项目")
         return timeline_diff(base, target)
 
-from typing import Any
 
 def timeline_diff(base: dict[str, Any], target: dict[str, Any]) -> dict[str, Any]:
     base_doc, target_doc = base["document"], target["document"]

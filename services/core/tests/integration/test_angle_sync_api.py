@@ -8,8 +8,6 @@
 """
 from __future__ import annotations
 
-import asyncio
-import json
 import subprocess
 import time
 from pathlib import Path
@@ -219,7 +217,9 @@ def test_stale_after_fingerprint_change(client: TestClient, tmp_path: Path) -> N
 
 
 
-def test_resync_after_member_fingerprint_change_succeeds(client: TestClient, tmp_path: Path) -> None:
+def test_resync_after_member_fingerprint_change_succeeds(
+    client: TestClient, tmp_path: Path
+) -> None:
     """M1（验证门 ③-1）：成员指纹变化后重算必须成功。
 
     此前 run_sync_job 会为参考机位无条件再插一条 ready/auto 行，而部分唯一索引
@@ -231,7 +231,6 @@ def test_resync_after_member_fingerprint_change_succeeds(client: TestClient, tmp
     ref, mem = _make_pair(tmp_path)
     project_id, ref_id, mem_id = _seed(client, ref, mem)
     group = _create_group(client, project_id, ref_id, mem_id)
-    state = client.app.state.core
 
     first = client.post(
         "/api/v1/projects/" + project_id + "/angle-groups/" + group["group_id"] + "/sync",

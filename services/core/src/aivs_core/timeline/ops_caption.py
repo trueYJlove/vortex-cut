@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import copy
+from typing import Any
+
 from ..ids import new_id
 from .schema import MIN_CAPTION_US
-from typing import Any
-import copy
 
 
 class TimelineOpsCaptionOperations:

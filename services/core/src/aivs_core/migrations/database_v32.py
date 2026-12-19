@@ -14,7 +14,12 @@ CREATE TABLE captions_provider_proposals (
   proposed_document_sha256 TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
-CREATE INDEX captions_provider_proposals_project ON captions_provider_proposals(project_id,created_at DESC,id DESC);
-CREATE TRIGGER captions_provider_proposals_no_update BEFORE UPDATE ON captions_provider_proposals BEGIN SELECT RAISE(ABORT,'captions provider proposals are immutable'); END;
-CREATE TRIGGER captions_provider_proposals_no_delete BEFORE DELETE ON captions_provider_proposals BEGIN SELECT RAISE(ABORT,'captions provider proposals are immutable'); END;
+CREATE INDEX captions_provider_proposals_project ON captions_provider_proposals(project_id,\
+created_at DESC,id DESC);
+CREATE TRIGGER captions_provider_proposals_no_update BEFORE UPDATE ON\
+ captions_provider_proposals BEGIN SELECT RAISE(ABORT,'captions provider proposals are\
+ immutable'); END;
+CREATE TRIGGER captions_provider_proposals_no_delete BEFORE DELETE ON\
+ captions_provider_proposals BEGIN SELECT RAISE(ABORT,'captions provider proposals are\
+ immutable'); END;
 """

@@ -1,7 +1,6 @@
-﻿from __future__ import annotations  # noqa: I001
+from __future__ import annotations  # noqa: I001
 
 import asyncio
-import json
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +21,9 @@ def _service(tmp_path: Path) -> tuple[PlanningService, Database, TimelineService
     vault = ProviderSecretVault()
     providers = ProviderRepository(db, vault)
     timelines = TimelineService(db)
-    planning = PlanningService(db, recipes, providers, vault, timelines, cv_signals=_FakeCvSignals())
+    planning = PlanningService(
+        db, recipes, providers, vault, timelines, cv_signals=_FakeCvSignals()
+    )
     with db.connection() as conn:
         conn.execute(
             "INSERT INTO projects(id,name,status,canvas_json,root_dir,root_dir_name,"
@@ -33,7 +34,11 @@ def _service(tmp_path: Path) -> tuple[PlanningService, Database, TimelineService
             "INSERT INTO assets(id,project_id,kind,storage_mode,display_name,fingerprint,"
             "size_bytes,availability,media_info_json,created_at,updated_at) "
             "VALUES ('a1','p1','video','external','A','fp1',1,'available',?, 'now','now')",
-            (json_dumps({"duration_us": 30_000_000, "video_streams": [{}], "audio_streams": [{}]}),),
+            (
+                json_dumps(
+                    {"duration_us": 30_000_000, "video_streams": [{}], "audio_streams": [{}]}
+                ),
+            ),
         )
     providers.create(
         {
@@ -67,7 +72,19 @@ def _service(tmp_path: Path) -> tuple[PlanningService, Database, TimelineService
                 "INSERT INTO cv_samples(id,analysis_id,sample_index,timestamp_us,scene_cut,"
                 "motion_energy,sharpness,brightness,audio_energy,face_count,face_score) "
                 "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                (sid, "an1", index, ts, cut, 0.2 + 0.1 * index, 0.5, 0.4, 0.0, face, 0.8 if face else None),
+                (
+                    sid,
+                    "an1",
+                    index,
+                    ts,
+                    cut,
+                    0.2 + 0.1 * index,
+                    0.5,
+                    0.4,
+                    0.0,
+                    face,
+                    0.8 if face else None,
+                ),
             )
     return planning, db, timelines
 
@@ -152,9 +169,24 @@ def _candidate_value() -> dict[str, Any]:
 
     return {
         "candidates": [
-            {"variant": "balanced", "title_suggestion": "t", "summary": "s", "clips": clips("s1", "s3")},
-            {"variant": "compact", "title_suggestion": "t", "summary": "s", "clips": clips("s1", "s3")},
-            {"variant": "bold", "title_suggestion": "t", "summary": "s", "clips": clips("s2", "s3")},
+            {
+                "variant": "balanced",
+                "title_suggestion": "t",
+                "summary": "s",
+                "clips": clips("s1", "s3"),
+            },
+            {
+                "variant": "compact",
+                "title_suggestion": "t",
+                "summary": "s",
+                "clips": clips("s1", "s3"),
+            },
+            {
+                "variant": "bold",
+                "title_suggestion": "t",
+                "summary": "s",
+                "clips": clips("s2", "s3"),
+            },
         ]
     }
 
@@ -220,7 +252,7 @@ async def test_cv_candidates_validate_and_adopt_without_transcripts(tmp_path: Pa
     created = planning.create_generation(
         "p1", preview["egress_preview_id"], preview["payload_sha256"], _Jobs(db)
     )
-    state = _create_timeline(db, timelines)
+    state = _create_timeline(timelines)
     with db.connection() as conn:
         conn.execute(
             "UPDATE candidate_generations SET timeline_baseline_revision_id=? WHERE id=?",
@@ -231,7 +263,7 @@ async def test_cv_candidates_validate_and_adopt_without_transcripts(tmp_path: Pa
             (created["candidate_generation_id"],),
         ).fetchone()
     assert job_row is not None
-    result = await planning.run_generation(job_row, asyncio.Event(), lambda _v: None, lambda _s: None)
+    await planning.run_generation(job_row, asyncio.Event(), lambda _v: None, lambda _s: None)
     plans = planning.list_candidates("p1")
     assert len(plans) == 3
     candidate = planning.get_candidate(plans[0]["candidate_plan_id"])
@@ -297,9 +329,7 @@ class _Jobs:
         return {"job_id": job_id, "status": "queued"}
 
 
-def _create_timeline(db: Database, timelines: TimelineService) -> dict[str, Any]:
-    with db.connection() as conn:
-        pass
+def _create_timeline(timelines: TimelineService) -> dict[str, Any]:
     return timelines.create(
         "p1",
         {

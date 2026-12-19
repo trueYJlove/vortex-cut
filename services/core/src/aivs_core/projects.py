@@ -71,7 +71,9 @@ class ProjectAssetService:
             fps_den = int(canvas.get("fps_den", 1))
         except (TypeError, ValueError):
             raise DomainError("PROJECT_CANVAS_INVALID", "画布帧率无效") from None
-        if not (64 <= width <= 7680 and width % 2 == 0 and 64 <= height <= 7680 and height % 2 == 0):
+        if not (
+            64 <= width <= 7680 and width % 2 == 0 and 64 <= height <= 7680 and height % 2 == 0
+        ):
             raise DomainError("PROJECT_CANVAS_INVALID", "画布宽高需为 64..7680 的偶数")
         fps = fps_num / fps_den if fps_den > 0 else 0
         if fps_den <= 0 or not (1 <= fps <= 120):
@@ -290,8 +292,10 @@ class ProjectAssetService:
                     if duplicate:
                         raise DomainError("ASSET_DUPLICATE", "素材已存在于项目中")
                     db.execute(
-                        "INSERT INTO assets (id,project_id,kind,storage_mode,display_name,fingerprint,"
-                        "size_bytes,modified_at,availability,media_info_json,created_at,updated_at) "
+                        "INSERT INTO assets (id,project_id,kind,storage_mode,display_name,"
+                        "fingerprint,"
+                        "size_bytes,modified_at,availability,media_info_json,created_at,"
+                        "updated_at) "
                         "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                         (
                             asset_id,
@@ -491,7 +495,8 @@ class ProjectAssetService:
                 # transcripts/segments/words 无级联外键，先手工清理。
                 db.execute(
                     "DELETE FROM transcript_words WHERE segment_id IN ("
-                    "SELECT s.id FROM transcript_segments s JOIN transcripts t ON t.id=s.transcript_id WHERE t.asset_id=?)",
+                    "SELECT s.id FROM transcript_segments s JOIN transcripts t ON "
+                    "t.id=s.transcript_id WHERE t.asset_id=?)",
                     (asset_id,),
                 )
                 db.execute(
@@ -523,7 +528,8 @@ class ProjectAssetService:
                 # 清理范围的判据只有一条：**该作业的结果实体是否已被本函数删除**。
                 # 是 ⇒ 结果都没了，留作业行只会让素材永远删不掉（jobs.asset_id 是
                 # NO ACTION），最终变成「素材在、结果没了、两边都不可用」的死局。
-                # - proxy / waveform / filmstrip / semantic_index -> derived_media_cache_refs 随素材清理
+                # - proxy / waveform / filmstrip / semantic_index ->
+                # derived_media_cache_refs 随素材清理
                 # - transcription                     -> transcripts 已清
                 # - cv_analysis                       -> cv_analyses / cv_samples 已清
                 # - beat_analysis                     -> beat_grids 已清

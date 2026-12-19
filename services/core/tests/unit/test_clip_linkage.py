@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import copy
 from pathlib import Path
 
 import pytest
+from test_timeline import _create, _patch, _service
 
 from aivs_core.projects import DomainError
 from aivs_core.timeline import AI_PATCH_OPERATIONS
-from test_timeline import _create, _patch, _service
 
 
 def _clips(state: dict) -> list[dict]:
@@ -239,7 +238,9 @@ def test_removing_track_rejects_locked_linked_clip(tmp_path: Path) -> None:
     state = _patch(service, state, [{"op": "add_track", "kind": "video"}])
     state, clip_id = _insert_video(service, state, track_id="V2")
     state = _patch(service, state, [{"op": "detach_audio", "clip_id": clip_id}])
-    state = _patch(service, state, [{"op": "set_clip_locked", "clip_id": _audio_id(state), "locked": True}])
+    state = _patch(
+        service, state, [{"op": "set_clip_locked", "clip_id": _audio_id(state), "locked": True}]
+    )
     with pytest.raises(DomainError) as error:
         _patch(service, state, [{"op": "remove_track", "track_id": "V2"}])
     assert error.value.code == "TIMELINE_LOCKED"
@@ -260,7 +261,9 @@ def test_ignore_link_keeps_locked_member_unchanged(tmp_path: Path) -> None:
     assert _by_id(state, audio_id)["timeline_start_us"] == 0
 
 
-def test_ignore_link_allows_automatic_rider_to_move_without_unrelated_link_partner(tmp_path: Path) -> None:
+def test_ignore_link_allows_automatic_rider_to_move_without_unrelated_link_partner(
+    tmp_path: Path,
+) -> None:
     service, _ = _service(tmp_path)
     state = _create(service)
     state, video_id = _insert_video(service, state)

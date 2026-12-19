@@ -19,14 +19,11 @@ import json
 import sqlite3
 from pathlib import Path
 
-import numpy as np
 import pytest
+from test_speaker_storage import _asset_row, _pcm, _service, _StubEmbedder
 
-from aivs_core.database import Database, json_dumps, utc_now
+from aivs_core.database import utc_now
 from aivs_core.media import speaker_service as svc
-from aivs_core.media.speaker_service import SpeakerDiarizationService
-
-from test_speaker_storage import _StubEmbedder, _asset_row, _pcm, _service
 
 
 class TestQualityAnnotation:

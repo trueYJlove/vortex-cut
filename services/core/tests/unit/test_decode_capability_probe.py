@@ -95,7 +95,11 @@ def test_capability_probe_stays_decoupled_from_proxy() -> None:
             imported.append(node.module)
         elif isinstance(node, ast.Import):
             imported.extend(alias.name for alias in node.names)
-    tainted = [name for name in imported if any(key in name.lower() for key in ("proxy", "preview_source", "derived"))]
+    tainted = [
+        name
+        for name in imported
+        if any(key in name.lower() for key in ("proxy", "preview_source", "derived"))
+    ]
     assert tainted == [], f"能力表 import 了代理域模块：{tainted}"
     assert "proxy" not in source.lower(), "能力表模块出现代理标识符/注释"
 
@@ -120,19 +124,24 @@ def test_decode_frames_request_enforces_window_cap() -> None:
     assert ok.fps == 23.976
 
 
-def test_decode_capability_endpoint_serves_probe_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_decode_capability_endpoint_serves_probe_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from fastapi.testclient import TestClient
 
     from aivs_core.app import create_app
     from aivs_core.config import Settings
 
     monkeypatch.setenv("AIVS_ADMIN_TOKEN", "admin-cap")
-    app = create_app(Settings(data_dir=tmp_path, ffmpeg=Path("ffmpeg-x"), ffprobe=Path("ffprobe-x")))
+    app = create_app(
+        Settings(data_dir=tmp_path, ffmpeg=Path("ffmpeg-x"), ffprobe=Path("ffprobe-x"))
+    )
     client = TestClient(app)
     client.__enter__()
     try:
         admin = {"Authorization": "Bearer admin-cap"}
-        ui = {"Authorization": f"Bearer {client.post('/api/v1/internal/sessions', headers=admin).json()['token']}"}
+        session = client.post("/api/v1/internal/sessions", headers=admin).json()
+        ui = {"Authorization": f"Bearer {session['token']}"}
         runner, calls = _runner_factory()
         app.state.core.decode_capability_probe = DecodeCapabilityProbe("ffmpeg-x", runner)
         page = client.get("/api/v1/decode-capability", headers=ui)

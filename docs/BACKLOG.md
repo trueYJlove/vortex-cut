@@ -136,9 +136,3 @@
 - **TD-02 · Desktop 会话与根组件拆分**：评估 `apps/desktop/src/app/preview/preview-session.ts` 和 `App.tsx` 剩余状态编排，按生命周期边界提取控制器与子视图钩子。
 - **TD-04 · SQLite 历史迁移快照归并**：评估基线 Schema 快照归并与旧版升级验证方案，保留历史迁移校验和与兼容导入。迁移版本见 [STATUS §1](STATUS.md)。
 - **TD-05 · CSS 样式守卫测试与真实 DOM/布局快照收敛**：`apps/desktop/tests/` 中约 20 份静态 CSS 级联守卫测试已收敛解析/特异性公共辅助函数；长期可逐步将脆弱规则文本断言替换为集中令牌契约与真实布局测试。
-
-## 6. P239 · Core 静态检查存量清理 {#p239}
-
-- 优先复核 `timeline/` 混入类的依赖声明、渲染与调度的可空值，以及字幕外传测试的缺失类型导入。清理未使用导入前检查兼容门面与重导出，格式类变更与行为修复分开验证。
-- 全量范围为 Ruff 的 `services/core/src`、`services/core/tests` 和 Pyright 的 `pyproject.toml` 默认范围。按剩余诊断分模块设白名单，保留公开导入、协议、数据库语义和现有回归。不得通过排除文件或关闭规则消除诊断。
-- 验收要求两个全量命令及 `pnpm run ci` 均退出 0。

@@ -124,7 +124,7 @@ def _observe_protocol_shape(event: dict[str, Any], diagnostic: dict[str, Any]) -
     data = event.get("data")
     if isinstance(data, list):
         nested = [
-            item.get("b64_json")
+            item["b64_json"]
             for item in data
             if isinstance(item, dict) and isinstance(item.get("b64_json"), str)
         ]

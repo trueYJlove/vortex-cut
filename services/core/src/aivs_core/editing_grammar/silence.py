@@ -301,7 +301,10 @@ class RemovePausesPlanner:
             operations.append(insert)
 
         return PlanResult(
-            summary=f"去停顿：保留 {len(keeps)} 段，删除 {len([r for r in rules if r['action']=='remove'])} 段静音",
+            summary=(
+            f"去停顿：保留 {len(keeps)} 段，"
+            f"删除 {sum(r['action'] == 'remove' for r in rules)} 段静音"
+        ),
             operations=tuple(operations),
             rationale={
                 "planner": "remove_pauses",

@@ -93,7 +93,8 @@ def test_immutable_guards_still_reject_tampering(tmp_path: Path) -> None:
     with db.connection() as conn:
         conn.execute(
             "INSERT INTO projects(id,name,status,canvas_json,root_dir,root_dir_name,"
-            "created_at,updated_at,last_opened_at) VALUES ('p1','p','active','{}','r','r','n','n','n')"
+            "created_at,updated_at,last_opened_at) VALUES ('p1','p','active','{}','r','r','n',"
+            "'n','n')"
         )
         conn.execute(
             "INSERT INTO provider_configs(id,kind,display_name,base_url,model,enabled,"
@@ -124,7 +125,9 @@ def test_immutable_guards_still_reject_tampering(tmp_path: Path) -> None:
         # 3) 置空的同时夹带篡改 -> 拒
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute(
-                "UPDATE egress_previews SET provider_config_id=NULL,payload_sha256='x' WHERE id='e1'")
+                "UPDATE egress_previews SET provider_config_id=NULL,payload_sha256='x' WHERE "
+                "id='e1'"
+            )
         # 4) 只置空 -> 允许
         conn.execute("UPDATE egress_previews SET provider_config_id=NULL WHERE id='e1'")
         row = conn.execute(
@@ -147,7 +150,8 @@ def test_delete_succeeds_when_immutable_tables_reference_provider(tmp_path: Path
     with db.connection() as conn:
         conn.execute(
             "INSERT INTO projects(id,name,status,canvas_json,root_dir,root_dir_name,"
-            "created_at,updated_at,last_opened_at) VALUES ('p1','p','active','{}','r','r','n','n','n')"
+            "created_at,updated_at,last_opened_at) VALUES ('p1','p','active','{}','r','r','n',"
+            "'n','n')"
         )
         conn.execute(
             "INSERT INTO provider_configs(id,kind,display_name,base_url,model,enabled,"
@@ -163,7 +167,8 @@ def test_delete_succeeds_when_immutable_tables_reference_provider(tmp_path: Path
             "INSERT INTO egress_previews(id,project_id,provider_config_id,brief_snapshot_json,"
             "brief_sha256,recipe_snapshot_id,provider_snapshot_json,provider_config_sha256,"
             "transcript_refs_json,segment_whitelist_json,payload_sha256,payload_json,stats_json,"
-            "expires_at,created_at) VALUES ('e1','p1',?,'{}','s','rs1','{\"display_name\":\"要删的\"}',"
+            "expires_at,created_at) VALUES ('e1','p1',?,'{}','s','rs1',"
+            "'{\"display_name\":\"要删的\"}',"
             "'s','[]','[]','sha256:x','{}','{}','x','n')",
             (PROVIDER_ID,),
         )

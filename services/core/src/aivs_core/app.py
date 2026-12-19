@@ -9,15 +9,21 @@ from collections import deque
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, cast
+from typing import Literal as Literal
 
 import httpx
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import Depends as Depends
+from fastapi import FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse
+from fastapi.responses import Response as Response
 
 from . import PROTOCOL_VERSION, __version__
+from . import frame_tags as frame_tags_module
 from . import performance as perf_diagnostics
+from . import schemas as _schemas
+from .agent_session import AgentSessionService
 from .asr_jobs import AsrCoordinator
 from .auth import AuthStore
 from .config import Settings
@@ -26,7 +32,6 @@ from .ids import new_id
 from .jobs import JobService
 from .media.audio_chunks import PcmChunkError, PcmChunkService
 from .media.beat_grid import BEAT_ALGORITHM_VERSION
-from .media.speaker_service import SPEAKER_ALGORITHM_VERSION
 from .media.cv_signals import CV_ALGORITHM_VERSION, CvAnalysisError
 from .media.decode_capability import DecodeCapabilityProbe
 from .media.encoders import EncoderDetector
@@ -38,6 +43,7 @@ from .media.frame_decode import (
 )
 from .media.probe_cache import ProbeCache, probe_cache_key
 from .media.process import run_process
+from .media.speaker_service import SPEAKER_ALGORITHM_VERSION
 from .media_generation import MediaGenerationService
 from .model_registry import ModelError, ModelManager, ModelRegistry
 from .planning import PlanningService, ProviderRepository, RecipeRegistry
@@ -61,85 +67,121 @@ from .renditions.presets import RenditionPresetRegistry
 from .renditions.reframe import RenditionReframeSnapshotService
 from .renditions.reframe_batch import ReframeExportBatchService
 from .renditions.snapshot import RenditionSnapshotService
+from .routers import build_routers
 from .shot_requirement_image_fulfillment import ShotRequirementImageFulfillmentService
 from .shot_requirement_timeline_assembly import ShotRequirementTimelineAssemblyService
 from .shot_requirement_timeline_batch_assembly import ShotRequirementTimelineBatchAssemblyService
 from .shot_requirements import ShotRequirementService
 from .timeline import TimelineService
-from . import frame_tags as frame_tags_module
-from .agent_session import AgentSessionService
 from .timeline_planning import TimelinePatchPlanningService
 from .transcription import TranscriptionError, TranscriptRepository
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+# Preserve the original aivs_core.app imports for clients of the request models.
+AgentSessionCreateRequest = _schemas.AgentSessionCreateRequest
+AgentSessionPrepareRequest = _schemas.AgentSessionPrepareRequest
+AngleGroupCreateRequest = _schemas.AngleGroupCreateRequest
+AngleOffsetRequest = _schemas.AngleOffsetRequest
+AngleSyncRequest = _schemas.AngleSyncRequest
+AssetImportRequest = _schemas.AssetImportRequest
+AssetRelocateRequest = _schemas.AssetRelocateRequest
+BeatAnalysisRequest = _schemas.BeatAnalysisRequest
+BriefPutRequest = _schemas.BriefPutRequest
+CandidateAdoptRequest = _schemas.CandidateAdoptRequest
+CandidateGenerationCreateRequest = _schemas.CandidateGenerationCreateRequest
+CaptionsProviderCreateRequest = _schemas.CaptionsProviderCreateRequest
+CaptionsProviderPrepareRequest = _schemas.CaptionsProviderPrepareRequest
+CaptionsProviderProposalApplyRequest = _schemas.CaptionsProviderProposalApplyRequest
+CvAnalysisRequest = _schemas.CvAnalysisRequest
+DecodeFramesRequest = _schemas.DecodeFramesRequest
+DerivedMediaRequest = _schemas.DerivedMediaRequest
+DestinationGrantRenameRequest = _schemas.DestinationGrantRenameRequest
+DestinationGrantRequest = _schemas.DestinationGrantRequest
+DirectoryGrantRequest = _schemas.DirectoryGrantRequest
+EditingGrammarPrepareRequest = _schemas.EditingGrammarPrepareRequest
+EditingGrammarProposalApplyRequest = _schemas.EditingGrammarProposalApplyRequest
+EditingGrammarProposalCreateRequest = _schemas.EditingGrammarProposalCreateRequest
+EditorLoadLeaseRequest = _schemas.EditorLoadLeaseRequest
+EgressPrepareRequest = _schemas.EgressPrepareRequest
+ExportBatchCreateRequest = _schemas.ExportBatchCreateRequest
+ExportBatchRetryRequest = _schemas.ExportBatchRetryRequest
+ExportCreateRequest = _schemas.ExportCreateRequest
+FileGrantRequest = _schemas.FileGrantRequest
+FilmstripMediaRequest = _schemas.FilmstripMediaRequest
+FilmstripRequest = _schemas.FilmstripRequest
+ImageProviderConfigCreateRequest = _schemas.ImageProviderConfigCreateRequest
+ImageProviderSecretRequest = _schemas.ImageProviderSecretRequest
+JobRequest = _schemas.JobRequest
+KeyframeCreateRequest = _schemas.KeyframeCreateRequest
+KeyframeExcludeRequest = _schemas.KeyframeExcludeRequest
+KeyframePreviewRequest = _schemas.KeyframePreviewRequest
+MediaGenerationCreateRequest = _schemas.MediaGenerationCreateRequest
+MediaGenerationEmptyRequest = _schemas.MediaGenerationEmptyRequest
+MediaGenerationPrepareRequest = _schemas.MediaGenerationPrepareRequest
+ModelDownloadRequest = _schemas.ModelDownloadRequest
+PcmChunkMediaRequest = _schemas.PcmChunkMediaRequest
+PcmChunkRequest = _schemas.PcmChunkRequest
+PreviewCreateRequest = _schemas.PreviewCreateRequest
+PreviewSourceMediaRequest = _schemas.PreviewSourceMediaRequest
+PreviewSourceRequest = _schemas.PreviewSourceRequest
+ProbeRequest = _schemas.ProbeRequest
+ProjectCreateRequest = _schemas.ProjectCreateRequest
+ProjectPatchRequest = _schemas.ProjectPatchRequest
+ProviderCreateRequest = _schemas.ProviderCreateRequest
+ProviderImageGenerationCreateRequest = _schemas.ProviderImageGenerationCreateRequest
+ProviderImageGenerationEmptyRequest = _schemas.ProviderImageGenerationEmptyRequest
+ProviderImageGenerationPrepareRequest = _schemas.ProviderImageGenerationPrepareRequest
+ProviderImageGenerationRetryPrepareRequest = _schemas.ProviderImageGenerationRetryPrepareRequest
+ProviderImageGenerationRetryRequest = _schemas.ProviderImageGenerationRetryRequest
+ProviderPatchRequest = _schemas.ProviderPatchRequest
+ProviderSecretRequest = _schemas.ProviderSecretRequest
+ReframeAdjustmentRequest = _schemas.ReframeAdjustmentRequest
+ReframeExportBatchCreateRequest = _schemas.ReframeExportBatchCreateRequest
+ReframeExportBatchItemRequest = _schemas.ReframeExportBatchItemRequest
+ReframeExportBatchRetryRequest = _schemas.ReframeExportBatchRetryRequest
+ReframePreviewRequest = _schemas.ReframePreviewRequest
+RenditionPreviewRequest = _schemas.RenditionPreviewRequest
+SemanticIndexRequest = _schemas.SemanticIndexRequest
+SemanticSearchRequest = _schemas.SemanticSearchRequest
+SessionResponse = _schemas.SessionResponse
+ShotListConfirmRequest = _schemas.ShotListConfirmRequest
+ShotListRevisionCreateRequest = _schemas.ShotListRevisionCreateRequest
+ShotNarrationRequirementRequest = _schemas.ShotNarrationRequirementRequest
+ShotRequirementImageAdoptRequest = _schemas.ShotRequirementImageAdoptRequest
+ShotRequirementImageFulfillmentCreateRequest = _schemas.ShotRequirementImageFulfillmentCreateRequest
+ShotRequirementImageFulfillmentPrepareRequest = (
+    _schemas.ShotRequirementImageFulfillmentPrepareRequest
+)
+ShotRequirementRequest = _schemas.ShotRequirementRequest
+ShotRequirementTimelineAssemblyApplyRequest = _schemas.ShotRequirementTimelineAssemblyApplyRequest
+ShotRequirementTimelineAssemblyPrepareRequest = (
+    _schemas.ShotRequirementTimelineAssemblyPrepareRequest
+)
+ShotRequirementTimelineBatchAssemblyApplyRequest = (
+    _schemas.ShotRequirementTimelineBatchAssemblyApplyRequest
+)
+ShotRequirementTimelineBatchAssemblyItemRequest = (
+    _schemas.ShotRequirementTimelineBatchAssemblyItemRequest
+)
+ShotRequirementTimelineBatchAssemblyPrepareRequest = (
+    _schemas.ShotRequirementTimelineBatchAssemblyPrepareRequest
+)
+ShotVisualRequirementRequest = _schemas.ShotVisualRequirementRequest
+SpeakerDiarizationRequest = _schemas.SpeakerDiarizationRequest
+SpeakerReclusterRequest = _schemas.SpeakerReclusterRequest
+TimelineCreateRequest = _schemas.TimelineCreateRequest
+TimelineDraftRequest = _schemas.TimelineDraftRequest
+TimelineNavigationRequest = _schemas.TimelineNavigationRequest
+TimelinePatchGenerationCreateRequest = _schemas.TimelinePatchGenerationCreateRequest
+TimelinePatchPrepareRequest = _schemas.TimelinePatchPrepareRequest
+TimelinePatchProposalApplyRequest = _schemas.TimelinePatchProposalApplyRequest
+TimelinePatchRequest = _schemas.TimelinePatchRequest
+TimelineRevisionDiffRequest = _schemas.TimelineRevisionDiffRequest
+TranscriptionRequest = _schemas.TranscriptionRequest
+VerticalRequest = _schemas.VerticalRequest
+WaveformRequest = _schemas.WaveformRequest
+WorklistApplyRequest = _schemas.WorklistApplyRequest
+WorklistCreateRequest = _schemas.WorklistCreateRequest
+WorklistPrepareRequest = _schemas.WorklistPrepareRequest
 
 TIMELINE_PATCH_BODY_LIMIT = 4 * 1024 * 1024
 
@@ -201,236 +243,26 @@ class TimelinePatchBodyLimitMiddleware:
     @staticmethod
     async def _too_large(send: Any) -> None:
         body = json.dumps(
-            {"detail": {"code": "TIMELINE_PATCH_TOO_LARGE", "message": "TimelinePatch body exceeds 4 MiB"}},
+            {
+                "detail": {
+                    "code": "TIMELINE_PATCH_TOO_LARGE",
+                    "message": "TimelinePatch body exceeds 4 MiB",
+                }
+            },
             separators=(",", ":"),
         ).encode("utf-8")
-        await send({
-            "type": "http.response.start",
-            "status": 413,
-            "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode("ascii"))],
-        })
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 413,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode("ascii")),
+                ],
+            }
+        )
         await send({"type": "http.response.body", "body": body})
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-from .schemas import (
-    SessionResponse,
-    FileGrantRequest,
-    EditorLoadLeaseRequest,
-    ProviderSecretRequest,
-    ImageProviderSecretRequest,
-    ProbeRequest,
-    DerivedMediaRequest,
-    PreviewSourceRequest,
-    PreviewSourceMediaRequest,
-    WaveformRequest,
-    FilmstripRequest,
-    FilmstripMediaRequest,
-    BeatAnalysisRequest,
-    SemanticSearchRequest,
-    KeyframePreviewRequest,
-    KeyframeExcludeRequest,
-    KeyframeCreateRequest,
-    SemanticIndexRequest,
-    SpeakerDiarizationRequest,
-    SpeakerReclusterRequest,
-    AngleGroupCreateRequest,
-    AngleSyncRequest,
-    AngleOffsetRequest,
-    DecodeFramesRequest,
-    CvAnalysisRequest,
-    PcmChunkRequest,
-    PcmChunkMediaRequest,
-    AssetImportRequest,
-    AssetRelocateRequest,
-    ProjectCreateRequest,
-    ProjectPatchRequest,
-    ModelDownloadRequest,
-    TranscriptionRequest,
-    JobRequest,
-    VerticalRequest,
-    TimelineCreateRequest,
-    TimelinePatchRequest,
-    TimelineNavigationRequest,
-    TimelineDraftRequest,
-    TimelinePatchPrepareRequest,
-    TimelinePatchGenerationCreateRequest,
-    TimelinePatchProposalApplyRequest,
-    TimelineRevisionDiffRequest,
-    PreviewCreateRequest,
-    ExportCreateRequest,
-    DestinationGrantRequest,
-    DestinationGrantRenameRequest,
-    DirectoryGrantRequest,
-    RenditionPreviewRequest,
-    ExportBatchCreateRequest,
-    ExportBatchRetryRequest,
-    ReframeAdjustmentRequest,
-    ReframePreviewRequest,
-    ReframeExportBatchItemRequest,
-    ReframeExportBatchCreateRequest,
-    ReframeExportBatchRetryRequest,
-    BriefPutRequest,
-    EgressPrepareRequest,
-    CandidateGenerationCreateRequest,
-    CandidateAdoptRequest,
-    EditingGrammarPrepareRequest,
-    EditingGrammarProposalCreateRequest,
-    EditingGrammarProposalApplyRequest,
-    AgentSessionPrepareRequest,
-    CaptionsProviderPrepareRequest,
-    CaptionsProviderCreateRequest,
-    CaptionsProviderProposalApplyRequest,
-    WorklistPrepareRequest,
-    WorklistCreateRequest,
-    WorklistApplyRequest,
-    AgentSessionCreateRequest,
-    ShotVisualRequirementRequest,
-    ShotNarrationRequirementRequest,
-    ShotRequirementRequest,
-    ShotListRevisionCreateRequest,
-    ShotListConfirmRequest,
-    ShotRequirementImageFulfillmentPrepareRequest,
-    ShotRequirementImageFulfillmentCreateRequest,
-    ShotRequirementTimelineAssemblyPrepareRequest,
-    ShotRequirementTimelineAssemblyApplyRequest,
-    ShotRequirementTimelineBatchAssemblyItemRequest,
-    ShotRequirementTimelineBatchAssemblyPrepareRequest,
-    ShotRequirementTimelineBatchAssemblyApplyRequest,
-    ShotRequirementImageAdoptRequest,
-    ProviderCreateRequest,
-    ProviderPatchRequest,
-    MediaGenerationPrepareRequest,
-    MediaGenerationCreateRequest,
-    MediaGenerationEmptyRequest,
-    ImageProviderConfigCreateRequest,
-    ProviderImageGenerationPrepareRequest,
-    ProviderImageGenerationCreateRequest,
-    ProviderImageGenerationRetryPrepareRequest,
-    ProviderImageGenerationRetryRequest,
-    ProviderImageGenerationEmptyRequest
-)
-
-from .routers import build_routers
 
 class CoreState:
     def __init__(self, settings: Settings) -> None:
@@ -454,7 +286,9 @@ class CoreState:
         self.transcripts = TranscriptRepository(self.db)
         # 字幕字体族白名单（多字体）：注入运行时字体注册表，font_name 校验
         # 用（非法名保持拒绝——防未注册字体静默回退 sans-serif）。
-        self.timelines = TimelineService(self.db, font_families=CaptionResources(settings.font_dir).families())
+        self.timelines = TimelineService(
+            self.db, font_families=CaptionResources(settings.font_dir).families()
+        )
         self.provider_secrets = ProviderSecretVault()
         self.providers = ProviderRepository(self.db, self.provider_secrets)
         self.recipes = RecipeRegistry(settings.recipe_dir)
@@ -463,8 +297,9 @@ class CoreState:
         from .config import proxy_display_value, resolve_provider_proxy
 
         self.provider_proxy = resolve_provider_proxy(settings)
-        from .providers import OpenAICompatibleTextProvider
         import httpx as _httpx
+
+        from .providers import OpenAICompatibleTextProvider
 
         # 脱敏回显值只喂错误文案（scheme://host:port）；出网代理本体走下面的 factory。
         _proxy_display = proxy_display_value(self.provider_proxy)
@@ -527,7 +362,12 @@ class CoreState:
         )
         from .captions_provider_egress import CaptionsProviderEgressService
         self.captions_provider_egress = CaptionsProviderEgressService(
-            self.db, self.providers, self.provider_secrets, self.timelines, self.transcripts, provider_factory=self._text_provider_factory
+            self.db,
+            self.providers,
+            self.provider_secrets,
+            self.timelines,
+            self.transcripts,
+            provider_factory=self._text_provider_factory,
         )
         self.timeline_patch_planning = TimelinePatchPlanningService(
             self.db, self.providers, self.provider_secrets, self.timelines,
@@ -546,7 +386,10 @@ class CoreState:
             self.db, self.timelines, loudness=self.loudness_probe
         )
         from .worklist import WorklistService
-        self.worklists = WorklistService(self.db, self.timelines, self.editing_grammar, self.captions_provider_egress)
+
+        self.worklists = WorklistService(
+            self.db, self.timelines, self.editing_grammar, self.captions_provider_egress
+        )
         # AI-1：多步 agent 会话（emit 传入以发 agent_session.updated 事件）。
         self.agent_sessions = AgentSessionService(
             self.db, self.providers, self.provider_secrets, self.timelines,
@@ -1136,7 +979,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 ),
                 flush=True,
             )
-        perf_task = asyncio.create_task(perf_diagnostics.sample_loop_lag()) if perf_diagnostics.ENABLED else None
+        perf_task = (
+            asyncio.create_task(perf_diagnostics.sample_loop_lag())
+            if perf_diagnostics.ENABLED
+            else None
+        )
         try:
             yield
         finally:
@@ -1201,68 +1048,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return state
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
     # ---- W1.1 剪辑语法层（P-A：零 egress，无 provider/consent）----
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
     def grant_for(grant_id: str) -> dict[str, Any]:
@@ -1289,40 +1075,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return state.projects.project_id_for_media(uri, preferred_project_id)
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
     # ---- C20b：窗口化 IR v2（独立 endpoint；v1 响应形状不变） ----
 
 
-
-
-
-
     # ---- B11：preview-source（全源代理与预览源选择） ----
-
-
 
 
     # ---- B14：素材级持久化波形（waveform） ----
@@ -1331,77 +1087,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # ---- WP-P232：素材级缩略图预抽（filmstrip sprite） ----
 
 
-
     # ── W3.1 素材池语义检索（只产元数据，不写任何时间线 op）──
-
 
 
     # ── W3.3 Layer 2 关键帧理解（帧级外传预览；本组端点**零网络**）──
 
 
-
-
-
-
     # ── W3.3 关键帧打标结果读取（S5a；只读，不发网络）──
-
 
 
     # ── W2.2 说话人分离（只产元数据，不写任何时间线 op）──
 
 
-
-
     # ── W2.1 机位同步（只产元数据，不写任何时间线 op；I4/DEC-2）──
-
-
-
-
-
-
-
-
-
-
-
-
 
 
     # ---- B15：分块 PCM（audio_pcm_chunk） ----
 
 
-
     # ---- B16：编辑器负载 lease + 调度观测（admin 内部通道） ----
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
     async def create_job(
@@ -1444,56 +1148,48 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise _error(str(exc), "操作失败", 400) from exc
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-    for router in build_routers({**globals(), **locals()}):
+    bindings = {
+        "BEAT_ALGORITHM_VERSION": BEAT_ALGORITHM_VERSION,
+        "CV_ALGORITHM_VERSION": CV_ALGORITHM_VERSION,
+        "CvAnalysisError": CvAnalysisError,
+        "DomainError": DomainError,
+        "FrameDecodeError": FrameDecodeError,
+        "ModelError": ModelError,
+        "PROTOCOL_VERSION": PROTOCOL_VERSION,
+        "Path": Path,
+        "PcmChunkError": PcmChunkError,
+        "ProviderError": ProviderError,
+        "SPEAKER_ALGORITHM_VERSION": SPEAKER_ALGORITHM_VERSION,
+        "TranscriptionError": TranscriptionError,
+        "UTC": UTC,
+        "WebSocketDisconnect": WebSocketDisconnect,
+        "__version__": __version__,
+        "_domain": _domain,
+        "_error": _error,
+        "_model_error": _model_error,
+        "_preview_source_asset_row": _preview_source_asset_row,
+        "_transcription_error": _transcription_error,
+        "asyncio": asyncio,
+        "create_job": create_job,
+        "datetime": datetime,
+        "decode_frames": decode_frames,
+        "frame_tags_module": frame_tags_module,
+        "grant_for": grant_for,
+        "json_loads": json_loads,
+        "new_id": new_id,
+        "os": os,
+        "pack_nv12_response": pack_nv12_response,
+        "platform": platform,
+        "provider_public": provider_public,
+        "require_admin": require_admin,
+        "require_ui": require_ui,
+        "shutil": shutil,
+        "state": state,
+        "timedelta": timedelta,
+        "utc_now": utc_now,
+        "with_current_preview": with_current_preview,
+    }
+    for router in build_routers(bindings):
         app.include_router(router)
 
     return app

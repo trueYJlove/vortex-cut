@@ -1,40 +1,46 @@
 from __future__ import annotations
 
-from ..database import json_loads
-from ..errors import DomainError
-from .schema import AUDIO_TRACK_ID
-from .schema import CAPTION_FX_PRESETS
-from .schema import CAPTION_PRESETS
-from .schema import CAPTION_STYLE_ALIGNMENT
-from .schema import CAPTION_STYLE_FONT_RANGE
-from .schema import CAPTION_STYLE_MARGIN_RANGE
-from .schema import CAPTION_STYLE_OUTLINE_RANGE
-from .schema import CAPTION_TRACK_ID
-from .schema import CREATED_BY
-from .schema import KEYFRAME_MAX_FRAMES
-from .schema import KEYFRAME_PROPERTIES
-from .schema import KEYFRAME_RANGES
-from .schema import LAYOUTS
-from .schema import MAIN_TRACK_ID
-from .schema import MAX_IMAGE_US
-from .schema import MAX_PADDING_US
-from .schema import MAX_SPEED_MILLI
-from .schema import MAX_TRANSITION_US
-from .schema import MIN_CAPTION_US
-from .schema import MIN_IMAGE_US
-from .schema import MIN_SPEED_MILLI
-from .schema import MIN_TRANSITION_US
-from .schema import MIN_VIDEO_US
-from .schema import TRANSITIONABLE_KINDS
-from .schema import TRANSITION_EPS_US
-from .schema import TRANSITION_KINDS
-from .schema import TRANSITION_MOVE_PRESET_IDS
-from .schema import _CLOSING_PUNCTUATION
-from typing import Any
 import hashlib
 import re
 import sqlite3
 import unicodedata
+from collections.abc import Collection
+from typing import Any
+
+from ..database import json_loads
+from ..errors import DomainError
+from .ops_track import TimelineOpsTrackOperations
+from .ops_track import _empty_track as _empty_track
+from .schema import (
+    _CLOSING_PUNCTUATION,
+    AUDIO_TRACK_ID,
+    CAPTION_FX_PRESETS,
+    CAPTION_PRESETS,
+    CAPTION_STYLE_ALIGNMENT,
+    CAPTION_STYLE_FONT_RANGE,
+    CAPTION_STYLE_MARGIN_RANGE,
+    CAPTION_STYLE_OUTLINE_RANGE,
+    CAPTION_TRACK_ID,
+    CREATED_BY,
+    KEYFRAME_MAX_FRAMES,
+    KEYFRAME_PROPERTIES,
+    KEYFRAME_RANGES,
+    LAYOUTS,
+    MAIN_TRACK_ID,
+    MAX_IMAGE_US,
+    MAX_PADDING_US,
+    MAX_SPEED_MILLI,
+    MAX_TRANSITION_US,
+    MIN_CAPTION_US,
+    MIN_IMAGE_US,
+    MIN_SPEED_MILLI,
+    MIN_TRANSITION_US,
+    MIN_VIDEO_US,
+    TRANSITION_EPS_US,
+    TRANSITION_KINDS,
+    TRANSITION_MOVE_PRESET_IDS,
+    TRANSITIONABLE_KINDS,
+)
 
 
 def _document_asset_ids(document: dict[str, Any]) -> set[str]:
@@ -65,7 +71,9 @@ def _clip_link_members(document: dict[str, Any], clip: dict[str, Any]) -> list[d
         return [clip]
     return [c for c in document["clips"] if c.get("link_group_id") == group_id]
 
-def _assign_link_group(clips: list[dict[str, Any]], members: list[dict[str, Any]], group_id: str) -> None:
+def _assign_link_group(
+    clips: list[dict[str, Any]], members: list[dict[str, Any]], group_id: str
+) -> None:
     for member in members:
         member["link_group_id"] = group_id
 
@@ -123,7 +131,13 @@ def _source_edge_contiguous(head: dict[str, Any], rest: dict[str, Any]) -> bool:
         return False
     head_start, head_end = head.get("source_start_us"), head.get("source_end_us")
     rest_start, rest_end = rest.get("source_start_us"), rest.get("source_end_us")
-    if not all(isinstance(value, int) and not isinstance(value, bool) for value in (head_start, head_end, rest_start, rest_end)):
+    if (
+        not isinstance(head_start, int)
+        or not isinstance(head_end, int)
+        or not isinstance(rest_start, int)
+        or not isinstance(rest_end, int)
+        or any(isinstance(v, bool) for v in (head_start, head_end, rest_start, rest_end))
+    ):
         return False
     source_tol = round(TRANSITION_EPS_US * max(1, speed / 1000))
     if head.get("reverse_playback"):
@@ -140,18 +154,31 @@ def _project_active_transitions(
     The trusted white-page asset set is supplied by the owning Core/page service; a
     user-authored clip field is deliberately not accepted as a white-page marker.
     """
-    tracks = document.get("tracks") if isinstance(document.get("tracks"), list) else []
-    clips = document.get("clips") if isinstance(document.get("clips"), list) else []
-    track_order = {track.get("id"): index for index, track in enumerate(tracks) if isinstance(track, dict)}
+    tracks = document.get("tracks")
+    clips = document.get("clips")
+    if not isinstance(tracks, list):
+        tracks = []
+    if not isinstance(clips, list):
+        clips = []
+    track_order = {
+        track.get("id"): index for index, track in enumerate(tracks) if isinstance(track, dict)
+    }
     ordered: list[dict[str, Any]] = []
     for track_id, track_index in track_order.items():
-        lane = [clip for clip in clips if isinstance(clip, dict) and clip.get("track_id") == track_id]
+        lane = [
+            clip for clip in clips if isinstance(clip, dict) and clip.get("track_id") == track_id
+        ]
         lane.sort(key=lambda clip: (clip.get("timeline_start_us", 0), clip.get("order_index", 0)))
         ordered.extend(lane)
     # Keep the persisted clip order as a stable fallback for malformed/untracked inputs.
     ordered_ids = {clip.get("clip_id") for clip in ordered}
-    ordered.extend(clip for clip in clips if isinstance(clip, dict) and clip.get("clip_id") not in ordered_ids)
-    is_white = lambda clip: clip.get("asset_id") in system_white_page_asset_ids
+    ordered.extend(
+        clip for clip in clips if isinstance(clip, dict) and clip.get("clip_id") not in ordered_ids
+    )
+
+    def is_white(clip: dict[str, Any]) -> bool:
+        return clip.get("asset_id") in system_white_page_asset_ids
+
     incoming = [
         clip for clip in ordered
         if not is_white(clip) and (
@@ -176,9 +203,14 @@ def _project_active_transitions(
                 continue
             if candidate.get("link_group_id") != group:
                 continue
-            if abs(candidate.get("timeline_start_us", 0) - head.get("timeline_end_us", 0)) > TRANSITION_EPS_US:
+            if (
+                abs(candidate.get("timeline_start_us", 0) - head.get("timeline_end_us", 0))
+                > TRANSITION_EPS_US
+            ):
                 continue
-            if candidate.get("asset_kind") != head.get("asset_kind") or candidate.get("asset_id") != head.get("asset_id"):
+            if candidate.get("asset_kind") != head.get("asset_kind") or candidate.get(
+                "asset_id"
+            ) != head.get("asset_id"):
                 continue
             if _source_edge_contiguous(head, candidate):
                 return candidate
@@ -192,7 +224,12 @@ def _project_active_transitions(
         out_track = track_order.get(out_clip.get("track_id"), 10**9)
         for in_clip in incoming:
             in_id = in_clip.get("clip_id")
-            if not isinstance(in_id, str) or in_id == out_id or in_id in used_incoming or is_white(in_clip):
+            if (
+                not isinstance(in_id, str)
+                or in_id == out_id
+                or in_id in used_incoming
+                or is_white(in_clip)
+            ):
                 continue
             if _picture(in_clip) != out_picture:
                 continue
@@ -200,7 +237,9 @@ def _project_active_transitions(
             lap = out_clip.get("timeline_end_us", 0) - in_clip.get("timeline_start_us", 0)
             move_in = in_clip.get("move_in") if isinstance(in_clip.get("move_in"), dict) else None
             in_fade = _picture_fade(in_clip, "in") if out_picture else _audio_fade(in_clip, "in")
-            out_fade = _picture_fade(out_clip, "out") if out_picture else _audio_fade(out_clip, "out")
+            out_fade = (
+                _picture_fade(out_clip, "out") if out_picture else _audio_fade(out_clip, "out")
+            )
             moved = bool(
                 out_picture and move_in and lap > TRANSITION_EPS_US and in_track < out_track
                 and abs(move_in.get("duration_us", -10**30) - lap) <= TRANSITION_EPS_US
@@ -216,7 +255,8 @@ def _project_active_transitions(
             )
             touch = (
                 out_fade > 0
-                and abs(in_clip.get("timeline_start_us", 0) - out_clip.get("timeline_end_us", 0)) <= TRANSITION_EPS_US
+                and abs(in_clip.get("timeline_start_us", 0) - out_clip.get("timeline_end_us", 0))
+                <= TRANSITION_EPS_US
                 and in_track == out_track
             )
             if not overlap and not touch:
@@ -227,8 +267,12 @@ def _project_active_transitions(
                 kind = "dissolve" if out_picture else "crossfade"
             else:
                 kind = "dip-black"
-            start_us = in_clip["timeline_start_us"] if overlap else out_clip["timeline_end_us"] - out_fade
-            end_us = out_clip["timeline_end_us"] if overlap else in_clip["timeline_start_us"] + in_fade
+            start_us = (
+                in_clip["timeline_start_us"] if overlap else out_clip["timeline_end_us"] - out_fade
+            )
+            end_us = (
+                out_clip["timeline_end_us"] if overlap else in_clip["timeline_start_us"] + in_fade
+            )
             white_clip = None
             if touch and out_picture:
                 white_clip = next((
@@ -242,8 +286,9 @@ def _project_active_transitions(
             rest = find_rest(in_clip) if overlap else None
             on_clip = out_clip if rest is not None or not overlap else in_clip
             pair_key = f"{out_id}\0{in_id}"
+            pair_hash = hashlib.sha256(pair_key.encode("utf-8")).hexdigest()
             item: dict[str, Any] = {
-                "transition_id": f"transition_{hashlib.sha256(pair_key.encode('utf-8')).hexdigest()[:24]}",
+                "transition_id": f"transition_{pair_hash[:24]}",
                 "outgoing_clip_id": out_id,
                 "incoming_clip_id": in_id,
                 "kind": kind,
@@ -267,16 +312,23 @@ def _project_active_transitions(
             break
 
     # A linked picture transition owns its matching sound crossfade; don't show a second mark.
-    pictures = [item for item in projected if _picture(next(c for c in ordered if c["clip_id"] == item["outgoing_clip_id"]))]
+    pictures = [
+        item
+        for item in projected
+        if _picture(next(c for c in ordered if c["clip_id"] == item["outgoing_clip_id"]))
+    ]
     clip_by_id = {clip.get("clip_id"): clip for clip in ordered}
     return [
-        item for item in projected
+        item
+        for item in projected
         if _picture(clip_by_id[item["outgoing_clip_id"]])
         or not any(
             clip_by_id[picture["outgoing_clip_id"]].get("link_group_id")
-            and clip_by_id[picture["outgoing_clip_id"]].get("link_group_id") == clip_by_id[item["outgoing_clip_id"]].get("link_group_id")
+            and clip_by_id[picture["outgoing_clip_id"]].get("link_group_id")
+            == clip_by_id[item["outgoing_clip_id"]].get("link_group_id")
             and clip_by_id[picture["incoming_clip_id"]].get("link_group_id")
-            and clip_by_id[picture["incoming_clip_id"]].get("link_group_id") == clip_by_id[item["incoming_clip_id"]].get("link_group_id")
+            and clip_by_id[picture["incoming_clip_id"]].get("link_group_id")
+            == clip_by_id[item["incoming_clip_id"]].get("link_group_id")
             for picture in pictures
         )
     ]
@@ -374,16 +426,6 @@ def _normalize_legacy_transition_identities(document: dict[str, Any]) -> None:
         if isinstance(item, dict) and "incoming_clip_id" not in item:
             item["incoming_clip_id"] = None
 
-def _empty_track(track_id: str, kind: str) -> dict[str, Any]:
-    return {
-        "id": track_id,
-        "kind": kind,
-        "locked": False,
-        "hidden": False,
-        "muted": False,
-        "solo": False,
-    }
-
 def _validate_caption_style(style: Any, font_families: set[str] | None = None) -> dict[str, Any]:
     """校验字幕样式覆盖并返回规范化副本（部分字段；见设计 §1.1）。
 
@@ -436,12 +478,20 @@ def _validate_caption_style(style: Any, font_families: set[str] | None = None) -
         result["outline"] = outline
     alignment = style.get("alignment")
     if alignment is not None:
-        if isinstance(alignment, bool) or not isinstance(alignment, int) or alignment not in CAPTION_STYLE_ALIGNMENT:
+        if (
+            isinstance(alignment, bool)
+            or not isinstance(alignment, int)
+            or alignment not in CAPTION_STYLE_ALIGNMENT
+        ):
             raise DomainError("TIMELINE_INVALID", "字幕对齐需为 ASS numpad 1-9")
         result["alignment"] = alignment
     letter_spacing = style.get("letter_spacing")
     if letter_spacing is not None:
-        if isinstance(letter_spacing, bool) or not isinstance(letter_spacing, (int, float)) or not 0 <= letter_spacing <= 50:
+        if (
+            isinstance(letter_spacing, bool)
+            or not isinstance(letter_spacing, (int, float))
+            or not 0 <= letter_spacing <= 50
+        ):
             raise DomainError("TIMELINE_INVALID", "字间距需在 0-50 之间")
         result["letter_spacing"] = float(letter_spacing)
     for flag_key in ("bold", "italic", "underline"):
@@ -480,7 +530,11 @@ def _validate_caption_style(style: Any, font_families: set[str] | None = None) -
         result["back_color"] = back_color
     border_style = style.get("border_style")
     if border_style is not None:
-        if isinstance(border_style, bool) or not isinstance(border_style, int) or border_style not in (1, 3):
+        if (
+            isinstance(border_style, bool)
+            or not isinstance(border_style, int)
+            or border_style not in (1, 3)
+        ):
             raise DomainError("TIMELINE_INVALID", "字幕底衬样式需为 1（描边）或 3（底衬块）")
         result["border_style"] = border_style
     shadow = style.get("shadow")
@@ -505,7 +559,9 @@ def _clip_speed(clip: dict[str, Any]) -> int:
         raise DomainError("TIMELINE_INVALID", "片段速度不合法")
     return speed
 
-def _clip_timeline_duration_us(source_start: int | None, source_end: int | None, speed_milli: int) -> int:
+def _clip_timeline_duration_us(
+    source_start: int | None, source_end: int | None, speed_milli: int
+) -> int:
     """时间线时长 = 源范围时长 / 速度（round-half-even 向下取整保护最小 1us）。"""
     if source_start is None or source_end is None:
         raise DomainError("TIMELINE_INVALID", "源范围缺失")
@@ -524,7 +580,9 @@ def _source_to_timeline_us(clip: dict[str, Any], source_us: int) -> int:
     if not isinstance(source_start, int) or not isinstance(source_end, int):
         raise DomainError("TIMELINE_INVALID", "字幕来源片段缺少源时间范围")
     speed = _clip_speed(clip)
-    source_delta = source_end - source_us if clip.get("reverse_playback") else source_us - source_start
+    source_delta = (
+        source_end - source_us if clip.get("reverse_playback") else source_us - source_start
+    )
     if source_delta < 0:
         raise DomainError("TIMELINE_INVALID", "字幕来源时间映射越界")
     return int(clip["timeline_start_us"]) + _round_half_up_ratio(source_delta * 1000, speed)
@@ -624,7 +682,7 @@ def _fade_value(value: Any, message: str) -> int:
         raise DomainError("TIMELINE_INVALID", message)
     return value
 
-def _enum(value: Any, allowed: set[str], message: str) -> str:
+def _enum(value: Any, allowed: Collection[str], message: str) -> str:
     if not isinstance(value, str) or value not in allowed:
         raise DomainError("TIMELINE_INVALID", message)
     return value
@@ -670,7 +728,9 @@ def _validate_duplicate_clip_snapshot(snapshot: Any, source_id: str) -> dict[str
     order_index = snapshot.get("order_index")
     if isinstance(order_index, bool) or not isinstance(order_index, int) or order_index < 0:
         raise DomainError("TIMELINE_INVALID", "Clip 快照顺序不合法")
-    asset_kind = _enum(snapshot.get("asset_kind"), {"video", "audio", "image"}, "Clip 快照素材类型不合法")
+    asset_kind = _enum(
+        snapshot.get("asset_kind"), {"video", "audio", "image"}, "Clip 快照素材类型不合法"
+    )
     timeline_start = _integer(snapshot.get("timeline_start_us"), "Clip 快照时间不合法")
     timeline_end = _integer(snapshot.get("timeline_end_us"), "Clip 快照时间不合法")
     if timeline_start < 0 or not timeline_start < timeline_end <= MAX_IMAGE_US:
@@ -692,7 +752,11 @@ def _validate_duplicate_clip_snapshot(snapshot: Any, source_id: str) -> dict[str
     audio = snapshot.get("audio")
     if not isinstance(audio, dict):
         raise DomainError("TIMELINE_INVALID", "Clip 快照音频设置不合法")
-    _exact_keys(audio, {"enabled", "gain_db", "fade_in_us", "fade_out_us"}, optional={"fade_in_us", "fade_out_us"})
+    _exact_keys(
+        audio,
+        {"enabled", "gain_db", "fade_in_us", "fade_out_us"},
+        optional={"fade_in_us", "fade_out_us"},
+    )
     if not isinstance(audio.get("enabled"), bool):
         raise DomainError("TIMELINE_INVALID", "Clip 快照音频状态不合法")
     gain = _float_value(audio.get("gain_db"), "Clip 快照音量不合法")
@@ -716,7 +780,11 @@ def _validate_duplicate_clip_snapshot(snapshot: Any, source_id: str) -> dict[str
         raise DomainError("TIMELINE_INVALID", "图片 Clip 快照包含不支持的音频或速度状态")
     if "keyframes" in snapshot:
         keyframes = snapshot["keyframes"]
-        if not isinstance(keyframes, dict) or not keyframes or set(keyframes) - set(KEYFRAME_PROPERTIES):
+        if (
+            not isinstance(keyframes, dict)
+            or not keyframes
+            or set(keyframes) - set(KEYFRAME_PROPERTIES)
+        ):
             raise DomainError("TIMELINE_INVALID", "Clip 快照关键帧结构不合法")
         for property_name, track in keyframes.items():
             if not isinstance(track, dict):
@@ -836,13 +904,13 @@ def _validate_keyframe_track(
         previous_t = t_us
         entry: dict[str, Any] = {"t_us": t_us}
         if property_name == "position":
-            x_value, y_value = frame.get("x"), frame.get("y")
-            for value in (x_value, y_value):
+            for axis in ("x", "y"):
+                value = frame.get(axis)
                 if not isinstance(value, (int, float)) or isinstance(value, bool):
                     raise DomainError("TIMELINE_INVALID", "位置关键帧坐标不合法")
                 if not -0.5 <= value <= 0.5:
                     raise DomainError("TIMELINE_INVALID", "位置坐标需在画布半径 ±0.5 内")
-            entry["x"], entry["y"] = float(x_value), float(y_value)
+                entry[axis] = float(value)
         else:
             v_value = frame.get("v")
             if not isinstance(v_value, (int, float)) or isinstance(v_value, bool):
@@ -930,7 +998,7 @@ def _exact_keys(
         raise DomainError("TIMELINE_INVALID", "请求字段不符合 Timeline v1 契约")
 
 
-class TimelineValidationMixin:
+class TimelineValidationMixin(TimelineOpsTrackOperations):
     @staticmethod
     def _require_schema(request: dict[str, Any]) -> None:
         if request.get("schema_version") != 1:
@@ -953,9 +1021,11 @@ class TimelineValidationMixin:
         retained_assets: dict[str, str] = {}
         if previous_document is not None:
             retained_assets = {
-                clip["clip_id"]: clip.get("asset_id")
+                clip["clip_id"]: clip["asset_id"]
                 for clip in previous_document.get("clips") or []
-                if isinstance(clip, dict) and isinstance(clip.get("clip_id"), str)
+                if isinstance(clip, dict)
+                and isinstance(clip.get("clip_id"), str)
+                and isinstance(clip.get("asset_id"), str)
             }
         _exact_keys(
             document,
@@ -1011,7 +1081,11 @@ class TimelineValidationMixin:
         if (
             len(set(track_ids)) != len(track_ids)
             or any(not isinstance(track_id, str) or not track_id for track_id in track_ids)
-            or any(track_id in {MAIN_TRACK_ID, AUDIO_TRACK_ID} for track_id in track_ids if track_ids.count(track_id) > 1)
+            or any(
+                track_id in {MAIN_TRACK_ID, AUDIO_TRACK_ID}
+                for track_id in track_ids
+                if track_ids.count(track_id) > 1
+            )
         ):
             raise DomainError("TIMELINE_INVALID", "Timeline 轨道结构不合法")
         for track in tracks:
@@ -1173,13 +1247,25 @@ class TimelineValidationMixin:
                 )
                 tx = transform.get("x")
                 ty = transform.get("y")
-                if tx is not None and not (isinstance(tx, (int, float)) and not isinstance(tx, bool) and 0 <= tx <= 1):
+                if tx is not None and not (
+                    isinstance(tx, (int, float)) and not isinstance(tx, bool) and 0 <= tx <= 1
+                ):
                     raise DomainError("TIMELINE_INVALID", "Clip 静态 X 位置不合法")
-                if ty is not None and not (isinstance(ty, (int, float)) and not isinstance(ty, bool) and 0 <= ty <= 1):
+                if ty is not None and not (
+                    isinstance(ty, (int, float)) and not isinstance(ty, bool) and 0 <= ty <= 1
+                ):
                     raise DomainError("TIMELINE_INVALID", "Clip 静态 Y 位置不合法")
-                for field_name, low, high in (("scale", 0.05, 5.0), ("rotate", -180.0, 180.0), ("opacity", 0.0, 1.0)):
+                for field_name, low, high in (
+                    ("scale", 0.05, 5.0),
+                    ("rotate", -180.0, 180.0),
+                    ("opacity", 0.0, 1.0),
+                ):
                     value = transform.get(field_name)
-                    if value is not None and not (isinstance(value, (int, float)) and not isinstance(value, bool) and low <= value <= high):
+                    if value is not None and not (
+                        isinstance(value, (int, float))
+                        and not isinstance(value, bool)
+                        and low <= value <= high
+                    ):
                         raise DomainError("TIMELINE_INVALID", f"Clip 静态 {field_name} 不合法")
             mask = clip.get("mask")
             if mask is not None:
@@ -1194,18 +1280,34 @@ class TimelineValidationMixin:
                     raise DomainError("TIMELINE_INVALID", "Clip 蒙版反选不合法")
                 for field_name in ("x", "y", "feather"):
                     value = mask.get(field_name)
-                    if value is not None and not (isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 1):
+                    if value is not None and not (
+                        isinstance(value, (int, float))
+                        and not isinstance(value, bool)
+                        and 0 <= value <= 1
+                    ):
                         raise DomainError("TIMELINE_INVALID", f"Clip 蒙版 {field_name} 不合法")
                 for field_name in ("width", "height"):
                     value = mask.get(field_name)
-                    if value is not None and not (isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value <= 1):
+                    if value is not None and not (
+                        isinstance(value, (int, float))
+                        and not isinstance(value, bool)
+                        and 0 < value <= 1
+                    ):
                         raise DomainError("TIMELINE_INVALID", f"Clip 蒙版 {field_name} 不合法")
                 value = mask.get("rotation")
-                if value is not None and not (isinstance(value, (int, float)) and not isinstance(value, bool) and -180 <= value <= 180):
+                if value is not None and not (
+                    isinstance(value, (int, float))
+                    and not isinstance(value, bool)
+                    and -180 <= value <= 180
+                ):
                     raise DomainError("TIMELINE_INVALID", "Clip 蒙版旋转不合法")
             keying = clip.get("keying")
             if keying is not None:
-                _exact_keys(keying, {"color", "similarity", "blend", "invert"}, optional={"color", "similarity", "blend", "invert"})
+                _exact_keys(
+                    keying,
+                    {"color", "similarity", "blend", "invert"},
+                    optional={"color", "similarity", "blend", "invert"},
+                )
                 if "color" in keying and not (
                     isinstance(keying.get("color"), str)
                     and len(keying["color"]) == 6
@@ -1214,24 +1316,27 @@ class TimelineValidationMixin:
                     raise DomainError("TIMELINE_INVALID", "Clip 抠像颜色需为 6 位十六进制")
                 for field_name in ("similarity", "blend"):
                     value = keying.get(field_name)
-                    if value is not None and not (isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 1):
+                    if value is not None and not (
+                        isinstance(value, (int, float))
+                        and not isinstance(value, bool)
+                        and 0 <= value <= 1
+                    ):
                         raise DomainError("TIMELINE_INVALID", f"Clip 抠像 {field_name} 不合法")
                 if "invert" in keying and not isinstance(keying.get("invert"), bool):
                     raise DomainError("TIMELINE_INVALID", "Clip 抠像反选不合法")
             if clip["asset_kind"] == "video":
                 media = json_loads(asset["media_info_json"]) if asset["media_info_json"] else {}
                 asset_duration = media.get("duration_us")
-                duration_known = asset_duration is not None and asset_duration != 0
                 start, end = clip.get("source_start_us"), clip.get("source_end_us")
                 if (
                     isinstance(start, bool) or not isinstance(start, int)
                     or isinstance(end, bool) or not isinstance(end, int)
                     or isinstance(asset_duration, bool)
                     or (asset_duration is not None and not isinstance(asset_duration, int))
-                    or (duration_known and asset_duration < MIN_VIDEO_US)
+                    or (asset_duration and asset_duration < MIN_VIDEO_US)
                     or start < 0
                     or end > MAX_IMAGE_US
-                    or (duration_known and end > asset_duration)
+                    or (asset_duration and end > asset_duration)
                     or end - start < MIN_VIDEO_US
                     or duration != _clip_timeline_duration_us(start, end, speed)
                 ):
@@ -1239,17 +1344,16 @@ class TimelineValidationMixin:
             elif clip["asset_kind"] == "audio":
                 media = json_loads(asset["media_info_json"]) if asset["media_info_json"] else {}
                 asset_duration = media.get("duration_us")
-                duration_known = asset_duration is not None and asset_duration != 0
                 start, end = clip.get("source_start_us"), clip.get("source_end_us")
                 if (
                     isinstance(start, bool) or not isinstance(start, int)
                     or isinstance(end, bool) or not isinstance(end, int)
                     or isinstance(asset_duration, bool)
                     or (asset_duration is not None and not isinstance(asset_duration, int))
-                    or (duration_known and asset_duration < MIN_VIDEO_US)
+                    or (asset_duration and asset_duration < MIN_VIDEO_US)
                     or start < 0
                     or end > MAX_IMAGE_US
-                    or (duration_known and end > asset_duration)
+                    or (asset_duration and end > asset_duration)
                     or end - start < MIN_VIDEO_US
                     or duration != _clip_timeline_duration_us(start, end, speed)
                     or not audio["enabled"]
@@ -1475,8 +1579,18 @@ class TimelineValidationMixin:
         }
         if not removed_ids:
             return {"clips": 0, "captions": 0}
-        document["clips"] = [clip for clip in clips if not (isinstance(clip, dict) and clip.get("clip_id") in removed_ids)]
-        removed_captions = len([caption for caption in captions if isinstance(caption, dict) and caption.get("source_clip_id") in removed_ids])
+        document["clips"] = [
+            clip
+            for clip in clips
+            if not (isinstance(clip, dict) and clip.get("clip_id") in removed_ids)
+        ]
+        removed_captions = len(
+            [
+                caption
+                for caption in captions
+                if isinstance(caption, dict) and caption.get("source_clip_id") in removed_ids
+            ]
+        )
         document["captions"] = [
             caption
             for caption in captions
@@ -1485,10 +1599,14 @@ class TimelineValidationMixin:
         transitions = document.get("transitions")
         if isinstance(transitions, list) and transitions:
             document["transitions"] = [
-                item for item in transitions
+                item
+                for item in transitions
                 if not (
                     isinstance(item, dict)
-                    and (item.get("after_clip_id") in removed_ids or item.get("incoming_clip_id") in removed_ids)
+                    and (
+                        item.get("after_clip_id") in removed_ids
+                        or item.get("incoming_clip_id") in removed_ids
+                    )
                 )
             ]
         # 按轨道重排 order_index（与 _normalize_timing 一致：只重排，不动时间）。

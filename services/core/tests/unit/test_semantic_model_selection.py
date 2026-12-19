@@ -30,6 +30,13 @@ import pytest
 from aivs_core.database import Database
 from aivs_core.media import semantic_service as svc_mod
 from aivs_core.media.semantic import INDEX_ALGORITHM_VERSION, cosine_rank, pack_embeddings
+from aivs_core.media.semantic_service import (
+    MODEL_ID,
+    ZH_CONTEXT_LEN,
+    ZH_MODEL_ID,
+    SemanticError,
+    SemanticIndexService,
+)
 
 
 def test_clip_encoder_loads_text_and_vision_sessions_on_demand(monkeypatch):
@@ -38,7 +45,10 @@ def test_clip_encoder_loads_text_and_vision_sessions_on_demand(monkeypatch):
     class FakeSession:
         def __init__(self, model_path, *_args, **_kwargs):
             loaded.append(str(model_path))
-            self.inputs = [SimpleNamespace(name="input_ids"), SimpleNamespace(name="attention_mask")]
+            self.inputs = [
+                SimpleNamespace(name="input_ids"),
+                SimpleNamespace(name="attention_mask"),
+            ]
             self.outputs = [SimpleNamespace(name="embedding")]
 
         def get_inputs(self):
@@ -61,13 +71,6 @@ def test_clip_encoder_loads_text_and_vision_sessions_on_demand(monkeypatch):
     assert loaded == ["text.onnx"]
     encoder.encode_image(np.zeros((1, 3, 224, 224), dtype=np.float32))
     assert loaded == ["text.onnx", "vision.onnx"]
-from aivs_core.media.semantic_service import (
-    MODEL_ID,
-    ZH_CONTEXT_LEN,
-    ZH_MODEL_ID,
-    SemanticError,
-    SemanticIndexService,
-)
 
 EN_REVISION = "xenova-clip-vit-base-patch32"
 ZH_REVISION = "zh-export-2026-10-19"

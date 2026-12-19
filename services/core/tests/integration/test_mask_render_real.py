@@ -81,18 +81,34 @@ def test_mask_changes_rendered_composition(tmp_path: Path) -> None:
     minus = _render(tmp_path, main, pip, None, "no_mask.mp4")
     # pip 内容盒：200x400 fit 540x960 → 480x960 × scale 0.6 → 288x576，中心 (270,480)
     # 椭圆半轴 ay = 576×0.25 = 144。采样 (270,372)：uy=−108 → d=0.75（过渡带 [0.5,1] 内）
-    with_mask = _render(tmp_path, main, pip,
-                        {"kind": "ellipse", "x": 0.5, "y": 0.5, "width": 0.5, "height": 0.5, "feather": 0.5},
-                        "with_mask.mp4")
+    with_mask = _render(
+        tmp_path,
+        main,
+        pip,
+        {"kind": "ellipse", "x": 0.5, "y": 0.5, "width": 0.5, "height": 0.5, "feather": 0.5},
+        "with_mask.mp4",
+    )
     a = _pixel(minus, 1.0, 270, 372)
     b = _pixel(with_mask, 1.0, 270, 372)
     delta = abs(a[0] - b[0]) + abs(a[1] - b[1]) + abs(a[2] - b[2])
     assert delta > 40, (a, b)
 
     # invert 蒙版：角部（mask 外）转为品红，证明反选生效。
-    inv = _render(tmp_path, main, pip,
-                  {"kind": "ellipse", "x": 0.5, "y": 0.5, "width": 0.5, "height": 0.5, "feather": 0.5, "invert": True},
-                  "invert.mp4")
+    inv = _render(
+        tmp_path,
+        main,
+        pip,
+        {
+            "kind": "ellipse",
+            "x": 0.5,
+            "y": 0.5,
+            "width": 0.5,
+            "height": 0.5,
+            "feather": 0.5,
+            "invert": True,
+        },
+        "invert.mp4",
+    )
     ri, gi, bi = _pixel(inv, 1.0, 420, 300)
     # invert 蒙版在 PIP 框内、椭圆外（mask 外区）：普通蒙版透主画面，invert 则品红出现。
     c_r, c_g, c_b = _pixel(with_mask, 1.0, 420, 300)
@@ -112,12 +128,20 @@ def test_mask_feather_hard_vs_soft(tmp_path: Path) -> None:
     # 简化：取蒙版中心正上/正下沿 y 轴（ux=0）——d = |uy|/ay。
     inner_y = 480 - int(0.85 * 162)   # d≈0.85
     outer_y = 480 - int(1.15 * 162)   # d≈1.15（边界外）
-    hard = _render(tmp_path, main, pip,
-                   {"kind": "ellipse", "x": 0.5, "y": 0.5, "width": 0.6, "height": 0.6, "feather": 0.0},
-                   "hard.mp4")
-    soft = _render(tmp_path, main, pip,
-                   {"kind": "ellipse", "x": 0.5, "y": 0.5, "width": 0.6, "height": 0.6, "feather": 0.4},
-                   "soft.mp4")
+    hard = _render(
+        tmp_path,
+        main,
+        pip,
+        {"kind": "ellipse", "x": 0.5, "y": 0.5, "width": 0.6, "height": 0.6, "feather": 0.0},
+        "hard.mp4",
+    )
+    soft = _render(
+        tmp_path,
+        main,
+        pip,
+        {"kind": "ellipse", "x": 0.5, "y": 0.5, "width": 0.6, "height": 0.6, "feather": 0.4},
+        "soft.mp4",
+    )
     # 边界内侧（d=0.85）：硬边（feather=0）内部全不透明（品红），
     # 软边（feather=0.4）d=0.85 在过渡带 [0.6,1] 内 → alpha≈0.375（半混蓝）。
     inner_y = 480 - int(0.85 * 162)   # d≈0.85

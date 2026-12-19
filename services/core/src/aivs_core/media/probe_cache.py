@@ -41,7 +41,7 @@ class ProbeCacheKey:
 
 @dataclass
 class _Entry:
-    value: Any | None = None
+    value: dict[str, Any] | None = None
     error: BaseException | None = None
     expires_at: float | None = None  # None = 成功（无 TTL）；数值 = 失败短 TTL
 
@@ -99,6 +99,7 @@ class ProbeCache:
             self.hits += 1
             if entry.error is not None:
                 raise entry.error
+            assert entry.value is not None
             return entry.value
         self.misses += 1
         in_flight = self._inflight.get(key)

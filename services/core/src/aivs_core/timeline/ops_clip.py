@@ -1,66 +1,75 @@
 from __future__ import annotations
 
+import copy
+import sqlite3
+from typing import Any
+
 from ..database import json_loads
 from ..errors import DomainError
 from ..ids import new_id
-from .schema import AUDIO_TRACK_ID
-from .schema import CAPTION_PRESETS
-from .schema import CAPTION_TRACK_ID
-from .schema import KEYFRAME_PROPERTIES
-from .schema import LAYOUTS
-from .schema import MAIN_TRACK_ID
-from .schema import MAX_IMAGE_US
-from .schema import MAX_SPEED_MILLI
-from .schema import MAX_TRANSITIONS
-from .schema import MAX_TRANSITION_US
-from .schema import MIN_CAPTION_US
-from .schema import MIN_IMAGE_US
-from .schema import MIN_SPEED_MILLI
-from .schema import MIN_TRANSITION_US
-from .schema import MIN_VIDEO_US
-from .schema import PATCH_OPERATIONS
-from .schema import TRANSITIONABLE_KINDS
-from .schema import TRANSITION_KINDS
-from .schema import TRANSITION_MOVE_PRESET_IDS
-from .validators import _caption
-from .validators import _caption_cut_index
-from .validators import _caption_text
-from .validators import _clamp_transition_facts_to_duration
-from .validators import _clip
-from .validators import _clip_link_members
-from .validators import _clip_speed
-from .validators import _clip_timeline_duration_us
-from .validators import _drop_empty_link_groups
-from .validators import _empty_track
-from .validators import _enum
-from .validators import _exact_keys
-from .validators import _fade_carried
-from .validators import _fade_value
-from .validators import _float_value
-from .validators import _identifier
-from .validators import _ignore_link
-from .validators import _insert_index
-from .validators import _integer
-from .validators import _mapping
-from .validators import _padding
-from .validators import _remap_clip_keyframes
-from .validators import _remap_transition_outgoing_after_split
-from .validators import _round_half_up_ratio
-from .validators import _source_to_timeline_us
-from .validators import _split_clip_keyframes
-from .validators import _split_fade_pair
-from .validators import _transition
-from .validators import _transition_successor
-from .validators import _validate_caption_style
-from .validators import _validate_duplicate_caption_snapshot
-from .validators import _validate_duplicate_clip_snapshot
-from .validators import _validate_keyframe_track
-from typing import Any
-import copy
-import sqlite3
+from .ops_caption import TimelineOpsCaptionOperations
+from .schema import (
+    AUDIO_TRACK_ID,
+    CAPTION_PRESETS,
+    CAPTION_TRACK_ID,
+    KEYFRAME_PROPERTIES,
+    LAYOUTS,
+    MAIN_TRACK_ID,
+    MAX_IMAGE_US,
+    MAX_SPEED_MILLI,
+    MAX_TRANSITION_US,
+    MAX_TRANSITIONS,
+    MIN_CAPTION_US,
+    MIN_IMAGE_US,
+    MIN_SPEED_MILLI,
+    MIN_TRANSITION_US,
+    MIN_VIDEO_US,
+    PATCH_OPERATIONS,
+    TRANSITION_KINDS,
+    TRANSITION_MOVE_PRESET_IDS,
+    TRANSITIONABLE_KINDS,
+)
+from .validators import (
+    TimelineValidationMixin,
+    _caption,
+    _caption_cut_index,
+    _caption_text,
+    _clamp_transition_facts_to_duration,
+    _clip,
+    _clip_link_members,
+    _clip_speed,
+    _clip_timeline_duration_us,
+    _drop_empty_link_groups,
+    _empty_track,
+    _enum,
+    _exact_keys,
+    _fade_carried,
+    _fade_value,
+    _float_value,
+    _identifier,
+    _ignore_link,
+    _insert_index,
+    _integer,
+    _mapping,
+    _padding,
+    _remap_clip_keyframes,
+    _remap_transition_outgoing_after_split,
+    _round_half_up_ratio,
+    _source_to_timeline_us,
+    _split_clip_keyframes,
+    _split_fade_pair,
+    _transition,
+    _transition_successor,
+    _validate_caption_style,
+    _validate_duplicate_caption_snapshot,
+    _validate_duplicate_clip_snapshot,
+    _validate_keyframe_track,
+)
 
 
-class TimelineOpsClipOperations:
+class TimelineOpsClipOperations(TimelineOpsCaptionOperations, TimelineValidationMixin):
+    font_families: set[str] | None
+
     def _asset_clip(
         self,
         db: sqlite3.Connection,
@@ -138,7 +147,9 @@ class TimelineOpsClipOperations:
             raise DomainError("TIMELINE_SOURCE_INVALID", "图片不能包含源时间范围")
         duration = 3_000_000 if duration_us is None else _integer(duration_us, "图片时长不合法")
         if not MIN_IMAGE_US <= duration <= MAX_IMAGE_US:
-            raise DomainError("TIMELINE_SOURCE_INVALID", "图片时长需至少为 100ms，且不得超出安全整数范围")
+            raise DomainError(
+                "TIMELINE_SOURCE_INVALID", "图片时长需至少为 100ms，且不得超出安全整数范围"
+            )
         return {
             "clip_id": f"clip_{new_id()}",
             "track_id": "V1",
@@ -270,7 +281,14 @@ class TimelineOpsClipOperations:
                     raise DomainError("TIMELINE_INVALID", "目标轨道不合法")
             if clip["asset_kind"] == "audio":
                 target_track_id = op_track_id or clip["track_id"] or AUDIO_TRACK_ID
-                target_track = next((track for track in document.get("tracks", []) if track.get("id") == target_track_id), None)
+                target_track = next(
+                    (
+                        track
+                        for track in document.get("tracks", [])
+                        if track.get("id") == target_track_id
+                    ),
+                    None,
+                )
                 if target_track is None or target_track.get("kind") != "audio":
                     raise DomainError("TIMELINE_INVALID", "音频素材只能放到音频轨道")
                 clip["track_id"] = target_track_id
@@ -284,7 +302,9 @@ class TimelineOpsClipOperations:
                 elif edit_mode == "insert":
                     start = _integer(operation.get("timeline_start_us"), "时间线落点不合法")
                     duration = clip["timeline_end_us"] - clip["timeline_start_us"]
-                    self._ripple_track_from_time(document, target_track_id, start, duration, linkage_enabled)
+                    self._ripple_track_from_time(
+                        document, target_track_id, start, duration, linkage_enabled
+                    )
                     clip["timeline_start_us"] = start
                     clip["timeline_end_us"] = start + duration
                     self._place_clip_at_time(clips, clip, target_track_id)
@@ -298,7 +318,9 @@ class TimelineOpsClipOperations:
                     audio_clips = [c for c in clips if c["track_id"] == target_track_id]
                     last_end = max((c["timeline_end_us"] for c in audio_clips), default=0)
                     clip["timeline_start_us"] = last_end
-                    clip["timeline_end_us"] = last_end + (clip["source_end_us"] - clip["source_start_us"])
+                    clip["timeline_end_us"] = last_end + (
+                        clip["source_end_us"] - clip["source_start_us"]
+                    )
                     clip["order_index"] = len(audio_clips)
                     clips.append(clip)
             else:
@@ -326,7 +348,9 @@ class TimelineOpsClipOperations:
                 elif edit_mode == "insert":
                     start = _integer(operation.get("timeline_start_us"), "时间线落点不合法")
                     duration = clip["timeline_end_us"] - clip["timeline_start_us"]
-                    self._ripple_track_from_time(document, target_track_id, start, duration, linkage_enabled)
+                    self._ripple_track_from_time(
+                        document, target_track_id, start, duration, linkage_enabled
+                    )
                     clip["timeline_start_us"] = start
                     clip["timeline_end_us"] = start + duration
                     self._place_clip_at_time(clips, clip, target_track_id)
@@ -486,7 +510,9 @@ class TimelineOpsClipOperations:
                 ):
                     raise DomainError("TIMELINE_LOCKED", "片段或目标轨道已锁定")
                 prepared.append((clip, start, target_id))
-            placement_by_id = {clip["clip_id"]: (start, target_id) for clip, start, target_id in prepared}
+            placement_by_id = {
+                clip["clip_id"]: (start, target_id) for clip, start, target_id in prepared
+            }
             moving_ids = set(placement_by_id)
             if not ignore_link:
                 for clip, start, _target_id in prepared:
@@ -703,8 +729,9 @@ class TimelineOpsClipOperations:
                     asset_duration is not None and not isinstance(asset_duration, int)
                 ):
                     raise DomainError("TIMELINE_SOURCE_INVALID", "素材源范围超出原始素材时长")
-                duration_known = asset_duration is not None and asset_duration > 0
-                if duration_known and (asset_duration < MIN_VIDEO_US or new_end > asset_duration):
+                if asset_duration is not None and asset_duration > 0 and (
+                    asset_duration < MIN_VIDEO_US or new_end > asset_duration
+                ):
                     raise DomainError("TIMELINE_SOURCE_INVALID", "素材源范围超出原始素材时长")
 
                 old_start = member["timeline_start_us"]
@@ -1000,11 +1027,21 @@ class TimelineOpsClipOperations:
                     audio[field] = clip["audio"][field]
             clip["audio"] = audio
         elif op == "set_clip_transition_facts":
-            if not any(field in operation for field in ("picture_fade_in_us", "picture_fade_out_us", "move_in", "move_out")):
+            if not any(
+                field in operation
+                for field in ("picture_fade_in_us", "picture_fade_out_us", "move_in", "move_out")
+            ):
                 raise DomainError("TIMELINE_INVALID", "转场来源事实操作至少需要一个字段")
             _exact_keys(
                 operation,
-                {"op", "clip_id", "picture_fade_in_us", "picture_fade_out_us", "move_in", "move_out"},
+                {
+                    "op",
+                    "clip_id",
+                    "picture_fade_in_us",
+                    "picture_fade_out_us",
+                    "move_in",
+                    "move_out",
+                },
                 optional={"picture_fade_in_us", "picture_fade_out_us", "move_in", "move_out"},
             )
             clip = _clip(document, operation.get("clip_id"))
@@ -1033,7 +1070,9 @@ class TimelineOpsClipOperations:
                     clip.pop(field, None)
                     continue
                 _exact_keys(value, {"preset_id", "duration_us"})
-                preset_id = _enum(value.get("preset_id"), TRANSITION_MOVE_PRESET_IDS, "运动转场预设不合法")
+                preset_id = _enum(
+                    value.get("preset_id"), TRANSITION_MOVE_PRESET_IDS, "运动转场预设不合法"
+                )
                 duration = _integer(value.get("duration_us"), "运动转场时长不合法")
                 if duration < 0 or duration > clip_duration:
                     raise DomainError("TIMELINE_TRANSITION_INVALID", "运动转场时长不得超过片段时长")
@@ -1041,8 +1080,13 @@ class TimelineOpsClipOperations:
                     clip.pop(field, None)
                 else:
                     clip[field] = {"preset_id": preset_id, "duration_us": duration}
-            if clip.get("picture_fade_in_us", 0) + clip.get("picture_fade_out_us", 0) > clip_duration:
-                raise DomainError("TIMELINE_TRANSITION_INVALID", "画面淡入淡出总时长不得超过片段时长")
+            if (
+                clip.get("picture_fade_in_us", 0) + clip.get("picture_fade_out_us", 0)
+                > clip_duration
+            ):
+                raise DomainError(
+                    "TIMELINE_TRANSITION_INVALID", "画面淡入淡出总时长不得超过片段时长"
+                )
         elif op == "set_speed":
             _exact_keys(operation, {"op", "clip_id", "speed_milli", "ripple"}, optional={"ripple"})
             clip = _clip(document, operation.get("clip_id"))
@@ -1092,7 +1136,9 @@ class TimelineOpsClipOperations:
                 raise DomainError("TIMELINE_INVALID", "只有图片片段可以设置时长")
             duration = _integer(operation.get("duration_us"), "图片时长不合法")
             if not MIN_IMAGE_US <= duration <= MAX_IMAGE_US:
-                raise DomainError("TIMELINE_INVALID", "图片时长需至少为 100ms，且不得超出安全整数范围")
+                raise DomainError(
+                    "TIMELINE_INVALID", "图片时长需至少为 100ms，且不得超出安全整数范围"
+                )
             old_duration = clip["timeline_end_us"] - clip["timeline_start_us"]
             clip["timeline_end_us"] = clip["timeline_start_us"] + duration
             # P231：涟漪按轨——任意视觉轨的图片片段时长变化均涟漪右推
@@ -1139,7 +1185,11 @@ class TimelineOpsClipOperations:
             preset = _enum(operation.get("preset_id"), CAPTION_PRESETS, "字幕预设不合法")
             parsed: list[tuple[int, int, str]] = []
             for entry in entries:
-                if not isinstance(entry, dict) or set(entry.keys()) != {"start_us", "end_us", "text"}:
+                if not isinstance(entry, dict) or set(entry.keys()) != {
+                    "start_us",
+                    "end_us",
+                    "text",
+                }:
                     raise DomainError("TIMELINE_INVALID", "字幕条目不合法")
                 start = _integer(entry.get("start_us"), "字幕开始时间不合法")
                 end = _integer(entry.get("end_us"), "字幕结束时间不合法")
@@ -1247,7 +1297,9 @@ class TimelineOpsClipOperations:
             audio_index = operation.get("audio_index")
             if before_id is not None and after_id is not None:
                 raise DomainError("TIMELINE_INVALID", "新增轨道锚点不能同时指定前后位置")
-            if audio_index is not None and (before_id is not None or after_id is not None or kind != "audio"):
+            if audio_index is not None and (
+                before_id is not None or after_id is not None or kind != "audio"
+            ):
                 raise DomainError("TIMELINE_INVALID", "audio_index 仅适用于无锚点的新增音频轨")
             new_track = _empty_track(requested_id, kind)
             if kind == "audio":
@@ -1262,13 +1314,23 @@ class TimelineOpsClipOperations:
                     slot = audio_index
                     insertion_id = audio_ids[slot + 1] if slot < len(audio_ids) - 1 else None
                     insert_at = (
-                        next(i for i, track in enumerate(tracks_list) if track["id"] == insertion_id)
-                        if insertion_id is not None else len(tracks_list)
+                        next(
+                            i for i, track in enumerate(tracks_list) if track["id"] == insertion_id
+                        )
+                        if insertion_id is not None
+                        else len(tracks_list)
                     )
                 elif before_id is not None or after_id is not None:
                     anchor_id = before_id if before_id is not None else after_id
-                    anchor = next((i for i, track in enumerate(tracks_list) if track["id"] == anchor_id), None)
-                    if anchor is None or tracks_list[anchor].get("kind") != "audio" or anchor_id == AUDIO_TRACK_ID and before_id is not None:
+                    anchor = next(
+                        (i for i, track in enumerate(tracks_list) if track["id"] == anchor_id), None
+                    )
+                    if (
+                        anchor is None
+                        or tracks_list[anchor].get("kind") != "audio"
+                        or anchor_id == AUDIO_TRACK_ID
+                        and before_id is not None
+                    ):
                         raise DomainError("TIMELINE_INVALID", "音频轨锚点必须是音频轨")
                     insert_at = anchor + (1 if after_id is not None else 0)
                 else:
@@ -1276,14 +1338,28 @@ class TimelineOpsClipOperations:
             else:
                 if before_id is not None or after_id is not None:
                     anchor_id = before_id if before_id is not None else after_id
-                    anchor = next((i for i, track in enumerate(tracks_list) if track["id"] == anchor_id), None)
-                    if anchor is None or anchor_id == CAPTION_TRACK_ID or tracks_list[anchor].get("kind") not in ("video", "text"):
+                    anchor = next(
+                        (i for i, track in enumerate(tracks_list) if track["id"] == anchor_id), None
+                    )
+                    if (
+                        anchor is None
+                        or anchor_id == CAPTION_TRACK_ID
+                        or tracks_list[anchor].get("kind") not in ("video", "text")
+                    ):
                         raise DomainError("TIMELINE_INVALID", "视觉轨锚点必须是视频或文本轨")
                     insert_at = anchor + (1 if after_id is not None else 0)
                 else:
                     insert_at = next(
-                        (i for i, track in enumerate(tracks_list) if track.get("id") == CAPTION_TRACK_ID),
-                        next(i for i, track in enumerate(tracks_list) if track.get("id") == MAIN_TRACK_ID),
+                        (
+                            i
+                            for i, track in enumerate(tracks_list)
+                            if track.get("id") == CAPTION_TRACK_ID
+                        ),
+                        next(
+                            i
+                            for i, track in enumerate(tracks_list)
+                            if track.get("id") == MAIN_TRACK_ID
+                        ),
                     )
             tracks_list.insert(insert_at, new_track)
         elif op == "remove_track":
@@ -1345,8 +1421,10 @@ class TimelineOpsClipOperations:
                 ]
             else:
                 group = [
-                    item for item in tracks_list
-                    if item.get("kind") in ("video", "text") and item.get("id") not in fixed_track_ids
+                    item
+                    for item in tracks_list
+                    if item.get("kind") in ("video", "text")
+                    and item.get("id") not in fixed_track_ids
                 ]
             dynamic_count = len(group)
             if (
@@ -1358,13 +1436,24 @@ class TimelineOpsClipOperations:
             group.remove(track)
             group.insert(to_index, track)
             if track.get("kind") == "audio":
-                first_dynamic_audio = next(i for i, item in enumerate(tracks_list) if item.get("id") == AUDIO_TRACK_ID) + 1
-                tracks_list[:] = [item for item in tracks_list if item.get("kind") != "audio" or item.get("id") == AUDIO_TRACK_ID]
+                first_dynamic_audio = (
+                    next(
+                        i for i, item in enumerate(tracks_list) if item.get("id") == AUDIO_TRACK_ID
+                    )
+                    + 1
+                )
+                tracks_list[:] = [
+                    item
+                    for item in tracks_list
+                    if item.get("kind") != "audio" or item.get("id") == AUDIO_TRACK_ID
+                ]
                 tracks_list[first_dynamic_audio:first_dynamic_audio] = group
             else:
                 slots = [
-                    i for i, item in enumerate(tracks_list)
-                    if item.get("kind") in ("video", "text") and item.get("id") not in fixed_track_ids
+                    i
+                    for i, item in enumerate(tracks_list)
+                    if item.get("kind") in ("video", "text")
+                    and item.get("id") not in fixed_track_ids
                 ]
                 for slot, member in zip(slots, group, strict=True):
                     tracks_list[slot] = member
@@ -1441,7 +1530,11 @@ class TimelineOpsClipOperations:
                     if isinstance(value, bool) or not isinstance(value, (int, float)):
                         raise DomainError("TIMELINE_INVALID", f"静态 {field} 不合法")
                 if field == "x" or field == "y":
-                    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
+                    if (
+                        isinstance(value, bool)
+                        or not isinstance(value, (int, float))
+                        or not 0 <= value <= 1
+                    ):
                         raise DomainError("TIMELINE_INVALID", f"静态 {field} 不合法")
                 cleaned[field] = value
             if not cleaned:
@@ -1503,7 +1596,11 @@ class TimelineOpsClipOperations:
             if not keying:
                 clip.pop("keying", None)
                 return
-            _exact_keys(keying, {"color", "similarity", "blend", "invert"}, optional={"color", "similarity", "blend", "invert"})
+            _exact_keys(
+                keying,
+                {"color", "similarity", "blend", "invert"},
+                optional={"color", "similarity", "blend", "invert"},
+            )
             if "color" in keying and not (
                 isinstance(keying["color"], str)
                 and len(keying["color"]) == 6
@@ -1515,7 +1612,11 @@ class TimelineOpsClipOperations:
                 value = keying.get(field)
                 if value is None:
                     continue
-                if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
+                if (
+                    isinstance(value, bool)
+                    or not isinstance(value, (int, float))
+                    or not 0 <= value <= 1
+                ):
                     raise DomainError("TIMELINE_INVALID", f"抠像 {field} 不合法")
                 cleaned_keying[field] = value
             if "color" in keying:
@@ -1531,7 +1632,12 @@ class TimelineOpsClipOperations:
             anchor, successor = self._transition_neighbors(clips, operation.get("after_clip_id"))
             self._require_unlocked(
                 document,
-                {"op": op, "clip_id": anchor["clip_id"], "after_clip_id": anchor["clip_id"], "incoming_clip_id": successor["clip_id"]},
+                {
+                    "op": op,
+                    "clip_id": anchor["clip_id"],
+                    "after_clip_id": anchor["clip_id"],
+                    "incoming_clip_id": successor["clip_id"],
+                },
             )
             kind = _enum(operation.get("kind"), TRANSITION_KINDS, "转场类型不合法")
             duration = _integer(operation.get("duration_us"), "转场时长不合法")
@@ -1608,7 +1714,15 @@ class TimelineOpsClipOperations:
         )
         track_count = len(track_clips)
         # at_index 来自混合列表序号（可能含 A1 片段），钳制到目标轨范围。
-        clamped_index = max(0, min(int(at_index) if isinstance(at_index, int) and not isinstance(at_index, bool) else track_count, track_count))
+        clamped_index = max(
+            0,
+            min(
+                int(at_index)
+                if isinstance(at_index, int) and not isinstance(at_index, bool)
+                else track_count,
+                track_count,
+            ),
+        )
         slot = clamped_index
         if slot < track_count:
             target_start = track_clips[slot]["timeline_start_us"]
@@ -1622,7 +1736,11 @@ class TimelineOpsClipOperations:
         self._ripple_track_right(clips, captions, clip)
 
     def _replace_clip_source(
-        self, db: sqlite3.Connection, project_id: str, document: dict[str, Any], operation: dict[str, Any]
+        self,
+        db: sqlite3.Connection,
+        project_id: str,
+        document: dict[str, Any],
+        operation: dict[str, Any],
     ) -> None:
         _exact_keys(operation, {"op", "clip_id", "asset_id"})
         clip = _clip(document, operation.get("clip_id"))
@@ -1630,7 +1748,9 @@ class TimelineOpsClipOperations:
         if target_asset_id == clip.get("asset_id"):
             raise DomainError("TIMELINE_INVALID", "替换素材必须与当前素材不同")
         self._require_unlocked(document, {"op": "replace_clip_source", "clip_id": clip["clip_id"]})
-        track = next((item for item in document["tracks"] if item.get("id") == clip.get("track_id")), None)
+        track = next(
+            (item for item in document["tracks"] if item.get("id") == clip.get("track_id")), None
+        )
         if track is None or track.get("locked"):
             raise DomainError("TIMELINE_LOCKED", "目标轨道已锁定或不存在")
         asset = self._asset(db, project_id, target_asset_id)
@@ -1658,7 +1778,10 @@ class TimelineOpsClipOperations:
             replacement["source_start_us"] = None
             replacement["source_end_us"] = None
             replacement.pop("speed_milli", None)
-            replacement["audio"] = {"enabled": False, "gain_db": float(clip["audio"].get("gain_db", 0.0))}
+            replacement["audio"] = {
+                "enabled": False,
+                "gain_db": float(clip["audio"].get("gain_db", 0.0)),
+            }
             duration = old_duration
         else:
             asset_duration = media.get("duration_us")
@@ -1667,15 +1790,14 @@ class TimelineOpsClipOperations:
                 and not isinstance(asset_duration, int)
             ):
                 raise DomainError("TIMELINE_SOURCE_INVALID", "替换素材缺少可校验的有限时长")
-            duration_known = asset_duration is not None and asset_duration > 0
-            if duration_known and asset_duration < MIN_VIDEO_US:
+            if asset_duration is not None and 0 < asset_duration < MIN_VIDEO_US:
                 raise DomainError("TIMELINE_SOURCE_INVALID", "替换素材缺少可校验的有限时长")
             speed = _clip_speed(clip)
             needed_source = _round_half_up_ratio(old_duration * speed, 1000)
             source_start = 0
             source_end = (
                 min(asset_duration, needed_source)
-                if duration_known
+                if asset_duration is not None and asset_duration > 0
                 else needed_source
             )
             if source_end > MAX_IMAGE_US - source_start:
@@ -1692,7 +1814,11 @@ class TimelineOpsClipOperations:
             has_audio = bool(media.get("audio_streams"))
             if is_audio_target:
                 replacement["audio"] = {
-                    **{key: old_audio[key] for key in ("fade_in_us", "fade_out_us") if key in old_audio},
+                    **{
+                        key: old_audio[key]
+                        for key in ("fade_in_us", "fade_out_us")
+                        if key in old_audio
+                    },
                     "enabled": True,
                     "gain_db": float(old_audio.get("gain_db", 0.0)),
                 }
@@ -1701,7 +1827,15 @@ class TimelineOpsClipOperations:
                     pass
             else:
                 replacement["audio"] = {
-                    **({key: old_audio[key] for key in ("fade_in_us", "fade_out_us") if key in old_audio} if has_audio else {}),
+                    **(
+                        {
+                            key: old_audio[key]
+                            for key in ("fade_in_us", "fade_out_us")
+                            if key in old_audio
+                        }
+                        if has_audio
+                        else {}
+                    ),
                     "enabled": bool(old_audio.get("enabled")) and has_audio,
                     "gain_db": float(old_audio.get("gain_db", 0.0)),
                 }
@@ -1903,7 +2037,9 @@ class TimelineOpsClipOperations:
                 )
                 != segment_end - segment_start
             ):
-                raise DomainError("TIMELINE_INVALID", "覆盖边界与片段帧率/速度不匹配，请将落点吸附到片段边界")
+                raise DomainError(
+                    "TIMELINE_INVALID", "覆盖边界与片段帧率/速度不匹配，请将落点吸附到片段边界"
+                )
 
         for clip in list(overlaps):
             old_start, old_end = clip["timeline_start_us"], clip["timeline_end_us"]
@@ -1912,8 +2048,12 @@ class TimelineOpsClipOperations:
             keep_right = cut_end < old_end
             if not keep_left and not keep_right:
                 clips.remove(clip)
-                captions[:] = [item for item in captions if item.get("source_clip_id") != clip["clip_id"]]
-                document["locked_elements"] = [item for item in document.get("locked_elements", []) if item != clip["clip_id"]]
+                captions[:] = [
+                    item for item in captions if item.get("source_clip_id") != clip["clip_id"]
+                ]
+                document["locked_elements"] = [
+                    item for item in document.get("locked_elements", []) if item != clip["clip_id"]
+                ]
                 continue
 
             if keep_left and keep_right:
@@ -1958,7 +2098,11 @@ class TimelineOpsClipOperations:
                 apply_segment(clip, cut_end, old_end)
 
     def _duplicate_timeline_items(
-        self, db: sqlite3.Connection, project_id: str, document: dict[str, Any], operation: dict[str, Any]
+        self,
+        db: sqlite3.Connection,
+        project_id: str,
+        document: dict[str, Any],
+        operation: dict[str, Any],
     ) -> None:
         _exact_keys(operation, {"op", "copies"})
         copies = operation.get("copies")
@@ -1981,17 +2125,26 @@ class TimelineOpsClipOperations:
             source_id = _identifier(item.get("source_id"), "复制来源 ID 不合法")
             copy_id = _identifier(item.get("copy_id"), "复制目标 ID 不合法")
             start = _integer(item.get("timeline_start_us"), "复制时间不合法")
-            if not 0 <= start <= MAX_IMAGE_US or copy_id in copy_ids or copy_id in existing_clip_ids or copy_id in existing_caption_ids:
+            if (
+                not 0 <= start <= MAX_IMAGE_US
+                or copy_id in copy_ids
+                or copy_id in existing_clip_ids
+                or copy_id in existing_caption_ids
+            ):
                 raise DomainError("TIMELINE_INVALID", "复制 ID 或时间不合法")
             copy_ids.add(copy_id)
             if item_kind == "clip":
-                source = next((clip for clip in document["clips"] if clip["clip_id"] == source_id), None)
+                source = next(
+                    (clip for clip in document["clips"] if clip["clip_id"] == source_id), None
+                )
                 snapshot = item.get("snapshot")
                 if source is None:
                     if snapshot is None:
                         raise DomainError("TIMELINE_CLIP_NOT_FOUND", "复制来源不存在且缺少有效快照")
                     source = _validate_duplicate_clip_snapshot(snapshot, source_id)
-                if source_id in document.get("locked_elements", []) or track_by_id.get(source.get("track_id"), {}).get("locked"):
+                if source_id in document.get("locked_elements", []) or track_by_id.get(
+                    source.get("track_id"), {}
+                ).get("locked"):
                     raise DomainError("TIMELINE_LOCKED", "复制来源片段或轨道已锁定")
                 target_id = _identifier(item.get("track_id"), "复制目标轨道 ID 不合法")
                 target = track_by_id.get(target_id)
@@ -2001,20 +2154,45 @@ class TimelineOpsClipOperations:
                 duration = int(source["timeline_end_us"]) - int(source["timeline_start_us"])
                 if start + duration > MAX_IMAGE_US:
                     raise DomainError("TIMELINE_INVALID", "复制片段结束点超出安全整数范围")
-                prepared.append({"item": item, "source": source, "kind": "clip", "target": target_id, "duration": duration})
+                prepared.append(
+                    {
+                        "item": item,
+                        "source": source,
+                        "kind": "clip",
+                        "target": target_id,
+                        "duration": duration,
+                    }
+                )
             elif item_kind == "caption":
-                source = next((caption for caption in document["captions"] if caption["caption_id"] == source_id), None)
+                source = next(
+                    (
+                        caption
+                        for caption in document["captions"]
+                        if caption["caption_id"] == source_id
+                    ),
+                    None,
+                )
                 snapshot = item.get("snapshot")
                 if source is None:
                     if snapshot is None:
-                        raise DomainError("TIMELINE_CAPTION_NOT_FOUND", "复制字幕来源不存在且缺少有效快照")
+                        raise DomainError(
+                            "TIMELINE_CAPTION_NOT_FOUND", "复制字幕来源不存在且缺少有效快照"
+                        )
                     source = _validate_duplicate_caption_snapshot(snapshot, source_id)
                 if track_by_id.get(CAPTION_TRACK_ID, {}).get("locked"):
                     raise DomainError("TIMELINE_LOCKED", "字幕轨道已锁定")
                 duration = int(source["end_us"]) - int(source["start_us"])
                 if start + duration > MAX_IMAGE_US:
                     raise DomainError("TIMELINE_INVALID", "复制字幕结束点超出安全整数范围")
-                prepared.append({"item": item, "source": source, "kind": "caption", "target": CAPTION_TRACK_ID, "duration": duration})
+                prepared.append(
+                    {
+                        "item": item,
+                        "source": source,
+                        "kind": "caption",
+                        "target": CAPTION_TRACK_ID,
+                        "duration": duration,
+                    }
+                )
             else:
                 raise DomainError("TIMELINE_INVALID", "复制项类型不合法")
 
@@ -2080,11 +2258,17 @@ class TimelineOpsClipOperations:
             raise DomainError("TIMELINE_LOCKED", "插入目标轨道已锁定")
         locked_ids = set(document.get("locked_elements", []))
         target_clips = [clip for clip in clips if clip.get("track_id") == track_id]
-        if any(clip["timeline_start_us"] < at_us < clip["timeline_end_us"] for clip in target_clips):
+        if any(
+            clip["timeline_start_us"] < at_us < clip["timeline_end_us"] for clip in target_clips
+        ):
             raise DomainError("TIMELINE_INVALID", "素材插入点必须落在片段边界或空隙")
         moved = {clip["clip_id"] for clip in target_clips if clip["timeline_start_us"] >= at_us}
         if linkage_enabled:
-            groups = {clip.get("link_group_id") for clip in target_clips if clip["clip_id"] in moved and clip.get("link_group_id")}
+            groups = {
+                clip.get("link_group_id")
+                for clip in target_clips
+                if clip["clip_id"] in moved and clip.get("link_group_id")
+            }
             moved.update(clip["clip_id"] for clip in clips if clip.get("link_group_id") in groups)
         if moved & locked_ids:
             raise DomainError("TIMELINE_LOCKED", "插入会移动锁定的链接片段")
@@ -2092,7 +2276,10 @@ class TimelineOpsClipOperations:
             if clip["clip_id"] not in moved:
                 continue
             if clip["clip_id"] not in {item["clip_id"] for item in target_clips}:
-                linked_track = next((item for item in document["tracks"] if item.get("id") == clip.get("track_id")), None)
+                linked_track = next(
+                    (item for item in document["tracks"] if item.get("id") == clip.get("track_id")),
+                    None,
+                )
                 if linked_track and linked_track.get("locked"):
                     raise DomainError("TIMELINE_LOCKED", "插入会移动锁定轨道上的链接片段")
             clip["timeline_start_us"] += delta_us
@@ -2125,11 +2312,18 @@ class TimelineOpsClipOperations:
                 if member.get("clip_id") in affected_ids:
                     affected_ids.update(c["clip_id"] for c in _clip_link_members(document, member))
         link_ops = {
-            "remove_clip", "move_clip", "position_clip", "trim_clip", "set_clip_source_window", "split_clip", "clear_clip_link",
+            "remove_clip",
+            "move_clip",
+            "position_clip",
+            "trim_clip",
+            "set_clip_source_window",
+            "split_clip",
+            "clear_clip_link",
         }
-        affects_group = operation.get("op") in {"split_clip", "clear_clip_link"} or not operation.get(
-            "ignore_link", False
-        )
+        affects_group = operation.get("op") in {
+            "split_clip",
+            "clear_clip_link",
+        } or not operation.get("ignore_link", False)
         if isinstance(clip_id, str) and operation.get("op") in link_ops and affects_group:
             target = next(
                 (c for c in document.get("clips", []) if c.get("clip_id") == clip_id), None
@@ -2184,7 +2378,11 @@ class TimelineOpsClipOperations:
                 if transition["transition_id"] != transition_id:
                     continue
                 endpoint_ids = {transition.get("after_clip_id"), transition.get("incoming_clip_id")}
-                endpoint_clips = [clip for clip in document.get("clips", []) if clip.get("clip_id") in endpoint_ids]
+                endpoint_clips = [
+                    clip
+                    for clip in document.get("clips", [])
+                    if clip.get("clip_id") in endpoint_ids
+                ]
                 if any(
                     clip.get("clip_id") in locked or track_locks.get(clip.get("track_id"), False)
                     for clip in endpoint_clips
@@ -2192,7 +2390,11 @@ class TimelineOpsClipOperations:
                     raise DomainError("TIMELINE_LOCKED", "转场关联片段已锁定")
 
     def _split_timeline_items(
-        self, db: sqlite3.Connection, project_id: str, document: dict[str, Any], operation: dict[str, Any]
+        self,
+        db: sqlite3.Connection,
+        project_id: str,
+        document: dict[str, Any],
+        operation: dict[str, Any],
     ) -> None:
         _exact_keys(operation, {"op", "clip_ids", "caption_ids", "timeline_time_us"})
         clip_ids, caption_ids = operation.get("clip_ids"), operation.get("caption_ids")
@@ -2229,7 +2431,11 @@ class TimelineOpsClipOperations:
                 speed = _clip_speed(clip)
                 timeline_delta = cut - start
                 source_delta = _round_half_up_ratio(timeline_delta * speed, 1000)
-                source_cut = source_end - source_delta if clip.get("reverse_playback") else source_start + source_delta
+                source_cut = (
+                    source_end - source_delta
+                    if clip.get("reverse_playback")
+                    else source_start + source_delta
+                )
                 split_timeline = _source_to_timeline_us(original, source_cut)
                 if (
                     source_cut - source_start < MIN_VIDEO_US
@@ -2251,7 +2457,11 @@ class TimelineOpsClipOperations:
             insert_at = document["clips"].index(clip) + 1
             document["clips"].insert(insert_at, right)
             originals[clip_id] = original
-            clip_split[clip_id] = {"right_id": right_id, "timeline_time_us": split_timeline, "right": right}
+            clip_split[clip_id] = {
+                "right_id": right_id,
+                "timeline_time_us": split_timeline,
+                "right": right,
+            }
 
         right_groups: dict[str, list[dict[str, Any]]] = {}
         for clip_id in clip_ids:
@@ -2284,14 +2494,18 @@ class TimelineOpsClipOperations:
             linked_split = clip_split.get(source_clip_id)
             caption_start, caption_end = int(caption["start_us"]), int(caption["end_us"])
             should_split = caption["caption_id"] in caption_id_set or (
-                linked_split is not None and caption_start < linked_split["timeline_time_us"] < caption_end
+                linked_split is not None
+                and caption_start < linked_split["timeline_time_us"] < caption_end
             )
             if not should_split:
                 if linked_split is not None and caption_start >= linked_split["timeline_time_us"]:
                     caption["source_clip_id"] = linked_split["right_id"]
                 continue
             caption_cut = cut if linked_split is None else linked_split["timeline_time_us"]
-            if caption["caption_id"] in caption_id_set and not caption_start < caption_cut < caption_end:
+            if (
+                caption["caption_id"] in caption_id_set
+                and not caption_start < caption_cut < caption_end
+            ):
                 raise DomainError("TIMELINE_INVALID", "字幕拆分点必须位于字幕内部")
             left_duration, right_duration = caption_cut - caption_start, caption_end - caption_cut
             if left_duration < MIN_CAPTION_US or right_duration < MIN_CAPTION_US:
@@ -2306,7 +2520,8 @@ class TimelineOpsClipOperations:
                 if not isinstance(segment_ids, list) or not segment_ids or source_clip is None:
                     raise DomainError("TIMELINE_INVALID", "转录字幕来源无法映射")
                 rows = db.execute(
-                    f"SELECT id,start_us,end_us FROM transcript_segments WHERE id IN ({','.join('?' for _ in segment_ids)})",
+                    "SELECT id,start_us,end_us FROM transcript_segments "
+                    f"WHERE id IN ({','.join('?' for _ in segment_ids)})",
                     segment_ids,
                 ).fetchall()
                 by_segment = {row["id"]: row for row in rows}
@@ -2316,17 +2531,24 @@ class TimelineOpsClipOperations:
                     row = by_segment[segment_id]
                     source_start = int(source_clip["source_start_us"])
                     source_end = int(source_clip["source_end_us"])
-                    seg_start, seg_end = max(source_start, int(row["start_us"])), min(source_end, int(row["end_us"]))
+                    seg_start, seg_end = (
+                        max(source_start, int(row["start_us"])),
+                        min(source_end, int(row["end_us"])),
+                    )
                     if seg_end <= seg_start:
                         continue
                     midpoint = seg_start + (seg_end - seg_start) // 2
                     mapped_midpoint = _source_to_timeline_us(source_clip, midpoint)
-                    (left_source_ids if mapped_midpoint <= caption_cut else right_source_ids).append(segment_id)
+                    (
+                        left_source_ids if mapped_midpoint <= caption_cut else right_source_ids
+                    ).append(segment_id)
             ratio = left_duration / (left_duration + right_duration)
             cut_index = _caption_cut_index(caption["text"], ratio)
             if caption.get("origin") == "transcript" and source_clip is not None:
                 words = db.execute(
-                    f"SELECT w.start_us,w.text FROM transcript_words w WHERE w.segment_id IN ({','.join('?' for _ in caption['source_segment_ids'])}) ORDER BY w.segment_id,w.ordinal",
+                    "SELECT w.start_us,w.text FROM transcript_words w WHERE w.segment_id IN "
+                    f"({','.join('?' for _ in caption['source_segment_ids'])}) "
+                    "ORDER BY w.segment_id,w.ordinal",
                     caption["source_segment_ids"],
                 ).fetchall()
                 search_from = 0
@@ -2336,18 +2558,34 @@ class TimelineOpsClipOperations:
                     if not token:
                         continue
                     source_word_start = int(word["start_us"])
-                    if not int(source_clip["source_start_us"]) <= source_word_start <= int(source_clip["source_end_us"]):
+                    if (
+                        not int(source_clip["source_start_us"])
+                        <= source_word_start
+                        <= int(source_clip["source_end_us"])
+                    ):
                         continue
                     pos = caption["text"].find(token, search_from)
                     if pos < 0:
                         mapped_word_starts = []
                         break
-                    mapped_word_starts.append((_source_to_timeline_us(source_clip, source_word_start), pos))
+                    mapped_word_starts.append(
+                        (_source_to_timeline_us(source_clip, source_word_start), pos)
+                    )
                     search_from = pos + len(token)
-                word_cut = next((pos for time_us, pos in mapped_word_starts if time_us >= caption_cut and pos > 0), None)
+                word_cut = next(
+                    (
+                        pos
+                        for time_us, pos in mapped_word_starts
+                        if time_us >= caption_cut and pos > 0
+                    ),
+                    None,
+                )
                 if word_cut is not None:
                     cut_index = word_cut
-            left_text, right_text = caption["text"][:cut_index].strip(), caption["text"][cut_index:].strip()
+            left_text, right_text = (
+                caption["text"][:cut_index].strip(),
+                caption["text"][cut_index:].strip(),
+            )
             _caption_text(left_text)
             _caption_text(right_text)
             left = copy.deepcopy(caption)
@@ -2360,22 +2598,54 @@ class TimelineOpsClipOperations:
                 left["source_segment_ids"] = left_source_ids
                 right["source_segment_ids"] = right_source_ids
                 left_clip_id = source_clip_id
-                right_clip_id = linked_split["right_id"] if linked_split is not None else source_clip_id
+                right_clip_id = (
+                    linked_split["right_id"] if linked_split is not None else source_clip_id
+                )
                 if left_source_ids:
                     left["source_clip_id"] = left_clip_id
                 else:
-                    left.update({"origin": "user", "source_clip_id": None, "source_segment_ids": [], "edited": True})
+                    left.update(
+                        {
+                            "origin": "user",
+                            "source_clip_id": None,
+                            "source_segment_ids": [],
+                            "edited": True,
+                        }
+                    )
                 if right_source_ids:
                     right["source_clip_id"] = right_clip_id
                 else:
-                    right.update({"origin": "user", "source_clip_id": None, "source_segment_ids": [], "edited": True})
+                    right.update(
+                        {
+                            "origin": "user",
+                            "source_clip_id": None,
+                            "source_segment_ids": [],
+                            "edited": True,
+                        }
+                    )
             else:
-                left.update({"origin": "user", "source_clip_id": None, "source_segment_ids": [], "edited": True})
-                right.update({"origin": "user", "source_clip_id": None, "source_segment_ids": [], "edited": True})
+                left.update(
+                    {
+                        "origin": "user",
+                        "source_clip_id": None,
+                        "source_segment_ids": [],
+                        "edited": True,
+                    }
+                )
+                right.update(
+                    {
+                        "origin": "user",
+                        "source_clip_id": None,
+                        "source_segment_ids": [],
+                        "edited": True,
+                    }
+                )
             drop_caption_ids.add(caption["caption_id"])
             new_captions.extend((left, right))
         document["captions"] = [
-            caption for caption in document["captions"] if caption["caption_id"] not in drop_caption_ids
+            caption
+            for caption in document["captions"]
+            if caption["caption_id"] not in drop_caption_ids
         ] + new_captions
 
     def _transition_neighbors(

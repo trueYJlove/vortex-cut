@@ -21,7 +21,6 @@ from ..database import Database, json_dumps, json_loads, utc_now
 from ..ids import new_id
 from ..projects import DomainError
 from .clip_tokenizer import load_tokenizer
-from .wordpiece_tokenizer import load_wordpiece_tokenizer
 from .semantic import (
     DEFAULT_SEARCH_K,
     INDEX_ALGORITHM_VERSION,
@@ -32,6 +31,7 @@ from .semantic import (
     thin_frames,
     unpack_embeddings,
 )
+from .wordpiece_tokenizer import load_wordpiece_tokenizer
 
 MODEL_ID = "clip-vit-base-patch32"
 VISION_FILE = "vision_model.onnx"
@@ -129,7 +129,9 @@ def preprocess_image(frame_rgb: np.ndarray) -> np.ndarray:
 class ClipEncoder:
     """CLIP 双塔包装；文本与视觉 ONNX 会话分别按首次使用懒加载。"""
 
-    def __init__(self, vision_path: str | Path, text_path: str | Path, *, num_threads: int = 1) -> None:
+    def __init__(
+        self, vision_path: str | Path, text_path: str | Path, *, num_threads: int = 1
+    ) -> None:
         self.vision_path = Path(vision_path)
         self.text_path = Path(text_path)
         self.num_threads = num_threads
@@ -197,7 +199,9 @@ def _tokenizer_kind(tokenizer_path: str | Path) -> str:
     return str((data.get("model") or {}).get("type") or "")
 
 
-def clip_tokenize(text: str, tokenizer_path: str | Path, max_len: int = 77) -> tuple[np.ndarray, np.ndarray]:
+def clip_tokenize(
+    text: str, tokenizer_path: str | Path, max_len: int = 77
+) -> tuple[np.ndarray, np.ndarray]:
     """CLIP 分词（按 tokenizer.json 的 model.type 分派）。
 
     - `BPE`（现役英文 CLIP）：`clip_tokenizer.ClipTokenizer`，词尾 `</w>` 后缀；
@@ -306,7 +310,9 @@ class SemanticIndexService:
 
     # ---------------------------------------------------------------- 检索
 
-    def search_text(self, project_id: str, query: str, limit: int = DEFAULT_SEARCH_K) -> list[dict[str, Any]]:
+    def search_text(
+        self, project_id: str, query: str, limit: int = DEFAULT_SEARCH_K
+    ) -> list[dict[str, Any]]:
         """自然语言查询入口：分词 → 文本塔编码 → 项目内余弦检索。
 
         分词是**真实实现**：`clip_tokenize` 按 `tokenizer.json` 的 `model.type`
@@ -459,7 +465,11 @@ class SemanticIndexService:
             frames_bytes = [frames_bytes[i] for i in picked]
 
         encoder = self._clip_encoder(active)
-        batch = np.stack([preprocess_image(f)[0] for f in frames_bytes]) if frames_bytes else np.zeros((0, 3, CLIP_IMAGE_SIZE, CLIP_IMAGE_SIZE), dtype=np.float32)
+        batch = (
+            np.stack([preprocess_image(f)[0] for f in frames_bytes])
+            if frames_bytes
+            else np.zeros((0, 3, CLIP_IMAGE_SIZE, CLIP_IMAGE_SIZE), dtype=np.float32)
+        )
         matrix = encoder.encode_image(batch) if len(batch) else np.zeros((0, 0))
         if matrix.size == 0:
             return self._persist(asset_id, source_fingerprint, "unavailable",
@@ -509,6 +519,8 @@ class SemanticIndexService:
         两者漂移。清单不可达时退回兜底常量（宁可记录得粗，也不要整个检索崩）。
         """
         registry = getattr(self.model_manager, "registry", None)
+        if registry is None:
+            return _MODEL_REVISION_FALLBACK.get(model_id, "")
         try:
             return str(registry.get(model_id).revision)
         except Exception:
@@ -527,7 +539,9 @@ class SemanticIndexService:
             return None, None
         return active.vision_path, active.text_path
 
-    async def _decode_frames(self, input_path: Path, cancel_event: asyncio.Event | None) -> list[np.ndarray] | None:
+    async def _decode_frames(
+        self, input_path: Path, cancel_event: asyncio.Event | None
+    ) -> list[np.ndarray] | None:
         """单遍 FFmpeg 抽帧到 stdout；无视频流 ⇒ None。"""
         proc = await asyncio.create_subprocess_exec(
             str(self.ffmpeg), *rgb_frames_args(str(input_path)),
@@ -567,7 +581,11 @@ class SemanticIndexService:
         model_revision = active.revision if active is not None else None
         index_id = new_id()
         now = utc_now()
-        dim = int(matrix.shape[1]) if matrix is not None and matrix.ndim == 2 and matrix.shape[1] else 0
+        dim = (
+            int(matrix.shape[1])
+            if matrix is not None and matrix.ndim == 2 and matrix.shape[1]
+            else 0
+        )
         blob = pack_embeddings(matrix) if matrix is not None and matrix.size else None
         with self.db.connection() as db:
             db.execute(

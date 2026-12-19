@@ -1,14 +1,13 @@
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
 
 from aivs_core.database import Database, json_dumps
 from aivs_core.transcription import (
-    TranscriptRepository,
     TranscriptionError,
+    TranscriptRepository,
 )
 
 
@@ -25,7 +24,19 @@ def _db(tmp_path: Path) -> Database:
             "INSERT INTO assets(id,project_id,kind,storage_mode,display_name,fingerprint,"
             "size_bytes,availability,media_info_json,created_at,updated_at)"
             " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            ("a1", "p1", "video", "external", "x", "sha256:" + "a" * 64, 1, "available", "{}", "n", "n"),
+            (
+                "a1",
+                "p1",
+                "video",
+                "external",
+                "x",
+                "sha256:" + "a" * 64,
+                1,
+                "available",
+                "{}",
+                "n",
+                "n",
+            ),
         )
     return db
 
@@ -34,7 +45,19 @@ def _seed_transcript(db: Database, transcript_id: str, segment_id: str) -> None:
     with db.connection() as conn:
         conn.execute(
             "INSERT INTO transcripts VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            (transcript_id, "a1", "ready", "zh", "local", "m", "r", "sha256:" + "a" * 64, 1_000_000, "n", "n"),
+            (
+                transcript_id,
+                "a1",
+                "ready",
+                "zh",
+                "local",
+                "m",
+                "r",
+                "sha256:" + "a" * 64,
+                1_000_000,
+                "n",
+                "n",
+            ),
         )
         conn.execute(
             "INSERT INTO transcript_segments VALUES (?,?,?,?,?,?,?)",
@@ -143,7 +166,16 @@ def test_delete_also_honours_timeline_drafts(tmp_path: Path) -> None:
         conn.execute(
             "INSERT INTO timeline_revisions(id,project_id,schema_version,document_json,"
             "document_sha256,summary,created_by,created_at) VALUES (?,?,?,?,?,?,?,?)",
-            ("r_base", "p1", 1, json_dumps({"captions": []}), "sha256:" + "c" * 64, "", "test", "n"),
+            (
+                "r_base",
+                "p1",
+                1,
+                json_dumps({"captions": []}),
+                "sha256:" + "c" * 64,
+                "",
+                "test",
+                "n",
+            ),
         )
         conn.execute(
             "INSERT INTO timeline_drafts(project_id,base_revision_id,document_json,"

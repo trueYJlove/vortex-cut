@@ -38,8 +38,12 @@ CREATE TABLE IF NOT EXISTS timeline_transition_backfill_log (
 );
 CREATE INDEX IF NOT EXISTS idx_transition_backfill_source
   ON timeline_transition_backfill_log(source_table, source_id);
-CREATE TRIGGER IF NOT EXISTS timeline_transition_backfill_log_no_update BEFORE UPDATE ON timeline_transition_backfill_log BEGIN SELECT RAISE(ABORT, 'transition backfill log is immutable'); END;
-CREATE TRIGGER IF NOT EXISTS timeline_transition_backfill_log_no_delete BEFORE DELETE ON timeline_transition_backfill_log BEGIN SELECT RAISE(ABORT, 'transition backfill log is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS timeline_transition_backfill_log_no_update BEFORE UPDATE ON\
+ timeline_transition_backfill_log BEGIN SELECT RAISE(ABORT, 'transition backfill log is\
+ immutable'); END;
+CREATE TRIGGER IF NOT EXISTS timeline_transition_backfill_log_no_delete BEFORE DELETE ON\
+ timeline_transition_backfill_log BEGIN SELECT RAISE(ABORT, 'transition backfill log is\
+ immutable'); END;
 """
 
 _VISUAL_KINDS = frozenset({"video", "image"})
@@ -162,7 +166,9 @@ def _extract_patch_operations(raw_patch_json: str) -> list[dict[str, Any]]:
     return [op for op in ops if isinstance(op, dict)]
 
 
-def backfill_legacy_transition_identities(db: sqlite3.Connection, migrated_at: str) -> dict[str, int]:
+def backfill_legacy_transition_identities(
+    db: sqlite3.Connection, migrated_at: str
+) -> dict[str, int]:
     """Backfill missing `incoming_clip_id` on legacy transitions from immutable history only."""
     rev_rows = db.execute(
         "SELECT id, project_id, parent_revision_id, document_json FROM timeline_revisions"
@@ -209,7 +215,8 @@ def backfill_legacy_transition_identities(db: sqlite3.Connection, migrated_at: s
 
         r_create: dict[str, Any] | None = None
         t_create: dict[str, Any] | None = None
-        # Walk nearest->oldest: the deepest ancestor containing transition_id is the creation revision.
+        # Walk nearest->oldest: the deepest ancestor containing transition_id is the
+        # creation revision.
         for rev in chain:
             transitions = rev["document"].get("transitions")
             if not isinstance(transitions, list):
@@ -248,14 +255,22 @@ def backfill_legacy_transition_identities(db: sqlite3.Connection, migrated_at: s
             ]
             if len(matching_indices) == 1:
                 idx = matching_indices[0]
-                has_layout_after = any(op.get("op") in _CLIP_LAYOUT_MUTATING_OPS for op in ops[idx + 1 :])
-                has_layout_before = any(op.get("op") in _CLIP_LAYOUT_MUTATING_OPS for op in ops[:idx])
+                has_layout_after = any(
+                    op.get("op") in _CLIP_LAYOUT_MUTATING_OPS for op in ops[idx + 1 :]
+                )
+                has_layout_before = any(
+                    op.get("op") in _CLIP_LAYOUT_MUTATING_OPS for op in ops[:idx]
+                )
                 if not has_layout_after:
-                    candidate = _unique_adjacent_visual_successor(r_create["document"], after_create)
+                    candidate = _unique_adjacent_visual_successor(
+                        r_create["document"], after_create
+                    )
                     if candidate is not None:
                         return candidate, "immutable_patch_proposal"
                 elif not has_layout_before:
-                    candidate = _unique_adjacent_visual_successor(parent_rev["document"], after_create)
+                    candidate = _unique_adjacent_visual_successor(
+                        parent_rev["document"], after_create
+                    )
                     if candidate is not None:
                         return candidate, "immutable_patch_proposal"
             return None, "unrecoverable_null_dormant"
@@ -286,14 +301,18 @@ def backfill_legacy_transition_identities(db: sqlite3.Connection, migrated_at: s
             tid = str(item.get("transition_id") or f"idx_{idx}")
             after_id = str(item.get("after_clip_id") or "")
             raw_candidate, source = resolve_from_immutable_history(rev_id, tid)
-            validated = _validate_candidate_in_document(updated_doc, item.get("after_clip_id"), raw_candidate)
+            validated = _validate_candidate_in_document(
+                updated_doc, item.get("after_clip_id"), raw_candidate
+            )
             if validated is None:
                 source = "unrecoverable_null_dormant"
                 dormant_count += 1
             else:
                 resolved_count += 1
             item["incoming_clip_id"] = validated
-            audit_id = f"v45_{hashlib.sha256(f'rev:{rev_id}:{tid}:{idx}'.encode('utf-8')).hexdigest()[:24]}"
+            audit_id = (
+                f"v45_{hashlib.sha256(f'rev:{rev_id}:{tid}:{idx}'.encode()).hexdigest()[:24]}"
+            )
             audit_rows.append((
                 audit_id,
                 "timeline_revisions",
@@ -326,14 +345,18 @@ def backfill_legacy_transition_identities(db: sqlite3.Connection, migrated_at: s
             tid = str(item.get("transition_id") or f"idx_{idx}")
             after_id = str(item.get("after_clip_id") or "")
             raw_candidate, source = resolve_from_immutable_history(base_rev_id, tid)
-            validated = _validate_candidate_in_document(updated_draft, item.get("after_clip_id"), raw_candidate)
+            validated = _validate_candidate_in_document(
+                updated_draft, item.get("after_clip_id"), raw_candidate
+            )
             if validated is None:
                 source = "unrecoverable_null_dormant"
                 dormant_count += 1
             else:
                 resolved_count += 1
             item["incoming_clip_id"] = validated
-            audit_id = f"v45_{hashlib.sha256(f'draft:{project_id}:{tid}:{idx}'.encode('utf-8')).hexdigest()[:24]}"
+            audit_id = (
+                f"v45_{hashlib.sha256(f'draft:{project_id}:{tid}:{idx}'.encode()).hexdigest()[:24]}"
+            )
             audit_rows.append((
                 audit_id,
                 "timeline_drafts",

@@ -151,7 +151,6 @@ class TestAssetRefreshRevert:
         media = tmp_path / "bgm.wav"
         _synthetic_wav(media, 1)
         _, asset_id = _import_asset(client, media)
-        state = client.app.state.core
 
         second = tmp_path / "second.wav"
         third = tmp_path / "third.wav"

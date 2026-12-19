@@ -394,7 +394,9 @@ def test_compile_document_sorts_deterministically_when_order_index_missing(tmp_p
     }
 
     rev_ab = _install_fixture_timeline(database, _make_doc([clip_a, clip_b]), "legacy-ab", "r1")
-    rev_ba = _install_fixture_timeline(database, _make_doc([clip_b, clip_a]), "legacy-ba", "legacy-ab")
+    rev_ba = _install_fixture_timeline(
+        database, _make_doc([clip_b, clip_a]), "legacy-ba", "legacy-ab"
+    )
 
     plan_ab = compiler.compile("p1", rev_ab, "authoritative_preview")
     plan_ba = compiler.compile("p1", rev_ba, "authoritative_preview")

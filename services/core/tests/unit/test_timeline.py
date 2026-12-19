@@ -157,15 +157,38 @@ def test_replace_silent_video_on_audio_clip_and_long_image_duration(tmp_path: Pa
     assert replaced_audio["timeline_start_us"] == 0
     assert replaced_audio["timeline_end_us"] == 2_000_000
     # P235-R1：无音轨视频替换到音轨后仍保持音频片段可编辑语义（增益/淡变/修剪/变速）及撤销链路。
-    edited_audio_state = _patch(service, audio_state, [
-        {"op": "set_audio", "clip_id": replaced_audio["clip_id"], "enabled": True, "gain_db": -6.0, "fade_in_us": 200_000, "fade_out_us": 300_000},
-        {"op": "trim_clip", "clip_id": replaced_audio["clip_id"], "source_start_us": 200_000, "source_end_us": 1_800_000},
-        {"op": "set_speed", "clip_id": replaced_audio["clip_id"], "speed_milli": 2000},
-    ])
+    edited_audio_state = _patch(
+        service,
+        audio_state,
+        [
+            {
+                "op": "set_audio",
+                "clip_id": replaced_audio["clip_id"],
+                "enabled": True,
+                "gain_db": -6.0,
+                "fade_in_us": 200_000,
+                "fade_out_us": 300_000,
+            },
+            {
+                "op": "trim_clip",
+                "clip_id": replaced_audio["clip_id"],
+                "source_start_us": 200_000,
+                "source_end_us": 1_800_000,
+            },
+            {"op": "set_speed", "clip_id": replaced_audio["clip_id"], "speed_milli": 2000},
+        ],
+    )
     edited_clip = edited_audio_state["current_revision"]["document"]["clips"][0]
-    assert edited_clip["audio"] == {"enabled": True, "gain_db": -6.0, "fade_in_us": 200_000, "fade_out_us": 300_000}
+    assert edited_clip["audio"] == {
+        "enabled": True,
+        "gain_db": -6.0,
+        "fade_in_us": 200_000,
+        "fade_out_us": 300_000,
+    }
     assert edited_clip["timeline_end_us"] - edited_clip["timeline_start_us"] == 800_000
-    undone_audio = service.undo("p1", edited_audio_state["current_revision"]["timeline_revision_id"])
+    undone_audio = service.undo(
+        "p1", edited_audio_state["current_revision"]["timeline_revision_id"]
+    )
     assert undone_audio["current_revision"]["document"]["clips"][0]["audio"]["gain_db"] == 0.0
 
     image_service, image_database = _service(tmp_path / "image")
@@ -195,14 +218,25 @@ def test_position_clips_over_100_commit_as_one_revision_and_undo_atomically(tmp_
     with database.connection() as db:
         db.execute(
             "UPDATE assets SET media_info_json=? WHERE id='v1'",
-            (json_dumps({"duration_us": 20_000_000, "video_streams": [{}], "audio_streams": [{}]}),),
+            (
+                json_dumps(
+                    {"duration_us": 20_000_000, "video_streams": [{}], "audio_streams": [{}]}
+                ),
+            ),
         )
         db.execute("UPDATE transcripts SET duration_us=20000000 WHERE id='t1'")
         db.executemany(
-            "INSERT INTO transcript_segments(id,transcript_id,ordinal,start_us,end_us,text,confidence) "
+            "INSERT INTO transcript_segments(id,transcript_id,ordinal,start_us,end_us,text,"
+            "confidence) "
             "VALUES (?,'t1',?,?,?,?,0.9)",
             [
-                (f"bulk_{index}", index, index * 150_000, index * 150_000 + 100_000, f"片段 {index}")
+                (
+                    f"bulk_{index}",
+                    index,
+                    index * 150_000,
+                    index * 150_000 + 100_000,
+                    f"片段 {index}",
+                )
                 for index in range(segment_count)
             ],
         )
@@ -234,7 +268,10 @@ def test_position_clips_over_100_commit_as_one_revision_and_undo_atomically(tmp_
         "operations": [{"op": "position_clips", "placements": placements}],
         "summary": "移动 103 个片段",
     }
-    assert len(json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) < 4 * 1024 * 1024
+    assert (
+        len(json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        < 4 * 1024 * 1024
+    )
 
     applied = service.patch("p1", request)
     moved_revision = applied["current_revision"]
@@ -250,7 +287,9 @@ def test_position_clips_over_100_commit_as_one_revision_and_undo_atomically(tmp_
     assert undone["current_revision"]["timeline_revision_id"] == original["timeline_revision_id"]
     assert undone["can_redo"] is True
     redone = service.redo("p1", original["timeline_revision_id"])
-    assert redone["current_revision"]["timeline_revision_id"] == moved_revision["timeline_revision_id"]
+    assert (
+        redone["current_revision"]["timeline_revision_id"] == moved_revision["timeline_revision_id"]
+    )
 
     revision_before_invalid_patch = redone["current_revision"]["timeline_revision_id"]
     invalid_placements = [*placements]
@@ -258,7 +297,10 @@ def test_position_clips_over_100_commit_as_one_revision_and_undo_atomically(tmp_
     with pytest.raises(DomainError) as invalid:
         _patch(service, redone, [{"op": "position_clips", "placements": invalid_placements}])
     assert invalid.value.code == "TIMELINE_INVALID"
-    assert service.get_state("p1")["current_revision"]["timeline_revision_id"] == revision_before_invalid_patch
+    assert (
+        service.get_state("p1")["current_revision"]["timeline_revision_id"]
+        == revision_before_invalid_patch
+    )
 
 
 def test_replace_unknown_duration_uses_target_source_window(tmp_path: Path) -> None:
@@ -303,9 +345,17 @@ def test_replace_unknown_duration_uses_target_source_window(tmp_path: Path) -> N
         clip for clip in audio_state["current_revision"]["document"]["clips"]
         if clip["asset_id"] == "a1"
     )
-    audio_state = _patch(service, audio_state, [{
-        "op": "replace_clip_source", "clip_id": audio_clip["clip_id"], "asset_id": "a-zero-duration",
-    }])
+    audio_state = _patch(
+        service,
+        audio_state,
+        [
+            {
+                "op": "replace_clip_source",
+                "clip_id": audio_clip["clip_id"],
+                "asset_id": "a-zero-duration",
+            }
+        ],
+    )
     replaced_audio = next(
         clip for clip in audio_state["current_revision"]["document"]["clips"]
         if clip["clip_id"] == audio_clip["clip_id"]
@@ -314,7 +364,8 @@ def test_replace_unknown_duration_uses_target_source_window(tmp_path: Path) -> N
     assert (replaced_audio["source_start_us"], replaced_audio["source_end_us"]) == (0, 8_000_000)
     assert replaced_audio["timeline_end_us"] == 8_000_000
 
-    # P235-R1：未知时长（None / 0）在 Replace 后允许 set_clip_source_window（滑移/首尾锚）并保持 undo/redo 一致。
+    # P235-R1：未知时长（None / 0）在 Replace 后允许 set_clip_source_window（滑移/首尾锚）
+    # 并保持 undo/redo 一致。
     slip_state = _patch(service, audio_state, [{
         "op": "set_clip_source_window",
         "clip_id": replaced_audio["clip_id"],
@@ -326,7 +377,10 @@ def test_replace_unknown_duration_uses_target_source_window(tmp_path: Path) -> N
         c for c in slip_state["current_revision"]["document"]["clips"]
         if c["clip_id"] == replaced_audio["clip_id"]
     )
-    assert (slipped_audio["source_start_us"], slipped_audio["source_end_us"]) == (1_000_000, 9_000_000)
+    assert (slipped_audio["source_start_us"], slipped_audio["source_end_us"]) == (
+        1_000_000,
+        9_000_000,
+    )
     assert (slipped_audio["timeline_start_us"], slipped_audio["timeline_end_us"]) == (0, 8_000_000)
     with pytest.raises(DomainError) as window_overflow:
         _patch(service, slip_state, [{
@@ -373,7 +427,9 @@ def test_replace_unknown_duration_enforces_minimum_and_safe_source_end(tmp_path:
             "op": "replace_clip_source", "clip_id": clip["clip_id"], "asset_id": "v-short-source",
         }])
     assert too_short.value.code == "TIMELINE_SOURCE_INVALID"
-    assert service.get_state("p1")["current_revision"]["timeline_revision_id"] == revision_before_short
+    assert (
+        service.get_state("p1")["current_revision"]["timeline_revision_id"] == revision_before_short
+    )
 
     long_service, long_database = _service(tmp_path / "long")
     _insert_asset(long_database, "v-huge", "video", {
@@ -393,14 +449,20 @@ def test_replace_unknown_duration_enforces_minimum_and_safe_source_end(tmp_path:
             "op": "replace_clip_source", "clip_id": long_clip["clip_id"], "asset_id": "v-unknown",
         }])
     assert overflow.value.code == "TIMELINE_INVALID"
-    assert long_service.get_state("p1")["current_revision"]["timeline_revision_id"] == revision_before
+    assert (
+        long_service.get_state("p1")["current_revision"]["timeline_revision_id"] == revision_before
+    )
 
     invalid_document = copy.deepcopy(long_state["current_revision"]["document"])
     invalid_clip = invalid_document["clips"][0]
     invalid_clip["asset_id"] = "v-unknown"
     invalid_clip["source_end_us"] = MAX_IMAGE_US + 1
-    invalid_clip["timeline_end_us"] = invalid_clip["timeline_start_us"] + _clip_timeline_duration_us(
-        invalid_clip["source_start_us"], invalid_clip["source_end_us"], 4000,
+    invalid_clip["timeline_end_us"] = invalid_clip[
+        "timeline_start_us"
+    ] + _clip_timeline_duration_us(
+        invalid_clip["source_start_us"],
+        invalid_clip["source_end_us"],
+        4000,
     )
     with long_database.connection() as db:
         with pytest.raises(DomainError) as invalid_source_window:
@@ -426,18 +488,32 @@ def test_split_duplicate_and_bulk_position_are_atomic_core_operations(tmp_path: 
     state = _patch(service, state, [{"op": "duplicate_timeline_items", "copies": copies}])
     assert len(state["current_revision"]["document"]["clips"]) == 102
     moved = [
-        {"clip_id": f"copy_{index}", "timeline_start_us": 6_100_000 + index * 5_000_000, "track_id": "V1"}
+        {
+            "clip_id": f"copy_{index}",
+            "timeline_start_us": 6_100_000 + index * 5_000_000,
+            "track_id": "V1",
+        }
         for index in range(101)
     ]
     before_move_revision = state["current_revision"]["timeline_revision_id"]
     state = _patch(service, state, [{"op": "position_clips", "placements": moved}])
     moved_revision = state["current_revision"]["timeline_revision_id"]
-    assert next(c for c in state["current_revision"]["document"]["clips"] if c["clip_id"] == "copy_100")["timeline_start_us"] == 506_100_000
+    assert (
+        next(
+            c for c in state["current_revision"]["document"]["clips"] if c["clip_id"] == "copy_100"
+        )["timeline_start_us"]
+        == 506_100_000
+    )
     assert moved_revision != before_move_revision
 
     undone = service.undo("p1", moved_revision)
     assert undone["current_revision"]["timeline_revision_id"] == before_move_revision
-    assert next(c for c in undone["current_revision"]["document"]["clips"] if c["clip_id"] == "copy_100")["timeline_start_us"] == 506_000_000
+    assert (
+        next(
+            c for c in undone["current_revision"]["document"]["clips"] if c["clip_id"] == "copy_100"
+        )["timeline_start_us"]
+        == 506_000_000
+    )
     state = service.redo("p1", before_move_revision)
     assert state["current_revision"]["timeline_revision_id"] == moved_revision
 
@@ -450,16 +526,33 @@ def test_split_duplicate_and_bulk_position_are_atomic_core_operations(tmp_path: 
     assert failed_bulk.value.code == "TIMELINE_CLIP_NOT_FOUND"
     unchanged = service.get_state("p1")
     assert unchanged["current_revision"]["timeline_revision_id"] == before_failed_patch
-    assert next(c for c in unchanged["current_revision"]["document"]["clips"] if c["clip_id"] == "copy_100")["timeline_start_us"] == 506_100_000
+    assert (
+        next(
+            c
+            for c in unchanged["current_revision"]["document"]["clips"]
+            if c["clip_id"] == "copy_100"
+        )["timeline_start_us"]
+        == 506_100_000
+    )
 
     state = _patch(service, state, [{
         "op": "split_timeline_clips", "clip_ids": [source["clip_id"]], "caption_ids": [],
         "timeline_time_us": 2_500_000,
     }])
-    source_halves = [c for c in state["current_revision"]["document"]["clips"] if c["asset_id"] == "v1" and c["timeline_start_us"] < 6_000_000]
+    source_halves = [
+        c
+        for c in state["current_revision"]["document"]["clips"]
+        if c["asset_id"] == "v1" and c["timeline_start_us"] < 6_000_000
+    ]
     assert len(source_halves) == 2
-    assert (source_halves[0]["timeline_start_us"], source_halves[0]["timeline_end_us"]) == (0, 2_500_000)
-    assert (source_halves[1]["timeline_start_us"], source_halves[1]["timeline_end_us"]) == (2_500_000, 5_000_000)
+    assert (source_halves[0]["timeline_start_us"], source_halves[0]["timeline_end_us"]) == (
+        0,
+        2_500_000,
+    )
+    assert (source_halves[1]["timeline_start_us"], source_halves[1]["timeline_end_us"]) == (
+        2_500_000,
+        5_000_000,
+    )
 
 
 def test_duplicate_deleted_clip_snapshot_is_validated_before_reading_fields(tmp_path: Path) -> None:
@@ -472,7 +565,10 @@ def test_duplicate_deleted_clip_snapshot_is_validated_before_reading_fields(tmp_
     missing_required.pop("timeline_end_us")
     extra_field = copy.deepcopy(source)
     extra_field["unexpected"] = True
-    for copy_id, snapshot in (("bad_clip_missing", missing_required), ("bad_clip_extra", extra_field)):
+    for copy_id, snapshot in (
+        ("bad_clip_missing", missing_required),
+        ("bad_clip_extra", extra_field),
+    ):
         with pytest.raises(DomainError) as invalid:
             _patch(service, state, [{
                 "op": "duplicate_timeline_items",
@@ -495,7 +591,9 @@ def test_duplicate_deleted_clip_snapshot_is_validated_before_reading_fields(tmp_
     assert clone["timeline_start_us"] == 6_000_000
 
 
-def test_duplicate_deleted_caption_snapshot_is_validated_before_reading_fields(tmp_path: Path) -> None:
+def test_duplicate_deleted_caption_snapshot_is_validated_before_reading_fields(
+    tmp_path: Path,
+) -> None:
     service, _ = _service(tmp_path)
     state = _create(service)
     state = _patch(service, state, [{
@@ -526,13 +624,24 @@ def test_duplicate_deleted_caption_snapshot_is_validated_before_reading_fields(t
             }])
         assert invalid.value.code == "TIMELINE_INVALID"
 
-    duplicated = _patch(service, state, [{
-        "op": "duplicate_timeline_items",
-        "copies": [{
-            "item_kind": "caption", "source_id": source["caption_id"], "copy_id": "good_caption_copy",
-            "timeline_start_us": 1_000_000, "snapshot": source,
-        }],
-    }])
+    duplicated = _patch(
+        service,
+        state,
+        [
+            {
+                "op": "duplicate_timeline_items",
+                "copies": [
+                    {
+                        "item_kind": "caption",
+                        "source_id": source["caption_id"],
+                        "copy_id": "good_caption_copy",
+                        "timeline_start_us": 1_000_000,
+                        "snapshot": source,
+                    }
+                ],
+            }
+        ],
+    )
     clone = duplicated["current_revision"]["document"]["captions"][0]
     assert clone["caption_id"] == "good_caption_copy"
     assert clone["text"] == "已删除字幕"
@@ -637,13 +746,33 @@ def test_roll_and_slip_source_windows_preserve_their_timeline_anchors(tmp_path: 
     service, _ = _service(tmp_path)
     state = _create(service, {"kind": "full_asset", "asset_id": "v1"})
     first = state["current_revision"]["document"]["clips"][0]
-    state = _patch(service, state, [{"op": "split_clip", "clip_id": first["clip_id"], "source_time_us": 2_500_000}])
+    state = _patch(
+        service,
+        state,
+        [{"op": "split_clip", "clip_id": first["clip_id"], "source_time_us": 2_500_000}],
+    )
     left, right = state["current_revision"]["document"]["clips"]
 
-    state = _patch(service, state, [
-        {"op": "set_clip_source_window", "clip_id": left["clip_id"], "source_start_us": 0, "source_end_us": 3_500_000, "anchor": "start"},
-        {"op": "set_clip_source_window", "clip_id": right["clip_id"], "source_start_us": 3_500_000, "source_end_us": 5_000_000, "anchor": "end"},
-    ])
+    state = _patch(
+        service,
+        state,
+        [
+            {
+                "op": "set_clip_source_window",
+                "clip_id": left["clip_id"],
+                "source_start_us": 0,
+                "source_end_us": 3_500_000,
+                "anchor": "start",
+            },
+            {
+                "op": "set_clip_source_window",
+                "clip_id": right["clip_id"],
+                "source_start_us": 3_500_000,
+                "source_end_us": 5_000_000,
+                "anchor": "end",
+            },
+        ],
+    )
     left, right = state["current_revision"]["document"]["clips"]
     assert (left["timeline_start_us"], left["timeline_end_us"]) == (0, 3_500_000)
     assert (right["timeline_start_us"], right["timeline_end_us"]) == (3_500_000, 5_000_000)
@@ -991,21 +1120,37 @@ def test_track_management_add_remove_move_and_flags(tmp_path: Path) -> None:
         [{"op": "position_clip", "clip_id": video_id, "timeline_start_us": 0, "track_id": "V2"}],
     )
     moved = next(
-        clip for clip in state["current_revision"]["document"]["clips"] if clip["clip_id"] == video_id
+        clip
+        for clip in state["current_revision"]["document"]["clips"]
+        if clip["clip_id"] == video_id
     )
     assert moved["track_id"] == "V2"
 
     # 换位：T1 移到动态区域顶部。
     state = _patch(service, state, [{"op": "move_track", "track_id": "T1", "to_index": 0}])
-    assert [track["id"] for track in state["current_revision"]["document"]["tracks"]][:2] == ["T1", "V2"]
+    assert [track["id"] for track in state["current_revision"]["document"]["tracks"]][:2] == [
+        "T1",
+        "V2",
+    ]
 
     # 轨道标志：隐藏/静音/独奏/锁定一次设置。
     state = _patch(
         service,
         state,
-        [{"op": "set_track_flags", "track_id": "V2", "hidden": True, "muted": True, "solo": True, "locked": True}],
+        [
+            {
+                "op": "set_track_flags",
+                "track_id": "V2",
+                "hidden": True,
+                "muted": True,
+                "solo": True,
+                "locked": True,
+            }
+        ],
     )
-    v2 = next(track for track in state["current_revision"]["document"]["tracks"] if track["id"] == "V2")
+    v2 = next(
+        track for track in state["current_revision"]["document"]["tracks"] if track["id"] == "V2"
+    )
     assert (v2["hidden"], v2["muted"], v2["solo"], v2["locked"]) == (True, True, True, True)
 
     # 锁定轨道上的片段不可再操作；解锁由 set_track_flags 自身完成。
@@ -1021,14 +1166,29 @@ def test_track_management_add_remove_move_and_flags(tmp_path: Path) -> None:
     # 类型约束：文本轨不支持静音；动态音频轨可创建；音频片段不可上文本轨。
     with pytest.raises(DomainError):
         _patch(service, state, [{"op": "set_track_flags", "track_id": "T1", "muted": True}])
-    state = _patch(service, state, [{"op": "add_track", "kind": "audio", "track_id": "A2", "audio_index": 0}])
+    state = _patch(
+        service, state, [{"op": "add_track", "kind": "audio", "track_id": "A2", "audio_index": 0}]
+    )
     assert any(track["id"] == "A2" for track in state["current_revision"]["document"]["tracks"])
     with pytest.raises(DomainError):
-        _patch(service, state, [{"op": "position_clip", "clip_id": video_id, "timeline_start_us": 0, "track_id": "T1"}])
+        _patch(
+            service,
+            state,
+            [
+                {
+                    "op": "position_clip",
+                    "clip_id": video_id,
+                    "timeline_start_us": 0,
+                    "track_id": "T1",
+                }
+            ],
+        )
 
     # 删除动态轨道：其上片段级联删除；固定轨道不可删。
     state = _patch(service, state, [{"op": "remove_track", "track_id": "V2"}])
-    assert all(clip["clip_id"] != video_id for clip in state["current_revision"]["document"]["clips"])
+    assert all(
+        clip["clip_id"] != video_id for clip in state["current_revision"]["document"]["clips"]
+    )
     assert all(track["id"] != "V2" for track in state["current_revision"]["document"]["tracks"])
     with pytest.raises(DomainError):
         _patch(service, state, [{"op": "remove_track", "track_id": "V1"}])
@@ -1046,7 +1206,9 @@ def test_track_management_add_remove_move_and_flags(tmp_path: Path) -> None:
     assert rebuilt_ids[-4].startswith("T") and rebuilt_ids[-3:] == ["V1", "A1", "A2"]
 
 
-def test_alt_overwrite_replaces_the_range_and_preserves_uncovered_video_and_audio(tmp_path: Path) -> None:
+def test_alt_overwrite_replaces_the_range_and_preserves_uncovered_video_and_audio(
+    tmp_path: Path,
+) -> None:
     service, _ = _service(tmp_path)
     state = _create(service, {"kind": "full_asset", "asset_id": "v1"})
     original_id = state["current_revision"]["document"]["clips"][0]["clip_id"]
@@ -1055,7 +1217,10 @@ def test_alt_overwrite_replaces_the_range_and_preserves_uncovered_video_and_audi
         "track_id": "V1", "timeline_start_us": 2_000_000, "edit_mode": "overwrite",
     }])
     clips = state["current_revision"]["document"]["clips"]
-    video = sorted((clip for clip in clips if clip["track_id"] == "V1"), key=lambda clip: clip["timeline_start_us"])
+    video = sorted(
+        (clip for clip in clips if clip["track_id"] == "V1"),
+        key=lambda clip: clip["timeline_start_us"],
+    )
     assert [(clip["timeline_start_us"], clip["timeline_end_us"]) for clip in video] == [
         (0, 2_000_000), (2_000_000, 4_000_000), (4_000_000, 5_000_000),
     ]
@@ -1072,7 +1237,11 @@ def test_alt_overwrite_replaces_the_range_and_preserves_uncovered_video_and_audi
         "timeline_start_us": 2_000_000, "edit_mode": "overwrite",
     }])
     audio = sorted(
-        (clip for clip in state["current_revision"]["document"]["clips"] if clip["track_id"] == "A1"),
+        (
+            clip
+            for clip in state["current_revision"]["document"]["clips"]
+            if clip["track_id"] == "A1"
+        ),
         key=lambda clip: clip["timeline_start_us"],
     )
     assert [(clip["timeline_start_us"], clip["timeline_end_us"]) for clip in audio] == [
@@ -1087,25 +1256,37 @@ def test_asset_insert_uses_pointer_time_and_ripples_linked_successors_once(tmp_p
         "op": "insert_asset_clip", "asset_id": "v2", "at_index": 1, "track_id": "V1",
         "timeline_start_us": 7_000_000, "edit_mode": "place",
     }])
-    video = next(clip for clip in state["current_revision"]["document"]["clips"] if clip["asset_id"] == "v2")
+    video = next(
+        clip for clip in state["current_revision"]["document"]["clips"] if clip["asset_id"] == "v2"
+    )
     state = _patch(service, state, [{
         "op": "insert_asset_clip", "asset_id": "a1", "at_index": 1, "track_id": "A1",
         "timeline_start_us": 7_000_000, "edit_mode": "place",
     }])
-    audio = next(clip for clip in state["current_revision"]["document"]["clips"] if clip["asset_id"] == "a1")
-    state = _patch(service, state, [{"op": "set_clip_link", "clip_ids": [video["clip_id"], audio["clip_id"]]}])
+    audio = next(
+        clip for clip in state["current_revision"]["document"]["clips"] if clip["asset_id"] == "a1"
+    )
+    state = _patch(
+        service, state, [{"op": "set_clip_link", "clip_ids": [video["clip_id"], audio["clip_id"]]}]
+    )
 
     state = _patch(service, state, [{
         "op": "insert_asset_clip", "asset_id": "v2", "at_index": 1, "track_id": "V1",
         "timeline_start_us": 5_000_000, "edit_mode": "insert", "linkage_enabled": True,
     }])
     clips = state["current_revision"]["document"]["clips"]
-    placed_video = sorted((clip for clip in clips if clip["track_id"] == "V1"), key=lambda clip: clip["timeline_start_us"])
+    placed_video = sorted(
+        (clip for clip in clips if clip["track_id"] == "V1"),
+        key=lambda clip: clip["timeline_start_us"],
+    )
     assert [(clip["timeline_start_us"], clip["timeline_end_us"]) for clip in placed_video] == [
         (0, 5_000_000), (5_000_000, 7_000_000), (9_000_000, 11_000_000),
     ]
     shifted_audio = next(clip for clip in clips if clip["clip_id"] == audio["clip_id"])
-    assert (shifted_audio["timeline_start_us"], shifted_audio["timeline_end_us"]) == (9_000_000, 17_000_000)
+    assert (shifted_audio["timeline_start_us"], shifted_audio["timeline_end_us"]) == (
+        9_000_000,
+        17_000_000,
+    )
 
 
 def test_asset_insert_rejects_a_pointer_inside_an_existing_clip(tmp_path: Path) -> None:
@@ -1119,7 +1300,9 @@ def test_asset_insert_rejects_a_pointer_inside_an_existing_clip(tmp_path: Path) 
     assert exc.value.code == "TIMELINE_INVALID"
 
 
-def test_alt_overwrite_refuses_locked_linked_but_reprojects_transition_bound_content(tmp_path: Path) -> None:
+def test_alt_overwrite_refuses_locked_linked_but_reprojects_transition_bound_content(
+    tmp_path: Path,
+) -> None:
     service, _ = _service(tmp_path)
     state = _create(service, {"kind": "full_asset", "asset_id": "v1"})
     clip_id = state["current_revision"]["document"]["clips"][0]["clip_id"]
@@ -1146,14 +1329,18 @@ def test_alt_overwrite_refuses_locked_linked_but_reprojects_transition_bound_con
     with_transition = _patch(service, adjacent, [
         {"op": "add_transition", "after_clip_id": clip_id, "kind": "fade", "duration_us": 500_000},
     ])
-    fixed_incoming = with_transition["current_revision"]["document"]["transitions"][0]["incoming_clip_id"]
+    fixed_incoming = with_transition["current_revision"]["document"]["transitions"][0][
+        "incoming_clip_id"
+    ]
     overwritten = _patch(service, with_transition, [replacement])
     compat = overwritten["current_revision"]["document"]["transitions"]
     assert len(compat) == 1
     assert compat[0]["incoming_clip_id"] == fixed_incoming
 
 
-def test_position_clips_moves_writable_link_member_and_leaves_locked_partner(tmp_path: Path) -> None:
+def test_position_clips_moves_writable_link_member_and_leaves_locked_partner(
+    tmp_path: Path,
+) -> None:
     service, _ = _service(tmp_path)
     state = _create(service, {"kind": "full_asset", "asset_id": "v1"})
     video_id = state["current_revision"]["document"]["clips"][0]["clip_id"]
@@ -1162,7 +1349,9 @@ def test_position_clips_moves_writable_link_member_and_leaves_locked_partner(tmp
     audio = next(clip for clip in document["clips"] if clip["asset_kind"] == "audio")
     assert document["clips"][0]["link_group_id"] == audio["link_group_id"]
 
-    state = _patch(service, state, [{"op": "set_clip_locked", "clip_id": audio["clip_id"], "locked": True}])
+    state = _patch(
+        service, state, [{"op": "set_clip_locked", "clip_id": audio["clip_id"], "locked": True}]
+    )
     moved = _patch(service, state, [{
         "op": "position_clips",
         "placements": [{"clip_id": video_id, "timeline_start_us": 1_000_000}],
@@ -1552,7 +1741,9 @@ def test_set_speed_rejects_out_of_range_values_and_image_clips(tmp_path: Path) -
             _patch(service, state, [{"op": "set_speed", "clip_id": video_id, "speed_milli": bad}])
 
     for speed in (100, 100_000):
-        state = _patch(service, state, [{"op": "set_speed", "clip_id": video_id, "speed_milli": speed}])
+        state = _patch(
+            service, state, [{"op": "set_speed", "clip_id": video_id, "speed_milli": speed}]
+        )
         assert state["current_revision"]["document"]["clips"][0]["speed_milli"] == speed
 
     image_state = _patch(
@@ -1562,7 +1753,9 @@ def test_set_speed_rejects_out_of_range_values_and_image_clips(tmp_path: Path) -
     )
     image_id = image_state["current_revision"]["document"]["clips"][0]["clip_id"]
     with pytest.raises(DomainError):
-        _patch(service, image_state, [{"op": "set_speed", "clip_id": image_id, "speed_milli": 2000}])
+        _patch(
+            service, image_state, [{"op": "set_speed", "clip_id": image_id, "speed_milli": 2000}]
+        )
 
 
 def test_insert_asset_clip_carries_speed_and_reverse(tmp_path: Path) -> None:
@@ -1597,20 +1790,44 @@ def test_insert_asset_clip_carries_speed_and_reverse(tmp_path: Path) -> None:
         _patch(
             service,
             state,
-            [{"op": "insert_asset_clip", "asset_id": "i1", "at_index": 0, "duration_us": 1_000_000, "speed_milli": 2000}],
+            [
+                {
+                    "op": "insert_asset_clip",
+                    "asset_id": "i1",
+                    "at_index": 0,
+                    "duration_us": 1_000_000,
+                    "speed_milli": 2000,
+                }
+            ],
         )
     with pytest.raises(DomainError):
         _patch(
             service,
             state,
-            [{"op": "insert_asset_clip", "asset_id": "a1", "at_index": 0, "reverse_playback": True}],
+            [
+                {
+                    "op": "insert_asset_clip",
+                    "asset_id": "a1",
+                    "at_index": 0,
+                    "reverse_playback": True,
+                }
+            ],
         )
     # 越界速度被拒。
     with pytest.raises(DomainError):
         _patch(
             service,
             state,
-            [{"op": "insert_asset_clip", "asset_id": "v2", "at_index": 0, "source_start_us": 0, "source_end_us": 1_000_000, "speed_milli": 100_001}],
+            [
+                {
+                    "op": "insert_asset_clip",
+                    "asset_id": "v2",
+                    "at_index": 0,
+                    "source_start_us": 0,
+                    "source_end_us": 1_000_000,
+                    "speed_milli": 100_001,
+                }
+            ],
         )
 
 
@@ -1629,7 +1846,14 @@ def test_transitions_add_update_remove_and_diff(tmp_path: Path) -> None:
     state = _patch(
         service,
         state,
-        [{"op": "add_transition", "after_clip_id": first_id, "kind": "fade", "duration_us": 500_000}],
+        [
+            {
+                "op": "add_transition",
+                "after_clip_id": first_id,
+                "kind": "fade",
+                "duration_us": 500_000,
+            }
+        ],
     )
     transitions = state["current_revision"]["document"]["transitions"]
     assert len(transitions) == 1
@@ -1640,39 +1864,96 @@ def test_transitions_add_update_remove_and_diff(tmp_path: Path) -> None:
 
     # 重复添加同锚点被拒。
     with pytest.raises(DomainError) as duplicate:
-        _patch(service, state, [{"op": "add_transition", "after_clip_id": first_id, "kind": "dissolve", "duration_us": 300_000}])
+        _patch(
+            service,
+            state,
+            [
+                {
+                    "op": "add_transition",
+                    "after_clip_id": first_id,
+                    "kind": "dissolve",
+                    "duration_us": 300_000,
+                }
+            ],
+        )
     assert duplicate.value.code == "TIMELINE_TRANSITION_EXISTS"
 
     # 时长越界被拒；非法类型被拒；A1 片段锚点被拒（无 A1 相邻视频后继场景，用不存在 id 更直接）。
     with pytest.raises(DomainError):
-        _patch(service, state, [{"op": "add_transition", "after_clip_id": first_id, "kind": "fade", "duration_us": 50_000}])
+        _patch(
+            service,
+            state,
+            [
+                {
+                    "op": "add_transition",
+                    "after_clip_id": first_id,
+                    "kind": "fade",
+                    "duration_us": 50_000,
+                }
+            ],
+        )
     with pytest.raises(DomainError):
-        _patch(service, state, [{"op": "add_transition", "after_clip_id": first_id, "kind": "fade", "duration_us": 3_000_000}])
+        _patch(
+            service,
+            state,
+            [
+                {
+                    "op": "add_transition",
+                    "after_clip_id": first_id,
+                    "kind": "fade",
+                    "duration_us": 3_000_000,
+                }
+            ],
+        )
     with pytest.raises(DomainError):
-        _patch(service, state, [{"op": "add_transition", "after_clip_id": first_id, "kind": "circleopen", "duration_us": 500_000}])
+        _patch(
+            service,
+            state,
+            [
+                {
+                    "op": "add_transition",
+                    "after_clip_id": first_id,
+                    "kind": "circleopen",
+                    "duration_us": 500_000,
+                }
+            ],
+        )
 
     # 更新：改类型与时长。
     after_add = state["current_revision"]
     state = _patch(
         service,
         state,
-        [{"op": "update_transition", "transition_id": transition_id, "kind": "zoomin", "duration_us": 1_000_000}],
+        [
+            {
+                "op": "update_transition",
+                "transition_id": transition_id,
+                "kind": "zoomin",
+                "duration_us": 1_000_000,
+            }
+        ],
     )
     updated = state["current_revision"]["document"]["transitions"][0]
     assert (updated["kind"], updated["duration_us"]) == ("zoomin", 1_000_000)
 
     # diff：base→add 后为 added；add 后→update 后为 updated；summary 计数一致。
-    diff = service.compare_revisions("p1", base["timeline_revision_id"], after_add["timeline_revision_id"])
+    diff = service.compare_revisions(
+        "p1", base["timeline_revision_id"], after_add["timeline_revision_id"]
+    )
     assert [item["type"] for item in diff["transition_changes"]] == ["added"]
     assert diff["summary"]["transition_changes"] == 1
-    diff_updated = service.compare_revisions("p1", after_add["timeline_revision_id"], state["current_revision"]["timeline_revision_id"])
+    diff_updated = service.compare_revisions(
+        "p1", after_add["timeline_revision_id"], state["current_revision"]["timeline_revision_id"]
+    )
     assert [item["type"] for item in diff_updated["transition_changes"]] == ["updated"]
     assert diff_updated["summary"]["transition_changes"] == 1
 
     # 删除。
     state = _patch(service, state, [{"op": "remove_transition", "transition_id": transition_id}])
     assert state["current_revision"]["document"]["transitions"] == []
-    diff_removed = service.compare_revisions("p1", base["timeline_revision_id"], state["current_revision"]["timeline_revision_id"])
+    diff_removed = service.compare_revisions(
+        "p1", base["timeline_revision_id"], state["current_revision"]["timeline_revision_id"]
+    )
     assert diff_removed["transition_changes"] == []
 
 
@@ -1688,11 +1969,25 @@ def test_set_clip_transition_facts_validation_normalization_and_projection(tmp_p
         "source_start_us": 0, "source_end_us": 2_000_000, "track_id": "V2",
         "timeline_start_us": 4_000_000, "edit_mode": "overwrite",
     }])
-    incoming = next(clip for clip in state["current_revision"]["document"]["clips"] if clip["track_id"] == "V2")
-    state = _patch(service, state, [
-        {"op": "set_clip_transition_facts", "clip_id": outgoing["clip_id"], "picture_fade_out_us": 1_000_000},
-        {"op": "set_clip_transition_facts", "clip_id": incoming["clip_id"], "picture_fade_in_us": 1_000_000},
-    ])
+    incoming = next(
+        clip for clip in state["current_revision"]["document"]["clips"] if clip["track_id"] == "V2"
+    )
+    state = _patch(
+        service,
+        state,
+        [
+            {
+                "op": "set_clip_transition_facts",
+                "clip_id": outgoing["clip_id"],
+                "picture_fade_out_us": 1_000_000,
+            },
+            {
+                "op": "set_clip_transition_facts",
+                "clip_id": incoming["clip_id"],
+                "picture_fade_in_us": 1_000_000,
+            },
+        ],
+    )
     active = state["active_transitions"]
     assert len(active) == 1
     assert (active[0]["outgoing_clip_id"], active[0]["incoming_clip_id"], active[0]["kind"]) == (
@@ -1706,7 +2001,9 @@ def test_set_clip_transition_facts_validation_normalization_and_projection(tmp_p
     }])
     assert state["active_transitions"] == []
     document = state["current_revision"]["document"]
-    saved_incoming = next(clip for clip in document["clips"] if clip["clip_id"] == incoming["clip_id"])
+    saved_incoming = next(
+        clip for clip in document["clips"] if clip["clip_id"] == incoming["clip_id"]
+    )
     assert saved_incoming["picture_fade_in_us"] == 1_000_000
     state = _patch(service, state, [{
         "op": "position_clip", "clip_id": incoming["clip_id"], "timeline_start_us": 4_000_000,
@@ -1718,33 +2015,67 @@ def test_set_clip_transition_facts_validation_normalization_and_projection(tmp_p
         "op": "set_clip_transition_facts", "clip_id": incoming["clip_id"],
         "move_in": {"preset_id": "motions/move-push-left", "duration_us": 1_000_000},
     }])
-    changed = next(clip for clip in state["current_revision"]["document"]["clips"] if clip["clip_id"] == incoming["clip_id"])
+    changed = next(
+        clip
+        for clip in state["current_revision"]["document"]["clips"]
+        if clip["clip_id"] == incoming["clip_id"]
+    )
     assert changed["picture_fade_in_us"] == 1_000_000
     assert changed["move_in"] == {"preset_id": "motions/move-push-left", "duration_us": 1_000_000}
     state = _patch(service, state, [{
         "op": "set_clip_transition_facts", "clip_id": incoming["clip_id"],
         "picture_fade_in_us": 0, "move_in": None,
     }])
-    changed = next(clip for clip in state["current_revision"]["document"]["clips"] if clip["clip_id"] == incoming["clip_id"])
+    changed = next(
+        clip
+        for clip in state["current_revision"]["document"]["clips"]
+        if clip["clip_id"] == incoming["clip_id"]
+    )
     assert "picture_fade_in_us" not in changed and "move_in" not in changed
 
     revision_before_bad_patch = state["current_revision"]["timeline_revision_id"]
     invalid_ops = [
-        {"op": "set_clip_transition_facts", "clip_id": incoming["clip_id"], "move_in": {"preset_id": "made-up", "duration_us": 100_000}},
-        {"op": "set_clip_transition_facts", "clip_id": incoming["clip_id"], "move_out": {"preset_id": "motions/move-push-left", "duration_us": 3_000_000}},
-        {"op": "set_clip_transition_facts", "clip_id": incoming["clip_id"], "picture_fade_in_us": 1_500_000, "picture_fade_out_us": 1_000_000},
+        {
+            "op": "set_clip_transition_facts",
+            "clip_id": incoming["clip_id"],
+            "move_in": {"preset_id": "made-up", "duration_us": 100_000},
+        },
+        {
+            "op": "set_clip_transition_facts",
+            "clip_id": incoming["clip_id"],
+            "move_out": {"preset_id": "motions/move-push-left", "duration_us": 3_000_000},
+        },
+        {
+            "op": "set_clip_transition_facts",
+            "clip_id": incoming["clip_id"],
+            "picture_fade_in_us": 1_500_000,
+            "picture_fade_out_us": 1_000_000,
+        },
         {"op": "set_clip_transition_facts", "clip_id": incoming["clip_id"]},
     ]
     for operation in invalid_ops:
         with pytest.raises(DomainError):
             _patch(service, state, [operation])
-        assert service.get_state("p1")["current_revision"]["timeline_revision_id"] == revision_before_bad_patch
+        assert (
+            service.get_state("p1")["current_revision"]["timeline_revision_id"]
+            == revision_before_bad_patch
+        )
 
     audio_service = _service(tmp_path / "audio-again")[0]
     audio_state = _create(audio_service, {"kind": "full_asset", "asset_id": "a1"})
     audio_id = audio_state["current_revision"]["document"]["clips"][0]["clip_id"]
     with pytest.raises(DomainError):
-        _patch(audio_service, audio_state, [{"op": "set_clip_transition_facts", "clip_id": audio_id, "picture_fade_in_us": 100_000}])
+        _patch(
+            audio_service,
+            audio_state,
+            [
+                {
+                    "op": "set_clip_transition_facts",
+                    "clip_id": audio_id,
+                    "picture_fade_in_us": 100_000,
+                }
+            ],
+        )
 
 
 def test_final_transition_projector_matches_move_dip_white_rest_and_linked_audio_dedup() -> None:
@@ -1761,14 +2092,53 @@ def test_final_transition_projector_matches_move_dip_white_rest_and_linked_audio
     tracks = [{"id": "V2"}, {"id": "V1"}, {"id": "V3"}, {"id": "A1"}, {"id": "A2"}]
     out = clip("out", "V1", 0, 5_000_000, "video", "picture", source_start=0, source_end=5_000_000,
                picture_fade_out_us=1_000_000, link_group_id="out-link")
-    head = clip("head", "V2", 4_000_000, 6_000_000, "video", "picture", source_start=1_000_000, source_end=3_000_000,
-                picture_fade_in_us=1_000_000, link_group_id="in-link")
-    rest = clip("rest", "V3", 6_000_000, 8_000_000, "video", "picture", source_start=3_000_000, source_end=5_000_000,
-                link_group_id="in-link")
-    audio_out = clip("audio-out", "A1", 0, 5_000_000, "audio", "sound", source_start=0, source_end=5_000_000,
-                     audio={"enabled": True, "gain_db": 0.0, "fade_out_us": 1_000_000}, link_group_id="out-link")
-    audio_in = clip("audio-in", "A2", 4_000_000, 6_000_000, "audio", "sound", source_start=1_000_000, source_end=3_000_000,
-                    audio={"enabled": True, "gain_db": 0.0, "fade_in_us": 1_000_000}, link_group_id="in-link")
+    head = clip(
+        "head",
+        "V2",
+        4_000_000,
+        6_000_000,
+        "video",
+        "picture",
+        source_start=1_000_000,
+        source_end=3_000_000,
+        picture_fade_in_us=1_000_000,
+        link_group_id="in-link",
+    )
+    rest = clip(
+        "rest",
+        "V3",
+        6_000_000,
+        8_000_000,
+        "video",
+        "picture",
+        source_start=3_000_000,
+        source_end=5_000_000,
+        link_group_id="in-link",
+    )
+    audio_out = clip(
+        "audio-out",
+        "A1",
+        0,
+        5_000_000,
+        "audio",
+        "sound",
+        source_start=0,
+        source_end=5_000_000,
+        audio={"enabled": True, "gain_db": 0.0, "fade_out_us": 1_000_000},
+        link_group_id="out-link",
+    )
+    audio_in = clip(
+        "audio-in",
+        "A2",
+        4_000_000,
+        6_000_000,
+        "audio",
+        "sound",
+        source_start=1_000_000,
+        source_end=3_000_000,
+        audio={"enabled": True, "gain_db": 0.0, "fade_in_us": 1_000_000},
+        link_group_id="in-link",
+    )
     document = {"tracks": tracks, "clips": [out, head, rest, audio_out, audio_in]}
 
     active = _project_active_transitions(document)
@@ -1789,11 +2159,14 @@ def test_final_transition_projector_matches_move_dip_white_rest_and_linked_audio
     assert moved[0]["outgoing_move_preset_id"] == "motions/move-push-right"
 
     dip_out = clip("dip-out", "V1", 0, 5_000_000, "image", "still", picture_fade_out_us=500_000)
-    dip_in = clip("dip-in", "V1", 5_000_000, 7_000_000, "video", "picture-2", picture_fade_in_us=500_000)
+    dip_in = clip(
+        "dip-in", "V1", 5_000_000, 7_000_000, "video", "picture-2", picture_fade_in_us=500_000
+    )
     white = clip("white", "V2", 4_500_000, 5_500_000, "image", "white-system")
     black = _project_active_transitions({"tracks": tracks, "clips": [dip_out, dip_in]})
     white_projection = _project_active_transitions(
-        {"tracks": tracks, "clips": [dip_out, dip_in, white]}, system_white_page_asset_ids={"white-system"}
+        {"tracks": tracks, "clips": [dip_out, dip_in, white]},
+        system_white_page_asset_ids={"white-system"},
     )
     assert len(black) == 1 and black[0]["kind"] == "dip-black"
     assert len(white_projection) == 1 and white_projection[0]["kind"] == "dip-white"
@@ -1807,21 +2180,61 @@ def test_transition_requires_video_anchor_with_video_successor(tmp_path: Path) -
 
     # 单片段无后继。
     with pytest.raises(DomainError) as no_successor:
-        _patch(service, state, [{"op": "add_transition", "after_clip_id": only_id, "kind": "fade", "duration_us": 500_000}])
+        _patch(
+            service,
+            state,
+            [
+                {
+                    "op": "add_transition",
+                    "after_clip_id": only_id,
+                    "kind": "fade",
+                    "duration_us": 500_000,
+                }
+            ],
+        )
     assert no_successor.value.code == "TIMELINE_TRANSITION_INVALID"
 
     # 视频→图片：图片作为后继合法。
-    state = _patch(service, state, [{"op": "insert_asset_clip", "asset_id": "i1", "at_index": 1, "duration_us": 1_000_000}])
-    image_id = state["current_revision"]["document"]["clips"][1]["clip_id"]
-    state = _patch(service, state, [{"op": "add_transition", "after_clip_id": only_id, "kind": "fade", "duration_us": 400_000}])
+    state = _patch(
+        service,
+        state,
+        [{"op": "insert_asset_clip", "asset_id": "i1", "at_index": 1, "duration_us": 1_000_000}],
+    )
+    state = _patch(
+        service,
+        state,
+        [
+            {
+                "op": "add_transition",
+                "after_clip_id": only_id,
+                "kind": "fade",
+                "duration_us": 400_000,
+            }
+        ],
+    )
     transitions = state["current_revision"]["document"]["transitions"]
     assert len(transitions) == 1 and transitions[0]["after_clip_id"] == only_id
 
     # 音频素材进入 A1 轨，不影响 V1 转场；但 A1 片段作锚点非法。
     state = _patch(service, state, [{"op": "insert_asset_clip", "asset_id": "a1", "at_index": 0}])
-    audio_id = next(c["clip_id"] for c in state["current_revision"]["document"]["clips"] if c["track_id"] == "A1")
+    audio_id = next(
+        c["clip_id"]
+        for c in state["current_revision"]["document"]["clips"]
+        if c["track_id"] == "A1"
+    )
     with pytest.raises(DomainError) as audio_anchor:
-        _patch(service, state, [{"op": "add_transition", "after_clip_id": audio_id, "kind": "fade", "duration_us": 400_000}])
+        _patch(
+            service,
+            state,
+            [
+                {
+                    "op": "add_transition",
+                    "after_clip_id": audio_id,
+                    "kind": "fade",
+                    "duration_us": 400_000,
+                }
+            ],
+        )
     assert audio_anchor.value.code == "TIMELINE_TRANSITION_INVALID"
 
 
@@ -1843,13 +2256,39 @@ def test_transition_same_track_adjacency_p231(tmp_path: Path) -> None:
     assert len(v2_clips) == 2
     left_id, right_id = v2_clips[0]["clip_id"], v2_clips[1]["clip_id"]
     # 同轨邻接（V2 内）：可加转场。
-    state = _patch(service, state, [{"op": "add_transition", "after_clip_id": left_id, "kind": "fade", "duration_us": 300_000}])
+    state = _patch(
+        service,
+        state,
+        [
+            {
+                "op": "add_transition",
+                "after_clip_id": left_id,
+                "kind": "fade",
+                "duration_us": 300_000,
+            }
+        ],
+    )
     transitions = state["current_revision"]["document"]["transitions"]
     assert any(t["after_clip_id"] == left_id for t in transitions)
     # 跨轨（V2 锚点 → V1 后继）：不可加（后继须同轨）。
-    v1_id = next(c["clip_id"] for c in state["current_revision"]["document"]["clips"] if c["track_id"] == "V1")
+    v1_id = next(
+        c["clip_id"]
+        for c in state["current_revision"]["document"]["clips"]
+        if c["track_id"] == "V1"
+    )
     with pytest.raises(DomainError) as cross_track:
-        _patch(service, state, [{"op": "add_transition", "after_clip_id": right_id, "kind": "fade", "duration_us": 300_000}])
+        _patch(
+            service,
+            state,
+            [
+                {
+                    "op": "add_transition",
+                    "after_clip_id": right_id,
+                    "kind": "fade",
+                    "duration_us": 300_000,
+                }
+            ],
+        )
     assert cross_track.value.code == "TIMELINE_TRANSITION_INVALID"
     _ = v1_id
 
@@ -1858,22 +2297,64 @@ def test_transition_locked_clip_rejected(tmp_path: Path) -> None:
     service, _ = _service(tmp_path)
     state = _create(service, {"kind": "full_asset", "asset_id": "v1"})
     first_id = state["current_revision"]["document"]["clips"][0]["clip_id"]
-    state = _patch(service, state, [{"op": "insert_asset_clip", "asset_id": "i1", "at_index": 1, "duration_us": 1_000_000}])
+    state = _patch(
+        service,
+        state,
+        [{"op": "insert_asset_clip", "asset_id": "i1", "at_index": 1, "duration_us": 1_000_000}],
+    )
     state = _patch(service, state, [{"op": "set_clip_locked", "clip_id": first_id, "locked": True}])
     with pytest.raises(DomainError) as locked:
-        _patch(service, state, [{"op": "add_transition", "after_clip_id": first_id, "kind": "fade", "duration_us": 500_000}])
+        _patch(
+            service,
+            state,
+            [
+                {
+                    "op": "add_transition",
+                    "after_clip_id": first_id,
+                    "kind": "fade",
+                    "duration_us": 500_000,
+                }
+            ],
+        )
     assert locked.value.code == "TIMELINE_LOCKED"
 
 
-def test_remove_clip_cascades_fixed_transition_pair_and_split_remaps_outgoing(tmp_path: Path) -> None:
+def test_remove_clip_cascades_fixed_transition_pair_and_split_remaps_outgoing(
+    tmp_path: Path,
+) -> None:
     service, _ = _service(tmp_path)
     state = _create(service, {"kind": "full_asset", "asset_id": "v1"})
     first_id = state["current_revision"]["document"]["clips"][0]["clip_id"]
-    state = _patch(service, state, [{"op": "insert_asset_clip", "asset_id": "v2", "at_index": 1, "source_start_us": 0, "source_end_us": 2_000_000}])
+    state = _patch(
+        service,
+        state,
+        [
+            {
+                "op": "insert_asset_clip",
+                "asset_id": "v2",
+                "at_index": 1,
+                "source_start_us": 0,
+                "source_end_us": 2_000_000,
+            }
+        ],
+    )
     second_id = state["current_revision"]["document"]["clips"][1]["clip_id"]
 
-    state = _patch(service, state, [{"op": "add_transition", "after_clip_id": first_id, "kind": "fade", "duration_us": 500_000}])
-    state = _patch(service, state, [{"op": "split_clip", "clip_id": first_id, "source_time_us": 4_800_000}])
+    state = _patch(
+        service,
+        state,
+        [
+            {
+                "op": "add_transition",
+                "after_clip_id": first_id,
+                "kind": "fade",
+                "duration_us": 500_000,
+            }
+        ],
+    )
+    state = _patch(
+        service, state, [{"op": "split_clip", "clip_id": first_id, "source_time_us": 4_800_000}]
+    )
     right_id = next(
         clip["clip_id"] for clip in state["current_revision"]["document"]["clips"]
         if clip["clip_id"] != first_id and clip["asset_id"] == "v1"
@@ -1891,11 +2372,45 @@ def test_legacy_transition_without_identity_stays_dormant_and_never_rebinds(tmp_
     service, database = _service(tmp_path)
     state = _create(service, {"kind": "full_asset", "asset_id": "v1"})
     outgoing_id = state["current_revision"]["document"]["clips"][0]["clip_id"]
-    state = _patch(service, state, [{"op": "insert_asset_clip", "asset_id": "v2", "at_index": 1, "source_start_us": 0, "source_end_us": 2_000_000}])
+    state = _patch(
+        service,
+        state,
+        [
+            {
+                "op": "insert_asset_clip",
+                "asset_id": "v2",
+                "at_index": 1,
+                "source_start_us": 0,
+                "source_end_us": 2_000_000,
+            }
+        ],
+    )
     incoming_id = state["current_revision"]["document"]["clips"][1]["clip_id"]
-    state = _patch(service, state, [{"op": "add_transition", "after_clip_id": outgoing_id, "kind": "fade", "duration_us": 500_000}])
+    state = _patch(
+        service,
+        state,
+        [
+            {
+                "op": "add_transition",
+                "after_clip_id": outgoing_id,
+                "kind": "fade",
+                "duration_us": 500_000,
+            }
+        ],
+    )
     state = _patch(service, state, [{"op": "add_track", "kind": "video", "track_id": "V2"}])
-    state = _patch(service, state, [{"op": "position_clip", "clip_id": incoming_id, "track_id": "V2", "timeline_start_us": 6_000_000}])
+    state = _patch(
+        service,
+        state,
+        [
+            {
+                "op": "position_clip",
+                "clip_id": incoming_id,
+                "track_id": "V2",
+                "timeline_start_us": 6_000_000,
+            }
+        ],
+    )
     state = _patch(service, state, [{
         "op": "insert_asset_clip", "asset_id": "i1", "at_index": 1, "duration_us": 1_000_000,
         "track_id": "V1", "timeline_start_us": 5_000_000, "edit_mode": "overwrite",
@@ -1908,7 +2423,9 @@ def test_legacy_transition_without_identity_stays_dormant_and_never_rebinds(tmp_
     legacy = copy.deepcopy(state["current_revision"]["document"])
     legacy["transitions"][0].pop("incoming_clip_id")
     with database.connection() as db:
-        service._normalize_and_validate(db, legacy, previous_document=state["current_revision"]["document"])
+        service._normalize_and_validate(
+            db, legacy, previous_document=state["current_revision"]["document"]
+        )
     assert legacy["transitions"][0]["incoming_clip_id"] is None
 
 
@@ -1939,35 +2456,103 @@ def test_keyframes_set_clear_and_diff(tmp_path: Path) -> None:
     assert keyframes["position"]["frames"][1] == {"t_us": 1_000_000, "x": -0.25, "y": 0.3}
 
     # diff 记录 keyframes_changed（两次操作，相对 base）。
-    diff = service.compare_revisions("p1", base["timeline_revision_id"], state["current_revision"]["timeline_revision_id"])
+    diff = service.compare_revisions(
+        "p1", base["timeline_revision_id"], state["current_revision"]["timeline_revision_id"]
+    )
     assert sum(1 for c in diff["clip_changes"] if c["type"] == "keyframes_changed") == 1
 
     # 非法路径：坐标越界、时间乱序、超片段时长、字段错误、超帧数。
     with pytest.raises(DomainError):
-        _patch(service, state, [{"op": "set_clip_keyframes", "clip_id": clip_id, "property": "position",
-                                 "frames": [{"t_us": 0, "x": 0.8, "y": 0.0}]}])
+        _patch(
+            service,
+            state,
+            [
+                {
+                    "op": "set_clip_keyframes",
+                    "clip_id": clip_id,
+                    "property": "position",
+                    "frames": [{"t_us": 0, "x": 0.8, "y": 0.0}],
+                }
+            ],
+        )
     with pytest.raises(DomainError):
-        _patch(service, state, [{"op": "set_clip_keyframes", "clip_id": clip_id, "property": "opacity",
-                                 "frames": [{"t_us": 2_000_000, "v": 1.0}, {"t_us": 1_000_000, "v": 0.5}]}])
+        _patch(
+            service,
+            state,
+            [
+                {
+                    "op": "set_clip_keyframes",
+                    "clip_id": clip_id,
+                    "property": "opacity",
+                    "frames": [{"t_us": 2_000_000, "v": 1.0}, {"t_us": 1_000_000, "v": 0.5}],
+                }
+            ],
+        )
     with pytest.raises(DomainError):
-        _patch(service, state, [{"op": "set_clip_keyframes", "clip_id": clip_id, "property": "opacity",
-                                 "frames": [{"t_us": 9_000_000, "v": 1.0}]}])
+        _patch(
+            service,
+            state,
+            [
+                {
+                    "op": "set_clip_keyframes",
+                    "clip_id": clip_id,
+                    "property": "opacity",
+                    "frames": [{"t_us": 9_000_000, "v": 1.0}],
+                }
+            ],
+        )
     with pytest.raises(DomainError):
-        _patch(service, state, [{"op": "set_clip_keyframes", "clip_id": clip_id, "property": "opacity",
-                                 "frames": [{"t_us": 0, "v": 1.0, "x": 0.1}]}])
+        _patch(
+            service,
+            state,
+            [
+                {
+                    "op": "set_clip_keyframes",
+                    "clip_id": clip_id,
+                    "property": "opacity",
+                    "frames": [{"t_us": 0, "v": 1.0, "x": 0.1}],
+                }
+            ],
+        )
     with pytest.raises(DomainError):
-        _patch(service, state, [{"op": "set_clip_keyframes", "clip_id": clip_id, "property": "opacity",
-                                 "frames": [{"t_us": i * 10_000, "v": 0.5} for i in range(40)]}])
+        _patch(
+            service,
+            state,
+            [
+                {
+                    "op": "set_clip_keyframes",
+                    "clip_id": clip_id,
+                    "property": "opacity",
+                    "frames": [{"t_us": i * 10_000, "v": 0.5} for i in range(40)],
+                }
+            ],
+        )
     with pytest.raises(DomainError):
-        _patch(service, state, [{"op": "set_clip_keyframes", "clip_id": clip_id, "property": "scale",
-                                 "frames": [{"t_us": 0, "v": 9.0}]}])
+        _patch(
+            service,
+            state,
+            [
+                {
+                    "op": "set_clip_keyframes",
+                    "clip_id": clip_id,
+                    "property": "scale",
+                    "frames": [{"t_us": 0, "v": 9.0}],
+                }
+            ],
+        )
 
     # 清除存在的属性；清除不存在的属性被拒。
-    state = _patch(service, state, [{"op": "clear_clip_keyframes", "clip_id": clip_id, "property": "opacity"}])
+    state = _patch(
+        service, state, [{"op": "clear_clip_keyframes", "clip_id": clip_id, "property": "opacity"}]
+    )
     assert "opacity" not in state["current_revision"]["document"]["clips"][0]["keyframes"]
     assert "position" in state["current_revision"]["document"]["clips"][0]["keyframes"]
     with pytest.raises(DomainError):
-        _patch(service, state, [{"op": "clear_clip_keyframes", "clip_id": clip_id, "property": "opacity"}])
+        _patch(
+            service,
+            state,
+            [{"op": "clear_clip_keyframes", "clip_id": clip_id, "property": "opacity"}],
+        )
 
 
 def test_transform_set_clear_and_diff(tmp_path: Path) -> None:
@@ -1995,11 +2580,15 @@ def test_transform_set_clear_and_diff(tmp_path: Path) -> None:
     assert transform == {"scale": 0.6}
 
     # diff 记录 transform_changed（相对 base，一次覆盖）。
-    diff = service.compare_revisions("p1", base["timeline_revision_id"], state["current_revision"]["timeline_revision_id"])
+    diff = service.compare_revisions(
+        "p1", base["timeline_revision_id"], state["current_revision"]["timeline_revision_id"]
+    )
     assert sum(1 for c in diff["clip_changes"] if c["type"] == "transform_changed") == 1
 
     # 空 transform = 清除字段（回到缺省）。
-    state = _patch(service, state, [{"op": "set_clip_transform", "clip_id": clip_id, "transform": {}}])
+    state = _patch(
+        service, state, [{"op": "set_clip_transform", "clip_id": clip_id, "transform": {}}]
+    )
     assert "transform" not in state["current_revision"]["document"]["clips"][0]
 
     # 非法路径：越界值 / 字段不合法。
@@ -2013,7 +2602,9 @@ def test_transform_set_clear_and_diff(tmp_path: Path) -> None:
         {"unknown": 1.0},
     ):
         with pytest.raises(DomainError):
-            _patch(service, state, [{"op": "set_clip_transform", "clip_id": clip_id, "transform": bad}])
+            _patch(
+                service, state, [{"op": "set_clip_transform", "clip_id": clip_id, "transform": bad}]
+            )
 
 
 def test_mask_set_clear_and_diff(tmp_path: Path) -> None:
@@ -2024,20 +2615,47 @@ def test_mask_set_clear_and_diff(tmp_path: Path) -> None:
 
     # 设置椭圆蒙版。
     state = _patch(
-        service, state,
-        [{"op": "set_clip_mask", "clip_id": clip_id,
-          "mask": {"kind": "ellipse", "x": 0.5, "y": 0.5, "width": 0.6, "height": 0.8, "feather": 0.1, "rotation": 0.0, "invert": False}}],
+        service,
+        state,
+        [
+            {
+                "op": "set_clip_mask",
+                "clip_id": clip_id,
+                "mask": {
+                    "kind": "ellipse",
+                    "x": 0.5,
+                    "y": 0.5,
+                    "width": 0.6,
+                    "height": 0.8,
+                    "feather": 0.1,
+                    "rotation": 0.0,
+                    "invert": False,
+                },
+            }
+        ],
     )
     mask = state["current_revision"]["document"]["clips"][0]["mask"]
     assert mask["kind"] == "ellipse" and mask["width"] == 0.6 and mask["feather"] == 0.1
 
     # 线性蒙版 + 反选。
-    state = _patch(service, state, [{"op": "set_clip_mask", "clip_id": clip_id, "mask": {"kind": "linear", "rotation": 90.0, "invert": True}}])
+    state = _patch(
+        service,
+        state,
+        [
+            {
+                "op": "set_clip_mask",
+                "clip_id": clip_id,
+                "mask": {"kind": "linear", "rotation": 90.0, "invert": True},
+            }
+        ],
+    )
     mask = state["current_revision"]["document"]["clips"][0]["mask"]
     assert mask == {"kind": "linear", "rotation": 90.0, "invert": True}
 
     # diff 记录 mask_changed（相对 base）。
-    diff = service.compare_revisions("p1", base["timeline_revision_id"], state["current_revision"]["timeline_revision_id"])
+    diff = service.compare_revisions(
+        "p1", base["timeline_revision_id"], state["current_revision"]["timeline_revision_id"]
+    )
     assert sum(1 for c in diff["clip_changes"] if c["type"] == "mask_changed") == 1
 
     # 空 mask = 清除字段（回到无蒙版）。
@@ -2066,18 +2684,39 @@ def test_keying_set_clear_and_diff(tmp_path: Path) -> None:
     base = state["current_revision"]
 
     # 设置绿幕抠像。
-    state = _patch(service, state, [{"op": "set_clip_keying", "clip_id": clip_id,
-                                     "keying": {"color": "00FF00", "similarity": 0.4, "blend": 0.1, "invert": False}}])
+    state = _patch(
+        service,
+        state,
+        [
+            {
+                "op": "set_clip_keying",
+                "clip_id": clip_id,
+                "keying": {"color": "00FF00", "similarity": 0.4, "blend": 0.1, "invert": False},
+            }
+        ],
+    )
     keying = state["current_revision"]["document"]["clips"][0]["keying"]
     assert keying == {"color": "00FF00", "similarity": 0.4, "blend": 0.1, "invert": False}
 
     # 部分更新 + 反选（整块替换，语义同 set_clip_mask）。
-    state = _patch(service, state, [{"op": "set_clip_keying", "clip_id": clip_id, "keying": {"similarity": 0.2, "invert": True}}])
+    state = _patch(
+        service,
+        state,
+        [
+            {
+                "op": "set_clip_keying",
+                "clip_id": clip_id,
+                "keying": {"similarity": 0.2, "invert": True},
+            }
+        ],
+    )
     keying = state["current_revision"]["document"]["clips"][0]["keying"]
     assert keying == {"similarity": 0.2, "invert": True}
 
     # diff 记录 keying_changed（相对 base）。
-    diff = service.compare_revisions("p1", base["timeline_revision_id"], state["current_revision"]["timeline_revision_id"])
+    diff = service.compare_revisions(
+        "p1", base["timeline_revision_id"], state["current_revision"]["timeline_revision_id"]
+    )
     assert sum(1 for c in diff["clip_changes"] if c["type"] == "keying_changed") == 1
 
     # 空 keying = 清除字段。
@@ -2114,7 +2753,9 @@ def test_keyframes_remap_on_speed_and_split_partition(tmp_path: Path) -> None:
     assert frames == [{"t_us": 0, "v": 1.0}, {"t_us": 8_000_000, "v": 2.0}]
 
     # 拆分（源 2s 处 → 时间线 4s 处）：关键帧切分归两侧。
-    state = _patch(service, state, [{"op": "split_clip", "clip_id": clip_id, "source_time_us": 2_000_000}])
+    state = _patch(
+        service, state, [{"op": "split_clip", "clip_id": clip_id, "source_time_us": 2_000_000}]
+    )
     clips = state["current_revision"]["document"]["clips"]
     left_frames = clips[0]["keyframes"]["scale"]["frames"]
     right_frames = clips[1]["keyframes"]["scale"]["frames"]
@@ -2123,10 +2764,22 @@ def test_keyframes_remap_on_speed_and_split_partition(tmp_path: Path) -> None:
 
     # 拆分点之前无帧、之后全在右侧：整属性移到右段（右段时间轴 4s，帧设在 3s 处）。
     right_id = clips[1]["clip_id"]
-    state = _patch(service, state, [{"op": "set_clip_keyframes", "clip_id": right_id, "property": "opacity",
-                                     "frames": [{"t_us": 3_000_000, "v": 0.3}]}])
+    state = _patch(
+        service,
+        state,
+        [
+            {
+                "op": "set_clip_keyframes",
+                "clip_id": right_id,
+                "property": "opacity",
+                "frames": [{"t_us": 3_000_000, "v": 0.3}],
+            }
+        ],
+    )
     # 再拆右段（源 3s 处 → 叧段时间线 2s 处）：opacity 帧在拆分点之后，整属性归新右段。
-    state = _patch(service, state, [{"op": "split_clip", "clip_id": right_id, "source_time_us": 3_000_000}])
+    state = _patch(
+        service, state, [{"op": "split_clip", "clip_id": right_id, "source_time_us": 3_000_000}]
+    )
     clips = state["current_revision"]["document"]["clips"]
     assert "keyframes" not in clips[1]
     assert clips[2]["keyframes"]["opacity"]["frames"] == [{"t_us": 1_000_000, "v": 0.3}]
@@ -2138,8 +2791,18 @@ def test_keyframes_locked_clip_rejected(tmp_path: Path) -> None:
     clip_id = state["current_revision"]["document"]["clips"][0]["clip_id"]
     state = _patch(service, state, [{"op": "set_clip_locked", "clip_id": clip_id, "locked": True}])
     with pytest.raises(DomainError) as locked:
-        _patch(service, state, [{"op": "set_clip_keyframes", "clip_id": clip_id, "property": "opacity",
-                                 "frames": [{"t_us": 0, "v": 1.0}]}])
+        _patch(
+            service,
+            state,
+            [
+                {
+                    "op": "set_clip_keyframes",
+                    "clip_id": clip_id,
+                    "property": "opacity",
+                    "frames": [{"t_us": 0, "v": 1.0}],
+                }
+            ],
+        )
     assert locked.value.code == "TIMELINE_LOCKED"
 
 
@@ -2179,7 +2842,9 @@ def test_caption_style_set_merge_clear_and_diff(tmp_path: Path) -> None:
     assert override == {"font_size": 96, "primary_color": "&H0000FFFF", "outline": 6}
 
     # diff 记录 style_changed（相对 base 一次计数——caption_changes 按字幕聚合）。
-    diff = service.compare_revisions("p1", base["timeline_revision_id"], state["current_revision"]["timeline_revision_id"])
+    diff = service.compare_revisions(
+        "p1", base["timeline_revision_id"], state["current_revision"]["timeline_revision_id"]
+    )
     assert any(c["type"] == "style_changed" for c in diff["caption_changes"])
 
     # 非法路径：字段越界、颜色格式、对齐值、坐标越界、未知字段。
@@ -2197,7 +2862,11 @@ def test_caption_style_set_merge_clear_and_diff(tmp_path: Path) -> None:
         {"unknown_field": 1},
     ):
         with pytest.raises(DomainError):
-            _patch(service, state, [{"op": "set_caption_style", "caption_id": caption_id, "style": bad_style}])
+            _patch(
+                service,
+                state,
+                [{"op": "set_caption_style", "caption_id": caption_id, "style": bad_style}],
+            )
 
     # 清除；清除不存在覆盖被拒。
     state = _patch(service, state, [{"op": "clear_caption_style", "caption_id": caption_id}])
@@ -2249,7 +2918,12 @@ def test_as_audio_rejects_silent_video_and_audio_kind(tmp_path: Path) -> None:
 
 
 def test_shared_openfilm_transition_projection_fixture() -> None:
-    fixture_path = Path(__file__).resolve().parents[4] / "tests" / "fixtures" / "openfilm_transition_projection.json"
+    fixture_path = (
+        Path(__file__).resolve().parents[4]
+        / "tests"
+        / "fixtures"
+        / "openfilm_transition_projection.json"
+    )
     fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
     cases = fixture["cases"]
     for name in (
@@ -2268,7 +2942,10 @@ def test_shared_openfilm_transition_projection_fixture() -> None:
         assert actual == case["expected_active_transitions"], name
     stale = cases["stale_compatibility"]
     assert _project_active_transitions(stale["before_document"]) == []
-    assert _project_active_transitions(stale["after_document"]) == stale["expected_after_active_transitions"]
+    assert (
+        _project_active_transitions(stale["after_document"])
+        == stale["expected_after_active_transitions"]
+    )
 
 
 def test_legacy_document_reader_normalizes_missing_incoming_clip_id_to_null(tmp_path: Path) -> None:
@@ -2276,7 +2953,11 @@ def test_legacy_document_reader_normalizes_missing_incoming_clip_id_to_null(tmp_
     state = _create(service, {"kind": "full_asset", "asset_id": "v1"})
     c1 = state["current_revision"]["document"]["clips"][0]["clip_id"]
     state = _patch(service, state, [{"op": "insert_asset_clip", "asset_id": "v2", "at_index": 1}])
-    state = _patch(service, state, [{"op": "add_transition", "after_clip_id": c1, "kind": "fade", "duration_us": 500_000}])
+    state = _patch(
+        service,
+        state,
+        [{"op": "add_transition", "after_clip_id": c1, "kind": "fade", "duration_us": 500_000}],
+    )
     rev = state["current_revision"]
     stripped_doc = copy.deepcopy(rev["document"])
     stripped_doc["transitions"][0].pop("incoming_clip_id")
@@ -2289,7 +2970,8 @@ def test_legacy_document_reader_normalizes_missing_incoming_clip_id_to_null(tmp_
                 (raw, rev["timeline_revision_id"]),
             )
             db.execute(
-                "INSERT INTO timeline_drafts(project_id,base_revision_id,document_json,updated_at) VALUES (?,?,?,?)",
+                "INSERT INTO timeline_drafts(project_id,base_revision_id,document_json,"
+                "updated_at) VALUES (?,?,?,?)",
                 ("p1", rev["timeline_revision_id"], raw, "now"),
             )
         finally:
@@ -2304,23 +2986,61 @@ def test_legacy_document_reader_normalizes_missing_incoming_clip_id_to_null(tmp_
     assert loaded["active_transitions"] == []
 
 
-def test_split_inside_active_dissolve_clamps_fades_and_goes_dormant_without_error(tmp_path: Path) -> None:
+def test_split_inside_active_dissolve_clamps_fades_and_goes_dormant_without_error(
+    tmp_path: Path,
+) -> None:
     service, _ = _service(tmp_path)
     state = service.create("p1", {
         "schema_version": 1, "source": {"kind": "empty"},
         "default_layout": "fit", "caption_preset_id": "default-bottom",
     })
-    state = _patch(service, state, [
-        {"op": "add_track", "kind": "video", "track_id": "V2"},
-        {"op": "insert_asset_clip", "asset_id": "v1", "at_index": 0, "track_id": "V2", "source_start_us": 0, "source_end_us": 3_000_000},
-        {"op": "insert_asset_clip", "asset_id": "v1", "at_index": 0, "track_id": "V1", "source_start_us": 0, "source_end_us": 3_000_000, "timeline_start_us": 2_000_000, "edit_mode": "overwrite"},
-    ])
-    v2_clip = next(c for c in state["current_revision"]["document"]["clips"] if c["track_id"] == "V2")
-    v1_clip = next(c for c in state["current_revision"]["document"]["clips"] if c["track_id"] == "V1")
-    state = _patch(service, state, [
-        {"op": "set_clip_transition_facts", "clip_id": v2_clip["clip_id"], "picture_fade_out_us": 1_000_000},
-        {"op": "set_clip_transition_facts", "clip_id": v1_clip["clip_id"], "picture_fade_in_us": 1_000_000},
-    ])
+    state = _patch(
+        service,
+        state,
+        [
+            {"op": "add_track", "kind": "video", "track_id": "V2"},
+            {
+                "op": "insert_asset_clip",
+                "asset_id": "v1",
+                "at_index": 0,
+                "track_id": "V2",
+                "source_start_us": 0,
+                "source_end_us": 3_000_000,
+            },
+            {
+                "op": "insert_asset_clip",
+                "asset_id": "v1",
+                "at_index": 0,
+                "track_id": "V1",
+                "source_start_us": 0,
+                "source_end_us": 3_000_000,
+                "timeline_start_us": 2_000_000,
+                "edit_mode": "overwrite",
+            },
+        ],
+    )
+    v2_clip = next(
+        c for c in state["current_revision"]["document"]["clips"] if c["track_id"] == "V2"
+    )
+    v1_clip = next(
+        c for c in state["current_revision"]["document"]["clips"] if c["track_id"] == "V1"
+    )
+    state = _patch(
+        service,
+        state,
+        [
+            {
+                "op": "set_clip_transition_facts",
+                "clip_id": v2_clip["clip_id"],
+                "picture_fade_out_us": 1_000_000,
+            },
+            {
+                "op": "set_clip_transition_facts",
+                "clip_id": v1_clip["clip_id"],
+                "picture_fade_in_us": 1_000_000,
+            },
+        ],
+    )
     assert len(state["active_transitions"]) == 1
     assert state["active_transitions"][0]["kind"] == "dissolve"
     state = _patch(service, state, [{
@@ -2340,14 +3060,25 @@ def test_split_inside_active_dissolve_clamps_fades_and_goes_dormant_without_erro
     assert "picture_fade_in_us" not in clips_by_track_start[("V1", 2_500_000)]
 
 
-def test_overwrite_track_range_preserves_right_transition_facts_and_remaps_middle_split(tmp_path: Path) -> None:
+def test_overwrite_track_range_preserves_right_transition_facts_and_remaps_middle_split(
+    tmp_path: Path,
+) -> None:
     service, _ = _service(tmp_path)
     state = _create(service, {"kind": "full_asset", "asset_id": "v1"})
     c1 = state["current_revision"]["document"]["clips"][0]["clip_id"]
-    state = _patch(service, state, [
-        {"op": "insert_asset_clip", "asset_id": "i1", "at_index": 1, "duration_us": 1_000_000},
-        {"op": "set_clip_transition_facts", "clip_id": c1, "picture_fade_in_us": 1_000_000, "picture_fade_out_us": 1_000_000},
-    ])
+    state = _patch(
+        service,
+        state,
+        [
+            {"op": "insert_asset_clip", "asset_id": "i1", "at_index": 1, "duration_us": 1_000_000},
+            {
+                "op": "set_clip_transition_facts",
+                "clip_id": c1,
+                "picture_fade_in_us": 1_000_000,
+                "picture_fade_out_us": 1_000_000,
+            },
+        ],
+    )
     state = _patch(service, state, [
         {"op": "add_transition", "after_clip_id": c1, "kind": "fade", "duration_us": 400_000},
     ])
@@ -2361,16 +3092,24 @@ def test_overwrite_track_range_preserves_right_transition_facts_and_remaps_middl
     assert "picture_fade_in_us" not in rem
     assert rem["picture_fade_out_us"] == 1_000_000
 
-    # Overwrite middle [2..3s] -> splits into left [1..2s] and right [3..5s], remapping anchor to right.
+    # Overwrite middle [2..3s] -> splits into left [1..2s] and right [3..5s], remapping
+    # anchor to right.
     state = _patch(service, state, [{
         "op": "insert_asset_clip", "asset_id": "i1", "at_index": 1, "duration_us": 1_000_000,
         "track_id": "V1", "timeline_start_us": 2_000_000, "edit_mode": "overwrite",
     }])
     left_v1 = next(c for c in state["current_revision"]["document"]["clips"] if c["clip_id"] == c1)
-    right_v1 = next(c for c in state["current_revision"]["document"]["clips"] if c["track_id"] == "V1" and c["timeline_start_us"] == 3_000_000)
+    right_v1 = next(
+        c
+        for c in state["current_revision"]["document"]["clips"]
+        if c["track_id"] == "V1" and c["timeline_start_us"] == 3_000_000
+    )
     assert "picture_fade_out_us" not in left_v1
     assert right_v1["picture_fade_out_us"] == 1_000_000
-    assert state["current_revision"]["document"]["transitions"][0]["after_clip_id"] == right_v1["clip_id"]
+    assert (
+        state["current_revision"]["document"]["transitions"][0]["after_clip_id"]
+        == right_v1["clip_id"]
+    )
 
 
 def test_duplicate_and_shorten_transition_facts_reproject_cleanly(tmp_path: Path) -> None:
@@ -2379,34 +3118,87 @@ def test_duplicate_and_shorten_transition_facts_reproject_cleanly(tmp_path: Path
         "schema_version": 1, "source": {"kind": "empty"},
         "default_layout": "fit", "caption_preset_id": "default-bottom",
     })
-    state = _patch(service, state, [
-        {"op": "add_track", "kind": "video", "track_id": "V2"},
-        {"op": "insert_asset_clip", "asset_id": "v1", "at_index": 0, "track_id": "V1", "source_start_us": 0, "source_end_us": 2_000_000},
-        {"op": "insert_asset_clip", "asset_id": "v2", "at_index": 0, "track_id": "V2", "timeline_start_us": 1_500_000, "edit_mode": "overwrite"},
-    ])
-    c1 = next(c for c in state["current_revision"]["document"]["clips"] if c["track_id"] == "V1")["clip_id"]
-    c2 = next(c for c in state["current_revision"]["document"]["clips"] if c["track_id"] == "V2")["clip_id"]
-    state = _patch(service, state, [
-        {"op": "set_clip_transition_facts", "clip_id": c1, "picture_fade_in_us": 800_000, "picture_fade_out_us": 500_000},
-        {"op": "set_clip_transition_facts", "clip_id": c2, "picture_fade_in_us": 500_000},
-    ])
+    state = _patch(
+        service,
+        state,
+        [
+            {"op": "add_track", "kind": "video", "track_id": "V2"},
+            {
+                "op": "insert_asset_clip",
+                "asset_id": "v1",
+                "at_index": 0,
+                "track_id": "V1",
+                "source_start_us": 0,
+                "source_end_us": 2_000_000,
+            },
+            {
+                "op": "insert_asset_clip",
+                "asset_id": "v2",
+                "at_index": 0,
+                "track_id": "V2",
+                "timeline_start_us": 1_500_000,
+                "edit_mode": "overwrite",
+            },
+        ],
+    )
+    c1 = next(c for c in state["current_revision"]["document"]["clips"] if c["track_id"] == "V1")[
+        "clip_id"
+    ]
+    c2 = next(c for c in state["current_revision"]["document"]["clips"] if c["track_id"] == "V2")[
+        "clip_id"
+    ]
+    state = _patch(
+        service,
+        state,
+        [
+            {
+                "op": "set_clip_transition_facts",
+                "clip_id": c1,
+                "picture_fade_in_us": 800_000,
+                "picture_fade_out_us": 500_000,
+            },
+            {"op": "set_clip_transition_facts", "clip_id": c2, "picture_fade_in_us": 500_000},
+        ],
+    )
     assert len(state["active_transitions"]) == 1
 
-    # Duplicate projected pair elsewhere; facts project a second active dissolve on the cloned layout.
-    state = _patch(service, state, [{
-        "op": "duplicate_timeline_items",
-        "copies": [
-            {"item_kind": "clip", "source_id": c1, "copy_id": "clip_copy1", "track_id": "V1", "timeline_start_us": 5_000_000},
-            {"item_kind": "clip", "source_id": c2, "copy_id": "clip_copy2", "track_id": "V2", "timeline_start_us": 6_500_000},
+    # Duplicate projected pair elsewhere; facts project a second active dissolve on the
+    # cloned layout.
+    state = _patch(
+        service,
+        state,
+        [
+            {
+                "op": "duplicate_timeline_items",
+                "copies": [
+                    {
+                        "item_kind": "clip",
+                        "source_id": c1,
+                        "copy_id": "clip_copy1",
+                        "track_id": "V1",
+                        "timeline_start_us": 5_000_000,
+                    },
+                    {
+                        "item_kind": "clip",
+                        "source_id": c2,
+                        "copy_id": "clip_copy2",
+                        "track_id": "V2",
+                        "timeline_start_us": 6_500_000,
+                    },
+                ],
+            }
         ],
-    }])
+    )
     assert len(state["active_transitions"]) == 2
 
-    # Shortening clip_copy1 via set_speed (2x -> 1_000_000 duration) and trim_clip (to 500_000) clamps fades cleanly.
+    # Shortening clip_copy1 via set_speed (2x -> 1_000_000 duration) and trim_clip (to
+    # 500_000) clamps fades cleanly.
     state = _patch(service, state, [
         {"op": "set_speed", "clip_id": "clip_copy1", "speed_milli": 2000, "ripple": False},
     ])
-    shortened = next(c for c in state["current_revision"]["document"]["clips"] if c["clip_id"] == "clip_copy1")
+    shortened = next(
+        c for c in state["current_revision"]["document"]["clips"] if c["clip_id"] == "clip_copy1"
+    )
     assert shortened["picture_fade_in_us"] + shortened["picture_fade_out_us"] <= 1_000_000
 
     state = _patch(service, state, [

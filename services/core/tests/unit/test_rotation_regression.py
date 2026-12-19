@@ -215,13 +215,23 @@ class TestProjectPreviewIrVerticalFillsCanvas:
             ],
             "active_transitions": [],
             "compatibility_transitions": [],
-            "captions": {"format": "ass", "preset_version": 1, "font_bundle_version": 1, "items": []},
+            "captions": {
+                "format": "ass",
+                "preset_version": 1,
+                "font_bundle_version": 1,
+                "items": [],
+            },
             "transitions": [],
         }
         probes = {
             "a0": {
                 "video_streams": [
-                    {"width": 3840, "height": 2160, "sample_aspect_ratio": "1:1", "rotation": rotation}
+                    {
+                        "width": 3840,
+                        "height": 2160,
+                        "sample_aspect_ratio": "1:1",
+                        "rotation": rotation,
+                    }
                 ],
                 "audio_streams": [],
             }
@@ -259,7 +269,12 @@ class TestFfmpegPipOverlayUsesDisplayOrientation:
                 "layout": "fit", "audio_enabled": False, "gain_db": 0.0,
             })
             paths.append(Path("base.mp4"))
-            probes.append({"video_streams": [{"width": 540, "height": 960, "sample_aspect_ratio": "1:1"}], "audio_streams": []})
+            probes.append(
+                {
+                    "video_streams": [{"width": 540, "height": 960, "sample_aspect_ratio": "1:1"}],
+                    "audio_streams": [],
+                }
+            )
         segments.append({
             "clip_id": "target", "track_id": "V2" if on_v2 else "V1", "track_index": 0,
             "asset_kind": "video", "source_start_us": 0, "source_end_us": 1_000_000,
@@ -268,10 +283,19 @@ class TestFfmpegPipOverlayUsesDisplayOrientation:
             "transform": {"x": 0.5, "y": 0.5, "scale": 1.0},
         })
         paths.append(Path("portrait.mp4"))
-        probes.append({
-            "video_streams": [{"width": 3840, "height": 2160, "sample_aspect_ratio": "1:1", "rotation": rotation}],
-            "audio_streams": [],
-        })
+        probes.append(
+            {
+                "video_streams": [
+                    {
+                        "width": 3840,
+                        "height": 2160,
+                        "sample_aspect_ratio": "1:1",
+                        "rotation": rotation,
+                    }
+                ],
+                "audio_streams": [],
+            }
+        )
         plan = {
             "segments": segments,
             "captions": {"items": []},

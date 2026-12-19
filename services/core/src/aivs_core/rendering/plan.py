@@ -4,8 +4,8 @@ import hashlib
 import sqlite3
 from typing import Any
 
-from ..performance import measured
 from ..database import Database, json_dumps, json_loads
+from ..performance import measured
 from ..projects import DomainError
 from ..renditions.presets import canonical_sha256
 from ..renditions.reframe import crop_window, display_geometry

@@ -390,7 +390,9 @@ class RenderCoordinator:
             if key not in self.preview_probe_cache:
                 # 异步解析：同步 resolve 含全文件 SHA-256，在事件循环上逐个执行
                 # 会堵死 accept（100 素材投影实测）；线程池版本语义不变。
-                path = Path((await self.projects.resolve_asset_path_async(item["asset_id"]))["path"])
+                path = Path(
+                    (await self.projects.resolve_asset_path_async(item["asset_id"]))["path"]
+                )
                 # A07：经会话缓存的 probe（键含 fingerprint+stat+build）；
                 # 同素材跨 revision 的 IR 重建复用同一次探测结果。
                 self.preview_probe_cache[key] = await self._probe(
@@ -1037,8 +1039,13 @@ class RenderService:
         if frame_rate not in (24, 25, 30, 60):
             raise DomainError("EXPORT_FRAME_RATE_INVALID", "导出帧率不合法")
         plan = await _compile_off_loop(
-            self.compiler, project_id, timeline_revision_id, "final_export", output_ratio=output_ratio,
-            resolution=resolution, frame_rate=frame_rate,
+            self.compiler,
+            project_id,
+            timeline_revision_id,
+            "final_export",
+            output_ratio=output_ratio,
+            resolution=resolution,
+            frame_rate=frame_rate,
         )
         encoder, fallback = await self.encoders.choose(encoder_mode)
         toolchain = await self._toolchain(encoder, fallback)
@@ -1312,7 +1319,9 @@ class RenderService:
                     (row["artifact_id"], row["artifact_id"]),
                 ).fetchone() is None
                 if orphan:
-                    db.execute("DELETE FROM render_artifacts WHERE artifact_id=?", (row["artifact_id"],))
+                    db.execute(
+                        "DELETE FROM render_artifacts WHERE artifact_id=?", (row["artifact_id"],)
+                    )
                     db.execute("DELETE FROM artifacts WHERE id=?", (row["artifact_id"],))
                 db.execute("COMMIT")
             except Exception:

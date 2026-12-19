@@ -9,7 +9,9 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -21,7 +23,7 @@ from aivs_core.media.speaker_service import SPEAKER_ALGORITHM_VERSION
 
 
 @pytest.fixture()
-def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     monkeypatch.setenv("AIVS_ADMIN_TOKEN", "admin-speaker")
     settings = Settings(
         data_dir=tmp_path,
@@ -29,8 +31,10 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
         ffmpeg=Path("missing"),
         ffprobe=Path("missing"),
     )
-    application = TestClient(create_app(settings))
-    with application:
+    app = create_app(settings)
+    # 保留真实入队事务，避免本实例的后台循环在读库断言前领取任务。
+    monkeypatch.setattr(app.state.core.jobs, "start", AsyncMock(return_value=None))
+    with TestClient(app) as application:
         yield application
 
 

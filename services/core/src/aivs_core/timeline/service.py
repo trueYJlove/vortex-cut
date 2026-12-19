@@ -1,43 +1,42 @@
 from __future__ import annotations
 
-from ..database import Database
-from ..database import json_dumps
-from ..database import json_loads
-from ..database import utc_now
-from ..errors import DomainError
-from ..ids import new_id
-from .schema import AI_PATCH_OPERATIONS
-from .schema import AUDIO_TRACK_ID
-from .schema import CAPTION_PRESETS
-from .schema import CAPTION_TRACK_ID
-from .schema import LAYOUTS
-from .schema import MAIN_TRACK_ID
-from .validators import _cursor
-from .validators import _document_references_asset
-from .validators import _drop_empty_link_groups
-from .validators import _empty_track
-from .validators import _enum
-from .validators import _exact_keys
-from .validators import _identifier
-from .validators import _mapping
-from .validators import _normalize_legacy_transition_identities
-from .validators import _patch_failure
-from .validators import _patch_failure_field
-from .validators import _patch_failure_reason
-from .validators import _project_active_transitions
-from .validators import _summary
-from typing import Any
 import copy
 import hashlib
 import sqlite3
-from .ops_caption import TimelineOpsCaptionOperations
-from .ops_clip import TimelineOpsClipOperations
-from .ops_track import TimelineOpsTrackOperations
-from .validators import TimelineValidationMixin
+from typing import Any
+
+from ..database import Database, json_dumps, json_loads, utc_now
+from ..errors import DomainError
+from ..ids import new_id
 from .diff import TimelineDiffMixin
+from .ops_clip import TimelineOpsClipOperations
+from .schema import (
+    AI_PATCH_OPERATIONS,
+    AUDIO_TRACK_ID,
+    CAPTION_PRESETS,
+    CAPTION_TRACK_ID,
+    LAYOUTS,
+    MAIN_TRACK_ID,
+)
+from .validators import (
+    _cursor,
+    _document_references_asset,
+    _drop_empty_link_groups,
+    _empty_track,
+    _enum,
+    _exact_keys,
+    _identifier,
+    _mapping,
+    _normalize_legacy_transition_identities,
+    _patch_failure,
+    _patch_failure_field,
+    _patch_failure_reason,
+    _project_active_transitions,
+    _summary,
+)
 
 
-class _TimelineServiceCore:
+class _TimelineServiceCore(TimelineOpsClipOperations):
     def __init__(self, db: Database, *, font_families: list[str] | None = None) -> None:
         self.db = db
         # 字幕字体族白名单（多字体）：None = 跳过 font_name 白名单校验
@@ -373,7 +372,8 @@ class _TimelineServiceCore:
                 self._normalize_and_validate(db, document)
                 now = utc_now()
                 db.execute(
-                    "INSERT INTO timeline_drafts(project_id,base_revision_id,document_json,updated_at) "
+                    "INSERT INTO timeline_drafts(project_id,base_revision_id,document_json,"
+                    "updated_at) "
                     "VALUES (?,?,?,?) ON CONFLICT(project_id) DO UPDATE SET "
                     "base_revision_id=excluded.base_revision_id,document_json=excluded.document_json,"
                     "updated_at=excluded.updated_at",
@@ -643,7 +643,7 @@ class _TimelineServiceCore:
         }
 
 
-class TimelineService(_TimelineServiceCore, TimelineOpsClipOperations, TimelineOpsCaptionOperations, TimelineOpsTrackOperations, TimelineValidationMixin, TimelineDiffMixin):
+class TimelineService(_TimelineServiceCore, TimelineDiffMixin):
     """Stable public facade composed from domain-focused timeline operations."""
 
     pass

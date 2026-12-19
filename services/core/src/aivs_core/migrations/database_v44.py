@@ -23,7 +23,8 @@ ALTER TABLE derived_media_cache RENAME TO derived_media_cache_v44_old;
 CREATE TABLE derived_media_cache (
   cache_key TEXT PRIMARY KEY CHECK(cache_key GLOB 'sha256:*'),
   asset_fingerprint TEXT NOT NULL CHECK(asset_fingerprint GLOB 'sha256:*'),
-  kind TEXT NOT NULL CHECK(kind IN ('video_proxy','waveform','audio_pcm_chunk','reverse_chunk','filmstrip')),
+  kind TEXT NOT NULL CHECK(kind IN ('video_proxy','waveform','audio_pcm_chunk','reverse_chunk',\
+'filmstrip')),
   params_json TEXT NOT NULL,
   schema_version INTEGER NOT NULL CHECK(schema_version >= 1),
   toolchain_fingerprint TEXT NOT NULL,

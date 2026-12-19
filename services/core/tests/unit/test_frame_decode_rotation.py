@@ -158,7 +158,9 @@ def _probe_normalized(path: Path) -> dict:
     return normalize_probe(json.loads(proc.stdout), path)
 
 
-def _render_portrait_and_sample(tmp_path: Path, name: str, src: Path, probe: dict, *, on_v2: bool) -> bytes:
+def _render_portrait_and_sample(
+    tmp_path: Path, name: str, src: Path, probe: dict, *, on_v2: bool
+) -> bytes:
     out = tmp_path / f"{name}.mp4"
     segments = [
         {

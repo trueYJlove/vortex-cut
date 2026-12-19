@@ -10,10 +10,8 @@
 from __future__ import annotations
 
 import socket
-from unittest import mock
 
 import numpy as np
-import pytest
 
 from aivs_core.media.semantic import aggregate_embeddings, cosine_rank, l2_normalize
 

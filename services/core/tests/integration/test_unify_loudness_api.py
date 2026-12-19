@@ -190,7 +190,9 @@ def test_apply_actually_writes_gain_db_into_document(client: TestClient, tmp_pat
     # 生效响度都≈目标（±容差）——这是「一键统一音量」的实质。
     by_clip = {item["clip_id"]: item for item in proposal["rationale"]["clips"]}
     for clip_id in (quiet["clip_id"], loud["clip_id"]):
-        assert by_clip[clip_id]["effective_lufs"] + by_clip[clip_id]["delta_db"] == pytest.approx(-16.0, abs=0.01)
+        assert by_clip[clip_id]["effective_lufs"] + by_clip[clip_id]["delta_db"] == pytest.approx(
+            -16.0, abs=0.01
+        )
 
 
 def test_replanning_after_apply_is_noop(client: TestClient, tmp_path: Path) -> None:

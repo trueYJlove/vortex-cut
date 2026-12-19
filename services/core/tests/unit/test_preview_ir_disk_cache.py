@@ -12,11 +12,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import time
 from pathlib import Path
-
-import pytest
 
 from aivs_core.rendering.ir import IR_PROJECTOR_VERSION
 from aivs_core.rendering.ir_disk_cache import (

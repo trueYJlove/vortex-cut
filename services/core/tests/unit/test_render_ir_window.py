@@ -27,7 +27,9 @@ def _geometry(width: int = 1920, height: int = 1080) -> dict:
     return {"video_streams": [{"width": width, "height": height, "sample_aspect_ratio": "1:1"}]}
 
 
-def _segment(clip_id: str, src0: int, src1: int, tl0: int, tl1: int, *, asset_idx: int = 0, **extra) -> dict:
+def _segment(
+    clip_id: str, src0: int, src1: int, tl0: int, tl1: int, *, asset_idx: int = 0, **extra
+) -> dict:
     base = {"clip_id": clip_id, "track_id": "V1", "asset_kind": "video",
             "asset_id": f"asset{asset_idx}", "input_id": f"I{asset_idx}",
             "source_start_us": src0, "source_end_us": src1,

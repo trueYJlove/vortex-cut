@@ -99,7 +99,6 @@
 | Wave1-L3 | Wave 1 剪辑手法真机听感签字 | 人工验收 | ⏳ 自动化已覆盖机器可判项，0.1.0 豁免放行，待人工听感确认 | [`BACKLOG#wave1-l3`](BACKLOG.md#wave1-l3) |
 | AI-Misc | 4K60 1.0s 差异 / `json_schema` 兼容 | 已知边界 | 🟡 4K60 远低于 10s 门；`script` 适配器为主通路 | [`BACKLOG#ai-misc`](BACKLOG.md#ai-misc) |
 | TD-WaveD | 代码与测试结构债（TD-01、02、04、05） | 技术债 | ⏳ 2026-11-28 审计登记，按需分专题推进 | [BACKLOG#td-wave-d](BACKLOG.md#td-wave-d) |
-| P239 | Core 静态检查存量清理 | 技术债 | 全量复测余 1,332 条 Ruff、116 条 Pyright 诊断，分模块清理 | [`BACKLOG#p239`](BACKLOG.md#p239) |
 
 ---
 
