@@ -2679,6 +2679,14 @@ export function TimelinePanel({
           className="timeline-canvas-container"
           data-mode={scrubMode}
           style={{ flex: 1, position: "relative", height: contentHeight }}
+          onDragOver={(event) => allowDrop(event, clips.length)}
+          onDrop={(event) => handleDrop(event, dropIndex ?? clips.length)}
+          // 画布和上方的交互标记共享落区，跨子元素时保留预览。
+          onDragLeave={(event) => {
+            if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) {
+              clearDropPreview();
+            }
+          }}
         >
           {/* T3 参照 Timeline.tsx:2090-2110：分割模式刀线，直写 DOM 防每 move 重渲。 */}
           <div ref={bladeRef} className="tl-blade-line" style={{ display: "none" }} aria-hidden="true" />
@@ -2701,15 +2709,6 @@ export function TimelinePanel({
             onPointerLeave={handleCanvasMouseLeave}
             onDoubleClick={handleCanvasDoubleClick}
             onContextMenu={handleCanvasContextMenu}
-            onDragOver={(event) => { event.preventDefault(); allowDrop(event, clips.length); }}
-            onDrop={(event) => handleDrop(event, dropIndex ?? clips.length)}
-            // relatedTarget 仍在画布内说明只是子区域切换，不清除落区高亮，避免 overlay 抖动。
-            onDragLeave={(event) => {
-              if (!(event.relatedTarget instanceof Node && canvasRef.current?.contains(event.relatedTarget))) {
-                clearDropPreview();
-              }
-            }}
-            onDragEnd={() => clearDropPreview()}
             style={{
               display: "block",
               cursor: "default",

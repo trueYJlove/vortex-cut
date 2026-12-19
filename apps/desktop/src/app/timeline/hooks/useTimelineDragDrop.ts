@@ -60,7 +60,6 @@ export function useTimelineDragDrop({
     setDropIndex(null);
     setDropIntent(null);
     dropItemCountRef.current = 0;
-    setActiveDraggedAssetIds([]);
     if (!preserveSystemFiles) clearSystemFileDrop();
   }, [replaceAssetRequestRef]);
 
@@ -83,7 +82,7 @@ export function useTimelineDragDrop({
       };
     }
     const activeIds = getActiveDraggedAssetIds();
-    if (activeIds.length) {
+    if (activeIds.length && !types.includes("Files")) {
       const media = activeIds.map(id => mediaById.get(id));
       const kinds: Array<AssetKind | null> = media.map(item => item?.kind ?? null);
       return {
@@ -147,6 +146,8 @@ export function useTimelineDragDrop({
   const handleDrop = (event: React.DragEvent<HTMLElement>, index: number) => {
     event.preventDefault();
     const assetIds = readAssetDrop(event.dataTransfer);
+    // Leaving the timeline only hides feedback. Consume the snapshot on drop, even if rejected.
+    setActiveDraggedAssetIds([]);
     if (!assetIds.length) { clearDropPreview(false); return; }
     const intent = updateDropPreview(event, index, assetIds);
     const singleCenterReplace = intent.accepts && intent.zone === "center" && Boolean(intent.targetClipId) && assetIds.length === 1;

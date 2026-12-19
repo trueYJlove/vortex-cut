@@ -198,8 +198,8 @@ export function readAssetDrop(transfer: DataTransfer): string[] {
     let batch = "";
     let single = "";
     try {
-      if (hasAssetPayload ? types.includes(ASSET_BATCH_DRAG) : true) batch = transfer.getData(ASSET_BATCH_DRAG);
-      if (!batch && (hasAssetPayload ? types.includes(ASSET_DRAG) : true)) single = transfer.getData(ASSET_DRAG);
+      if (!types.length || types.includes(ASSET_BATCH_DRAG)) batch = transfer.getData(ASSET_BATCH_DRAG);
+      if (!batch && (!types.length || types.includes(ASSET_DRAG))) single = transfer.getData(ASSET_DRAG);
     } catch {
       return activeDraggedIds.slice(0, MAX_ASSET_DRAG_ITEMS);
     }
@@ -211,8 +211,8 @@ export function readAssetDrop(transfer: DataTransfer): string[] {
         return [...new Set<string>(parsed)].slice(0, MAX_ASSET_DRAG_ITEMS);
       } catch { return []; }
     }
-    if (single && single.length <= 128) return [single];
-    if (hasAssetPayload) return activeDraggedIds.slice(0, MAX_ASSET_DRAG_ITEMS);
+    if (single) return single.length <= 128 ? [single] : [];
+    return activeDraggedIds.slice(0, MAX_ASSET_DRAG_ITEMS);
   }
 
   if (!types.includes("Files")) return [];
@@ -231,6 +231,7 @@ export function readAssetDrop(transfer: DataTransfer): string[] {
 export function hasAssetDrag(transfer: DataTransfer): boolean {
   // During dragover Chromium exposes transfer types but protects payload data. Do not call getData here.
   const types = Array.from(transfer.types ?? []);
+  if (!types.length) return activeDraggedIds.length > 0;
   return types.includes(ASSET_BATCH_DRAG) || types.includes(ASSET_DRAG) || types.includes("Files");
 }
 

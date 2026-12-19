@@ -213,6 +213,65 @@ describe("asset drop intent parity", () => {
     expect(getActiveDraggedAssetIds()).toEqual([]);
   });
 
+  it("keeps the preview across canvas and transition marker and inserts once at the cut", () => {
+    const left = { ...videoClip, source_end_us: 1_000_000, timeline_end_us: 1_000_000 };
+    const right = { ...videoClip, clip_id: "clip_2" as never, order_index: 1, source_start_us: 1_000_000, timeline_start_us: 1_000_000 };
+    const p = props({ document: baseDocument({
+      clips: [left, right],
+      transitions: [{
+        transition_id: "transition_1" as never, after_clip_id: left.clip_id, incoming_clip_id: right.clip_id,
+        kind: "fade", duration_us: 500_000,
+      }],
+    }) });
+    const { container } = render(<TimelinePanel {...p} />);
+    const canvas = container.querySelector("canvas[aria-label='时间线画布']")!;
+    const overlay = container.querySelector(".timeline-transition-marker")!;
+    setActiveDraggedAssetIds(["asset_new"]);
+    const dataTransfer = transfer(ASSET_DRAG, vi.fn((type: string) => type === ASSET_DRAG ? "asset_new" : ""));
+
+    fireDrag(canvas, "dragover", dataTransfer, canvasXAt(0.5), canvasY);
+    fireDrag(canvas, "dragleave", dataTransfer, canvasXAt(1), canvasY, overlay);
+    expect(screen.getByText("释放以确认替换此片段")).toBeInTheDocument();
+    fireDrag(overlay, "dragover", dataTransfer, canvasXAt(1), canvasY);
+    expect(dataTransfer.dropEffect).toBe("copy");
+    fireDrag(overlay, "drop", dataTransfer, canvasXAt(1), canvasY);
+
+    expect(p.onDropAsset).toHaveBeenCalledTimes(1);
+    expect(p.onDropAsset).toHaveBeenCalledWith(
+      ["asset_new"],
+      1,
+      "V1",
+      undefined,
+      expect.objectContaining({ accepts: true, mode: "insert", atUs: 1_000_000 }),
+    );
+    expect(getActiveDraggedAssetIds()).toEqual([]);
+  });
+
+  it("resumes a protected drag on re-entry and never reuses it after drop or cancellation", () => {
+    const p = props();
+    const { container } = render(<TimelinePanel {...p} />);
+    const canvas = container.querySelector("canvas[aria-label='时间线画布']")!;
+    const empty = { types: [], getData: vi.fn(() => ""), dropEffect: "none" } as unknown as DataTransfer;
+    setActiveDraggedAssetIds(["asset_new"]);
+    fireDrag(canvas, "dragover", transfer(), canvasXAt(1), canvasY);
+    fireDrag(canvas, "dragleave", empty, canvasXAt(1), canvasY, document.body);
+    expect(screen.queryByText("释放以确认替换此片段")).toBeNull();
+    fireDrag(canvas, "dragover", empty, canvasXAt(3), canvasY);
+    expect(empty.dropEffect).toBe("copy");
+    expect(empty.getData).not.toHaveBeenCalled();
+    fireDrag(canvas, "drop", empty, canvasXAt(3), canvasY);
+    expect(p.onDropAsset).toHaveBeenCalledTimes(1);
+    expect(getActiveDraggedAssetIds()).toEqual([]);
+
+    for (const cancel of [() => fireDrag(canvas, "dragend", empty), () => fireEvent.keyDown(window, { key: "Escape" })]) {
+      setActiveDraggedAssetIds(["asset_new"]);
+      fireDrag(canvas, "dragover", empty, canvasXAt(3), canvasY);
+      cancel();
+      fireDrag(canvas, "drop", empty, canvasXAt(3), canvasY);
+      expect(p.onDropAsset).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it("restores the native File snapshot after dragend before the confirmed Replace callback", () => {
     const p = props();
     p.onReplaceAssetDrop = vi.fn(() => { expect(takeSystemFileDrop()).toEqual([file]); });
@@ -225,6 +284,10 @@ describe("asset drop intent parity", () => {
       items: [{ kind: "file", type: "video/mp4", getAsFile: () => file }],
       dropEffect: "none",
     } as unknown as DataTransfer;
+    // Native video metadata takes priority over any previous internal audio selection.
+    setActiveDraggedAssetIds(["asset_audio"]);
+    fireDrag(canvas, "dragover", dataTransfer, canvasXAt(1), canvasY);
+    expect(dataTransfer.dropEffect).toBe("copy");
     fireDrag(canvas, "drop", dataTransfer, canvasXAt(1), canvasY);
     expect(screen.getByRole("alertdialog", { name: "替换时间线素材？" })).toBeInTheDocument();
     clearSystemFileDrop(); // App-level dragend cleanup may run while the confirmation is open.
