@@ -1,20 +1,22 @@
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
+
+from ..schemas import (
+    JobRequest,
+    PreviewSourceRequest,
+    TranscriptionRequest,
+    VerticalRequest,
+)
 
 
 def build_router(bindings: dict[str, Any]) -> APIRouter:
+    from ..app import CoreState
+
     router = APIRouter()
-    Any = bindings['Any']
-    CoreState = bindings['CoreState']
-    Depends = bindings['Depends']
     DomainError = bindings['DomainError']
-    JobRequest = bindings['JobRequest']
     ModelError = bindings['ModelError']
-    PreviewSourceRequest = bindings['PreviewSourceRequest']
     TranscriptionError = bindings['TranscriptionError']
-    TranscriptionRequest = bindings['TranscriptionRequest']
-    VerticalRequest = bindings['VerticalRequest']
     _domain = bindings['_domain']
     _error = bindings['_error']
     _model_error = bindings['_model_error']

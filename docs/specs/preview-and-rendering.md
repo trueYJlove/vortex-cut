@@ -11,17 +11,18 @@
 
 - **全视觉轨统一入盒**：`visual` 帧装配层包含全部非音频、非隐藏轨片段（`V1`、`V2`、`T1`……）；`V1` 降级为普通盒子（不再作为独占底板）。
 - **黑底公共背景**：画布背景恒黑（`canvas.background`），空档渲染黑填充段（`kind: "black"`）。
-- **z 序 = 轨道序**：按 `tracks` 数组自上而下顺序绘制，**上层轨道盖下层**；同轨片段按时间排序。
+- **图层顺序**：`tracks` 自上而下排列，`layers` 从底层向顶层绘制，后画的上层覆盖下层。同轨片段按时间排序，片段在 `clips` 中的插入次序不决定遮挡关系。
 - **IR 帧条目形状（兼容过渡）**：
   ```text
   IrFrame {
     n, t_us,
     main: { kind: "black" } | { kind: "segment", ... } | { kind: "transition", ... },
-    layers: Array<IrLayer>,      // 全部非首段可见段，按轨道序（上→下）带 box/transform/effects
+    layers: Array<IrLayer>,      // 包含基底在内的全部可见层，携带盒几何、透明度与效果
+    overlays: Array<IrLayer>,    // 兼容字段，排除 main 已绘制的片段
     captions: string[],
   }
   ```
-  过渡期保留 `main` / `overlays` 兼容字段，后续再把 `main` 并入 `layers`。
+  `main` 承载基底段、转场或黑底。转场时 `overlays` 同时排除左右段，剩余条目保留 `layers` 的绘制顺序。主轨区域按半开区间查找，图层与字幕的区间查找包含结束端点。v2 窗口帧须与 v1 同一范围逐帧相等。
 
 ### 1.2 转场、关键帧与特效契约随迁
 

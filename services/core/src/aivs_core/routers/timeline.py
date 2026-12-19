@@ -1,23 +1,25 @@
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
+
+from ..schemas import (
+    ShotRequirementTimelineAssemblyApplyRequest,
+    ShotRequirementTimelineAssemblyPrepareRequest,
+    ShotRequirementTimelineBatchAssemblyApplyRequest,
+    ShotRequirementTimelineBatchAssemblyPrepareRequest,
+    TimelineCreateRequest,
+    TimelineDraftRequest,
+    TimelineNavigationRequest,
+    TimelinePatchRequest,
+    TimelineRevisionDiffRequest,
+)
 
 
 def build_router(bindings: dict[str, Any]) -> APIRouter:
+    from ..app import CoreState
+
     router = APIRouter()
-    Any = bindings['Any']
-    CoreState = bindings['CoreState']
-    Depends = bindings['Depends']
     DomainError = bindings['DomainError']
-    ShotRequirementTimelineAssemblyApplyRequest = bindings['ShotRequirementTimelineAssemblyApplyRequest']
-    ShotRequirementTimelineAssemblyPrepareRequest = bindings['ShotRequirementTimelineAssemblyPrepareRequest']
-    ShotRequirementTimelineBatchAssemblyApplyRequest = bindings['ShotRequirementTimelineBatchAssemblyApplyRequest']
-    ShotRequirementTimelineBatchAssemblyPrepareRequest = bindings['ShotRequirementTimelineBatchAssemblyPrepareRequest']
-    TimelineCreateRequest = bindings['TimelineCreateRequest']
-    TimelineDraftRequest = bindings['TimelineDraftRequest']
-    TimelineNavigationRequest = bindings['TimelineNavigationRequest']
-    TimelinePatchRequest = bindings['TimelinePatchRequest']
-    TimelineRevisionDiffRequest = bindings['TimelineRevisionDiffRequest']
     _domain = bindings['_domain']
     require_ui = bindings['require_ui']
     state = bindings['state']

@@ -1,22 +1,24 @@
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
+
+from ..schemas import (
+    ExportBatchCreateRequest,
+    ExportBatchRetryRequest,
+    ExportCreateRequest,
+    PreviewCreateRequest,
+    ReframeExportBatchCreateRequest,
+    ReframeExportBatchRetryRequest,
+    ReframePreviewRequest,
+    RenditionPreviewRequest,
+)
 
 
 def build_router(bindings: dict[str, Any]) -> APIRouter:
+    from ..app import CoreState
+
     router = APIRouter()
-    Any = bindings['Any']
-    CoreState = bindings['CoreState']
-    Depends = bindings['Depends']
     DomainError = bindings['DomainError']
-    ExportBatchCreateRequest = bindings['ExportBatchCreateRequest']
-    ExportBatchRetryRequest = bindings['ExportBatchRetryRequest']
-    ExportCreateRequest = bindings['ExportCreateRequest']
-    PreviewCreateRequest = bindings['PreviewCreateRequest']
-    ReframeExportBatchCreateRequest = bindings['ReframeExportBatchCreateRequest']
-    ReframeExportBatchRetryRequest = bindings['ReframeExportBatchRetryRequest']
-    ReframePreviewRequest = bindings['ReframePreviewRequest']
-    RenditionPreviewRequest = bindings['RenditionPreviewRequest']
     _domain = bindings['_domain']
     _error = bindings['_error']
     require_ui = bindings['require_ui']
@@ -63,7 +65,9 @@ def build_router(bindings: dict[str, Any]) -> APIRouter:
         if output_ratio not in {"169", "916", "11", "43", "34"}:
             raise _error("PREVIEW_IR_RATIO_UNSUPPORTED", "合成预览画布比例不合法", 400)
         try:
-            return await state.render_coordinator.preview_ir(project_id, timeline_revision_id, output_ratio)
+            return await state.render_coordinator.preview_ir(
+                project_id, timeline_revision_id, output_ratio
+            )
         except DomainError as exc:
             raise _domain(exc) from exc
 

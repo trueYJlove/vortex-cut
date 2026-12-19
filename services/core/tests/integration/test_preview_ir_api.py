@@ -1,38 +1,85 @@
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
+from typing import Any
 
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from aivs_core.app import create_app
-from aivs_core.rendering.ir import IR_PROJECTOR_VERSION
 from aivs_core.config import Settings
 from aivs_core.database import sha256_file
 from aivs_core.projects import modified_iso
+from aivs_core.rendering.ir import IR_PROJECTOR_VERSION
 
 FFMPEG = Path("resources/ffmpeg/win-x64/ffmpeg.exe").resolve()
 FFPROBE = Path("resources/ffmpeg/win-x64/ffprobe.exe").resolve()
 
-DOCUMENT = {
+DOCUMENT: dict[str, Any] = {
     "schema_version": 1,
     "project_id": "proj-ir",
-    "canvas": {"width": 1080, "height": 1920, "fps_num": 30, "fps_den": 1, "background_color": "#000000"},
+    "canvas": {
+        "width": 1080,
+        "height": 1920,
+        "fps_num": 30,
+        "fps_den": 1,
+        "background_color": "#000000",
+    },
     "tracks": [
-        {"id": "V1", "kind": "video", "locked": False, "hidden": False, "muted": False, "solo": False},
-        {"id": "A1", "kind": "audio", "locked": False, "hidden": False, "muted": False, "solo": False},
+        {
+            "id": "V1",
+            "kind": "video",
+            "locked": False,
+            "hidden": False,
+            "muted": False,
+            "solo": False,
+        },
+        {
+            "id": "A1",
+            "kind": "audio",
+            "locked": False,
+            "hidden": False,
+            "muted": False,
+            "solo": False,
+        },
     ],
     "clips": [
-        {"clip_id": "clipA", "track_id": "V1", "order_index": 0, "asset_id": "video-api",
-         "asset_kind": "video", "source_start_us": 0, "source_end_us": 2_000_000,
-         "timeline_start_us": 0, "timeline_end_us": 2_000_000, "layout": "fit",
-         "audio": {"enabled": False, "gain_db": 0.0}},
-        {"clip_id": "clipB", "track_id": "V1", "order_index": 1, "asset_id": "video-api",
-         "asset_kind": "video", "source_start_us": 0, "source_end_us": 1_000_000,
-         "timeline_start_us": 2_000_000, "timeline_end_us": 3_000_000, "layout": "fit",
-         "audio": {"enabled": False, "gain_db": 0.0},
-         "keyframes": {"position": {"frames": [
-             {"t_us": 0, "x": -0.5, "y": 0.0}, {"t_us": 1_000_000, "x": 0.5, "y": 0.0}]}}},
+        {
+            "clip_id": "clipA",
+            "track_id": "V1",
+            "order_index": 0,
+            "asset_id": "video-api",
+            "asset_kind": "video",
+            "source_start_us": 0,
+            "source_end_us": 2_000_000,
+            "timeline_start_us": 0,
+            "timeline_end_us": 2_000_000,
+            "layout": "fit",
+            "audio": {"enabled": False, "gain_db": 0.0},
+        },
+        {
+            "clip_id": "clipB",
+            "track_id": "V1",
+            "order_index": 1,
+            "asset_id": "video-api",
+            "asset_kind": "video",
+            "source_start_us": 0,
+            "source_end_us": 1_000_000,
+            "timeline_start_us": 2_000_000,
+            "timeline_end_us": 3_000_000,
+            "layout": "fit",
+            "audio": {"enabled": False, "gain_db": 0.0},
+            "keyframes": {
+                "position": {
+                    "frames": [
+                        {"t_us": 0, "x": -0.5, "y": 0.0},
+                        {"t_us": 1_000_000, "x": 0.5, "y": 0.0},
+                    ]
+                }
+            },
+        },
     ],
     "captions": [],
     "provenance": {"created_by": "user", "source_transcript_ids": []},
@@ -70,11 +117,11 @@ def _fixture_video(root: Path) -> Path:
     return video
 
 
-def _seed(client: TestClient, video: Path, *, mask: bool = False) -> str:
+def _seed(client: TestClient, video: Path, *, document: dict[str, Any] | None = None) -> str:
+    assert isinstance(client.app, FastAPI)
     database = client.app.state.core.db
-    document = dict(DOCUMENT)
-    if mask:
-        document["clips"] = [dict(document["clips"][0], mask={"kind": "rect"})]
+    if document is None:
+        document = DOCUMENT
     with database.connection() as db:
         db.execute(
             "INSERT INTO projects(id,name,status,canvas_json,current_timeline_revision_id,"
@@ -97,13 +144,11 @@ def _seed(client: TestClient, video: Path, *, mask: bool = False) -> str:
             "INSERT INTO asset_locations(asset_id,uri,last_verified_at) VALUES ('video-api',?,?)",
             (video.as_uri(), modified_iso(video)),
         )
-        import json as _json
-
         db.execute(
             "INSERT INTO timeline_revisions(id,project_id,parent_revision_id,schema_version,"
             "document_json,document_sha256,summary,created_by,created_at) "
             "VALUES ('rev-ir','proj-ir',NULL,1,?,'sha','ir test','user','now')",
-            (_json.dumps(document, ensure_ascii=False),),
+            (json.dumps(document, ensure_ascii=False),),
         )
     return "rev-ir"
 
@@ -139,62 +184,77 @@ def test_preview_ir_endpoint(tmp_path: Path, monkeypatch) -> None:
         assert again["ir"]["frames"] == ir["frames"]
 
         # output_ratio：支持 169/916/11/43/34；非法值 400
-        portrait = client.get("/api/v1/projects/proj-ir/preview-ir", params={"output_ratio": "916"}, headers=ui)
+        portrait = client.get(
+            "/api/v1/projects/proj-ir/preview-ir", params={"output_ratio": "916"}, headers=ui
+        )
         assert portrait.status_code == 200
         assert portrait.json()["ir"]["canvas"]["width"] == 540
         assert portrait.json()["ir"]["canvas"]["height"] == 960
-        bad = client.get("/api/v1/projects/proj-ir/preview-ir", params={"output_ratio": "abc"}, headers=ui)
+        bad = client.get(
+            "/api/v1/projects/proj-ir/preview-ir", params={"output_ratio": "abc"}, headers=ui
+        )
         assert bad.status_code == 400
 
 
 def test_preview_ir_unsupported_feature_degrades(tmp_path: Path, monkeypatch) -> None:
-    # v0.4 重入后：蒙版在覆盖轨放行；主轨（V1）仍 409 拒绝并明示原因。
+    # 倒放仍超出实时合成子集，应保留可诊断的回退信号。
     client, _settings = _app(tmp_path, monkeypatch)
     with client:
         ui = _ui(client)
         video = _fixture_video(tmp_path)
-        _seed(client, video, mask=True)
+        reverse = dict(DOCUMENT["clips"][0], reverse_playback=True)
+        _seed(client, video, document=dict(DOCUMENT, clips=[reverse]))
         response = client.get("/api/v1/projects/proj-ir/preview-ir", headers=ui)
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "PREVIEW_IR_UNSUPPORTED"
-    assert "蒙版" in response.json()["error"]["message"]
+    assert "reverse_playback" in response.json()["error"]["message"]
 
 
 def test_preview_ir_overlay_mask_passes_with_effects(tmp_path: Path, monkeypatch) -> None:
-    # v0.4：覆盖轨 mask/keying 走通全链（HTTP → 投影 → overlay 条目 effects）。
     client, _settings = _app(tmp_path, monkeypatch)
     with client:
         ui = _ui(client)
         video = _fixture_video(tmp_path)
-        _seed(client, video)
-        database = client.app.state.core.db
-        document = dict(DOCUMENT)
-        document["clips"] = list(document["clips"]) + [
-            {"clip_id": "clipP", "track_id": "V2", "order_index": 0, "asset_id": "video-api",
-             "asset_kind": "video", "source_start_us": 0, "source_end_us": 1_000_000,
-             "timeline_start_us": 0, "timeline_end_us": 1_000_000, "layout": "fit",
-             "audio": {"enabled": False, "gain_db": 0.0},
-             "transform": {"x": 0.7, "y": 0.3, "scale": 0.35, "rotate": 0.0},
-             "mask": {"kind": "ellipse", "x": 0.4, "y": 0.6, "width": 0.8, "height": 0.5},
-             "keying": {"color": "00FF00", "similarity": 0.3, "blend": 0.1}},
-        ]
-        import json as _json
-
-        with database.connection() as db:
-            db.execute(
-                "INSERT INTO timeline_revisions(id,project_id,parent_revision_id,schema_version,"
-                "document_json,document_sha256,summary,created_by,created_at) "
-                "VALUES ('rev-ir-pip','proj-ir',NULL,1,?,'sha','ir pip test','user','now')",
-                (_json.dumps(document, ensure_ascii=False),),
-            )
-        response = client.get("/api/v1/projects/proj-ir/preview-ir",
-                              params={"timeline_revision_id": "rev-ir-pip"}, headers=ui)
+        # tracks 自上而下，clips 刻意先放上层，检查绘制顺序只由轨序决定。
+        v2 = dict(DOCUMENT["tracks"][0], id="V2")
+        base_mask = {"kind": "rect", "x": 0.5, "y": 0.5, "width": 0.6, "height": 0.8}
+        pip_mask = {"kind": "ellipse", "x": 0.4, "y": 0.6, "width": 0.8, "height": 0.5}
+        keying = {"color": "00FF00", "similarity": 0.3, "blend": 0.1}
+        first, second = DOCUMENT["clips"]
+        pip = dict(
+            first, clip_id="clipP", track_id="V2", source_end_us=1_000_000,
+            timeline_end_us=1_000_000, mask=pip_mask, keying=keying,
+            transform={"x": 0.7, "y": 0.3, "scale": 0.35, "rotate": 0.0},
+        )
+        document = dict(
+            DOCUMENT, tracks=[v2, *DOCUMENT["tracks"]],
+            clips=[pip, dict(first, mask=base_mask), second],
+        )
+        revision = _seed(client, video, document=document)
+        response = client.get(
+            "/api/v1/projects/proj-ir/preview-ir",
+            params={"timeline_revision_id": revision}, headers=ui,
+        )
         assert response.status_code == 200, response.text
         frames = response.json()["ir"]["frames"]
-        overlay = frames[15]["overlays"][0]
+        frame = frames[15]
+        assert frame["main"]["clip_id"] == "clipA"
+        base, overlay = frame["layers"]
+        assert base["clip_id"] == "clipA"
+        assert base["effects"] == {"mask": base_mask}
         assert overlay["clip_id"] == "clipP"
-        assert overlay["effects"]["mask"] == {"kind": "ellipse", "x": 0.4, "y": 0.6, "width": 0.8, "height": 0.5}
-        assert overlay["effects"]["keying"] == {"color": "00FF00", "similarity": 0.3, "blend": 0.1}
+        assert overlay["effects"] == {"mask": pip_mask, "keying": keying}
+        assert frame["overlays"] == [overlay]
+        # IntervalLookup 含结束端点。30 fps 下第 30 帧仍在 1 秒边界上。
+        assert [item["clip_id"] for item in frames[30]["overlays"]] == ["clipP"]
+        assert frames[31]["overlays"] == []
+        assert [layer["clip_id"] for layer in frames[31]["layers"]] == ["clipA"]
+        window = client.get(
+            "/api/v1/projects/proj-ir/preview-ir-v2/window",
+            params={"start_frame": 15, "frame_count": 17}, headers=ui,
+        )
+        assert window.status_code == 200, window.text
+        assert window.json()["frames"] == frames[15:32]
         # 版本从常量推导（P45：硬编码会在下次 bump 时变红）
         assert response.json()["ir"]["projector_version"] == IR_PROJECTOR_VERSION
 
@@ -254,14 +314,16 @@ def test_preview_ir_v2_window_validation(tmp_path: Path, monkeypatch) -> None:
         _seed(client, video)
         base = "/api/v1/projects/proj-ir/preview-ir-v2/window"
         # 参数闸门：count 0 / >300 / start<0 / start 越界 → 400
-        assert client.get(base, params={"start_frame": 0, "frame_count": 0}, headers=ui).status_code == 400
-        assert client.get(base, params={"start_frame": 0, "frame_count": 301}, headers=ui).status_code == 400
-        assert client.get(base, params={"start_frame": -1, "frame_count": 30}, headers=ui).status_code == 400
+        for start, count in [(0, 0), (0, 301), (-1, 30)]:
+            params = {"start_frame": start, "frame_count": count}
+            assert client.get(base, params=params, headers=ui).status_code == 400
         out_of_range = client.get(base, params={"start_frame": 90, "frame_count": 10}, headers=ui)
         assert out_of_range.status_code == 400
         assert out_of_range.json()["error"]["code"] == "PREVIEW_IR_WINDOW_INVALID"
         # 非法 ratio → 400（与 v1 同枚举）
-        bad_ratio = client.get(base, params={"start_frame": 0, "frame_count": 30, "output_ratio": "abc"}, headers=ui)
+        bad_ratio = client.get(
+            base, params={"start_frame": 0, "frame_count": 30, "output_ratio": "abc"}, headers=ui
+        )
         assert bad_ratio.status_code == 400
 
 
@@ -302,8 +364,7 @@ def _fixture_audio(root: Path) -> Path:
 
 def _seed_with_audio(client: TestClient, video: Path, audio: Path) -> None:
     """V1 视频 3s + A1 音频 5s（音频长于视频 = 用户现场形状）。"""
-    import json as _json
-
+    assert isinstance(client.app, FastAPI)
     database = client.app.state.core.db
     document = {
         "schema_version": 1,
@@ -344,7 +405,8 @@ def _seed_with_audio(client: TestClient, video: Path, audio: Path) -> None:
         db.execute(
             "INSERT INTO assets(id,project_id,kind,storage_mode,display_name,fingerprint,"
             "size_bytes,modified_at,availability,media_info_json,created_at,updated_at) "
-            "VALUES ('video-api','proj-ir','video','external','video.mp4',?,?,?,'available',?,'now','now')",
+            "VALUES ('video-api','proj-ir','video','external','video.mp4',?,?,?,"
+            "'available',?,'now','now')",
             (sha256_file(video), stat.st_size, modified_iso(video),
              '{"duration_us": 3000000, "audio_streams": [], "video_streams": ['
              '{"width": 1920, "height": 1080, "sample_aspect_ratio": "1:1"}]}'),
@@ -357,7 +419,8 @@ def _seed_with_audio(client: TestClient, video: Path, audio: Path) -> None:
         db.execute(
             "INSERT INTO assets(id,project_id,kind,storage_mode,display_name,fingerprint,"
             "size_bytes,modified_at,availability,media_info_json,created_at,updated_at) "
-            "VALUES ('audio-api','proj-ir','audio','external','bgm.mp3',?,?,?,'available',?,'now','now')",
+            "VALUES ('audio-api','proj-ir','audio','external','bgm.mp3',?,?,?,"
+            "'available',?,'now','now')",
             (sha256_file(audio), astat.st_size, modified_iso(audio),
              '{"duration_us": 5000000, "video_streams": [], "audio_streams": ['
              '{"index": 0, "codec": "mp3", "sample_rate": 44100, "channels": 1}]}'),
@@ -370,7 +433,7 @@ def _seed_with_audio(client: TestClient, video: Path, audio: Path) -> None:
             "INSERT INTO timeline_revisions(id,project_id,parent_revision_id,schema_version,"
             "document_json,document_sha256,summary,created_by,created_at) "
             "VALUES ('rev-ir-audio','proj-ir',NULL,1,?,'sha','ir audio test','user','now')",
-            (_json.dumps(document, ensure_ascii=False),),
+            (json.dumps(document, ensure_ascii=False),),
         )
 
 

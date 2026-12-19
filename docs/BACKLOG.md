@@ -132,46 +132,13 @@
 
 > 来源：2026-11-28 代码与测试审计中识别的重型结构重构项，均已从日常加速/去重轮次中显式延后，后续按专题独立规划门推进。
 
-- **TD-01 · Core 巨型单文件拆层**：`services/core/src/aivs_core/{timeline,database,rendering/ffmpeg,rendering/ir}.py` 职责高度耦合（Schema / 迁移 / 领域校验 / 命令编译同文件），后续按子域垂直拆包。
-- **TD-02 · Desktop 巨型会话与根组件拆分**：`apps/desktop/src/app/preview/preview-session.ts`（~2,840 行）与 `App.tsx` 状态编排待拆分为独立控制器与子视图钩子。
-- **TD-03 · 跨 IPC 域敏感字段与分页校验统一**：各 Electron Main IPC 模块对 `rendererSafe` 敏感键集合存在域内特化要求（如 `document`、`requirement`、`visual_direction` 等）；需逐域审计统一策略后，再收敛 `rendererSafe` 与 `pageQuery`。
-- **TD-04 · SQLite 历史迁移快照归并**：`database.py` 当前保留 44 个增量 SQLite 迁移版本（仅做初始化空库时的单次预备与同版兼容检查加速）；长期需评估基线 Schema 快照归并与旧版升级验证方案。
+- **TD-01 · Core 职责拆分**：继续评估 `database.py` 的初始化与升级逻辑、`rendering/ffmpeg.py` 的滤镜编译与执行、`rendering/ir.py` 的帧投影与索引边界。已有子包分工见 [架构 §17](../ARCHITECTURE.md#17-实际代码仓库结构与分层)。
+- **TD-02 · Desktop 会话与根组件拆分**：评估 `apps/desktop/src/app/preview/preview-session.ts` 和 `App.tsx` 剩余状态编排，按生命周期边界提取控制器与子视图钩子。
+- **TD-04 · SQLite 历史迁移快照归并**：评估基线 Schema 快照归并与旧版升级验证方案，保留历史迁移校验和与兼容导入。迁移版本见 [STATUS §1](STATUS.md)。
 - **TD-05 · CSS 样式守卫测试与真实 DOM/布局快照收敛**：`apps/desktop/tests/` 中约 20 份静态 CSS 级联守卫测试已收敛解析/特异性公共辅助函数；长期可逐步将脆弱规则文本断言替换为集中令牌契约与真实布局测试。
 
-## 6. P238 · 全仓审计修复与治理工作包 {#p238}
+## 6. P239 · Core 静态检查存量清理 {#p239}
 
-- **类型 / 状态**：工作包｜⏳ 依次执行 Wave 1A、1B、2A、2B、3A、3B；每个子波次单独复核、测试、运行 `pnpm run ci` 并提交。
-- **范围与验收**：详见 [`P238 执行计划`](plans/P238_AUDIT_REMEDIATION_PLAN.md)。附件审计以另一提交为基线，所有缺陷必须先在当前代码复核；不适用或已修复项记录证据并从实施切片移除。不得因发现相邻问题扩大白名单。
-- **子波次**：1A Core 调度/渲染/媒体帧与异步 Provider；1B 时间线交互/预览音频解码/Electron 安全；2A SQLite 事务/不可变 revision/任务生命周期/渲染缓存；2B IPC、跨进程契约、Command 接入与前端资源清理；3A Core、契约、时间线和预览模块拆分；3B WebGPU 回退、CI/仓库卫生门禁及审计后清理。
-
-### P238-R1 · 审计基线可能漂移 {#p238-r1}
-- 附件引用的完整提交 `889e0d8e2a56afd81915cc94b2fad06ca1cd48fa` 不在当前本地对象库；行号和断言不能视为当前事实。
-- 缓解：每一项实施前检查当前实现与测试，保留复现证据；若已修复或描述不符，则不改代码并在该波次交付记录中说明。
-
-### P238-R2 · 跨模块回归风险 {#p238-r2}
-- 工作包横跨 Core、合同包、Renderer 与 Electron；宽范围改动可能影响正在推进的时间线和预览工作。
-- 缓解：固定六个子波次顺序和每波次白名单；补针对性回归，逐波运行 `pnpm run ci`；白名单外冲突即暂停并报告。
-
-### P238-R3 · 不可变时间线与 SQLite 事务/备份语义风险 {#p238-r3}
-- 事务和素材清理可能触及不可变 revision、`document_sha256` 与并发写入边界；数据库备份无限累积会持续占用用户磁盘。清理计数若继续把保留的历史片段算作已删除，会误报素材删除结果。
-- 缓解：修改前冻结语义与事务范围；禁止原地改写历史 revision、运行时删除保护 trigger；写事务使用 `BEGIN IMMEDIATE`；清理计数只统计当前 revision 与草稿；备份连接设置 5 秒 busy timeout 并保留最近 10 份；若需要迁移或契约变更，同波同步 `STATUS.md` §1 并完成 Design Gate。
-
-### P238-R4 · Electron IPC 与跨层安全边界风险 {#p238-r4}
-- IPC 脱敏/路径校验、契约解析、Command 接入、凭据存储与 Preview 资源释放变更可能造成兼容性、安全或生命周期回归。
-- 缓解：保留 Main/Preload 边界，补恶意输入、失败恢复、dispatcher 与资源清理测试；涉及真机或打包形态的行为明确标记为待人工验收，不以单测代替。
-
-### P238-R5 · 清理操作引用遗漏风险 {#p238-r5}
-- 删除 `services/web/`、超限 evidence 或 spike 脚本之前可能存在非直观引用。
-- 缓解：逐目标检索代码、配置、测试、文档和构建入口，确认零活跃引用后才删除；证据清理保留可追溯结论与必要轻量摘要。W3B 发现 `lowk-test-report.json`、`spike-vc-ami.json` 被复算脚本读取，M3 结果受 SHA 清单引用，已做无损压缩并同步哈希。无仓内引用的 `app-drop-user-h264-3440.json`、`services/web/` 与 `diarization_k_estimator_spike.py` 已清理。说话人 harness 与另外三个 diarization spike 仍被历史 evidence 复算命令/清单引用，迁移这些引用前保留。
-
-### P238-R6 · 巨石模块拆分兼容风险 {#p238-r6}
-- Core 路由、TimelineService、Contracts 与 Desktop 时间线/预览代码的拆分可能改变导入路径、HTTP 响应/依赖、runtime parser 或资源生命周期行为。
-- 缓解：保留既有公开门面与路由契约；按模块运行现有回归和类型检查，并运行完整 `pnpm run ci`；hooks 生命周期回归需区分卸载实例的迟到启动请求与当前实例的正常轮询；不得在拆分中改变持久化、协议或 IPC 安全语义。
-
-### P238-R7 · Python 静态检查全仓基线未通过 {#p238-r7}
-- W3B 对 `services/core/src`、`services/core/tests` 全量执行 Ruff，发现 1,450 条既有 lint 错误；全仓 Pyright 报告 776 条既有错误，主要分散在未列入 W3B 白名单的 Core 文件。
-- 缓解：W3B 只对本波改动的 Python 文件运行 Ruff 与 Pyright；全仓基线清理另立白名单与验收门，不在本波扩大修复范围。
-
-### P238-R8 · Preview IR API 集成断言偏离 {#p238-r8}
-- W3B 验证时曾扩展执行 `test_*_api.py`，发现 `test_preview_ir_unsupported_feature_degrades` 实际返回 200（测试期望 409），`test_preview_ir_overlay_mask_passes_with_effects` 在 `frames[15].overlays[0]` 得到 `clipA`（测试期望 `clipP`）。这两项行为属于 Preview IR 生成，超出 W3B 白名单；默认 Python 门禁保持 AGENTS.md 规定的 unit + `*_routes.py` 范围。
-- 缓解：将两项断言差异留待 Preview IR 专项工作包复核；本波不改 Core/IR 生成逻辑。
+- 优先复核 `timeline/` 混入类的依赖声明、渲染与调度的可空值，以及字幕外传测试的缺失类型导入。清理未使用导入前检查兼容门面与重导出，格式类变更与行为修复分开验证。
+- 全量范围为 Ruff 的 `services/core/src`、`services/core/tests` 和 Pyright 的 `pyproject.toml` 默认范围。按剩余诊断分模块设白名单，保留公开导入、协议、数据库语义和现有回归。不得通过排除文件或关闭规则消除诊断。
+- 验收要求两个全量命令及 `pnpm run ci` 均退出 0。

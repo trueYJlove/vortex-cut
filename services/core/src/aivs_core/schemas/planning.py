@@ -1,6 +1,9 @@
 from __future__ import annotations
 
-from ._base import Any, BaseModel, ConfigDict, Field, Literal
+from typing import Any
+
+from ._base import BaseModel, ConfigDict, Field
+
 
 class BriefPutRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)

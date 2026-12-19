@@ -1,32 +1,33 @@
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends, WebSocket
+
+from ..schemas import (
+    DerivedMediaRequest,
+    DestinationGrantRenameRequest,
+    DestinationGrantRequest,
+    DirectoryGrantRequest,
+    EditorLoadLeaseRequest,
+    FileGrantRequest,
+    FilmstripMediaRequest,
+    ImageProviderSecretRequest,
+    PcmChunkMediaRequest,
+    PreviewSourceMediaRequest,
+    ProviderSecretRequest,
+    SessionResponse,
+)
 
 
 def build_router(bindings: dict[str, Any]) -> APIRouter:
+    from ..app import CoreState
+
     router = APIRouter()
-    Any = bindings['Any']
-    CoreState = bindings['CoreState']
-    Depends = bindings['Depends']
-    DerivedMediaRequest = bindings['DerivedMediaRequest']
-    DestinationGrantRenameRequest = bindings['DestinationGrantRenameRequest']
-    DestinationGrantRequest = bindings['DestinationGrantRequest']
-    DirectoryGrantRequest = bindings['DirectoryGrantRequest']
     DomainError = bindings['DomainError']
-    EditorLoadLeaseRequest = bindings['EditorLoadLeaseRequest']
-    FileGrantRequest = bindings['FileGrantRequest']
-    FilmstripMediaRequest = bindings['FilmstripMediaRequest']
-    ImageProviderSecretRequest = bindings['ImageProviderSecretRequest']
     PROTOCOL_VERSION = bindings['PROTOCOL_VERSION']
     Path = bindings['Path']
     PcmChunkError = bindings['PcmChunkError']
-    PcmChunkMediaRequest = bindings['PcmChunkMediaRequest']
-    PreviewSourceMediaRequest = bindings['PreviewSourceMediaRequest']
     ProviderError = bindings['ProviderError']
-    ProviderSecretRequest = bindings['ProviderSecretRequest']
-    SessionResponse = bindings['SessionResponse']
     UTC = bindings['UTC']
-    WebSocket = bindings['WebSocket']
     WebSocketDisconnect = bindings['WebSocketDisconnect']
     __version__ = bindings['__version__']
     _domain = bindings['_domain']

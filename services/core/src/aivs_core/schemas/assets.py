@@ -1,6 +1,9 @@
 from __future__ import annotations
 
-from ._base import Any, BaseModel, ConfigDict, Field, Literal
+from typing import Literal
+
+from ._base import BaseModel, ConfigDict, Field
+
 
 class ProbeRequest(BaseModel):
     grant_id: str

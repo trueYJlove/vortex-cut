@@ -1,32 +1,34 @@
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
+
+from ..schemas import (
+    BriefPutRequest,
+    DerivedMediaRequest,
+    ImageProviderConfigCreateRequest,
+    MediaGenerationCreateRequest,
+    MediaGenerationEmptyRequest,
+    MediaGenerationPrepareRequest,
+    ProjectCreateRequest,
+    ProjectPatchRequest,
+    ProviderImageGenerationCreateRequest,
+    ProviderImageGenerationEmptyRequest,
+    ProviderImageGenerationPrepareRequest,
+    ProviderImageGenerationRetryPrepareRequest,
+    ProviderImageGenerationRetryRequest,
+    ShotListConfirmRequest,
+    ShotListRevisionCreateRequest,
+    ShotRequirementImageAdoptRequest,
+    ShotRequirementImageFulfillmentCreateRequest,
+    ShotRequirementImageFulfillmentPrepareRequest,
+)
 
 
 def build_router(bindings: dict[str, Any]) -> APIRouter:
+    from ..app import CoreState
+
     router = APIRouter()
-    Any = bindings['Any']
-    BriefPutRequest = bindings['BriefPutRequest']
-    CoreState = bindings['CoreState']
-    Depends = bindings['Depends']
-    DerivedMediaRequest = bindings['DerivedMediaRequest']
     DomainError = bindings['DomainError']
-    ImageProviderConfigCreateRequest = bindings['ImageProviderConfigCreateRequest']
-    MediaGenerationCreateRequest = bindings['MediaGenerationCreateRequest']
-    MediaGenerationEmptyRequest = bindings['MediaGenerationEmptyRequest']
-    MediaGenerationPrepareRequest = bindings['MediaGenerationPrepareRequest']
-    ProjectCreateRequest = bindings['ProjectCreateRequest']
-    ProjectPatchRequest = bindings['ProjectPatchRequest']
-    ProviderImageGenerationCreateRequest = bindings['ProviderImageGenerationCreateRequest']
-    ProviderImageGenerationEmptyRequest = bindings['ProviderImageGenerationEmptyRequest']
-    ProviderImageGenerationPrepareRequest = bindings['ProviderImageGenerationPrepareRequest']
-    ProviderImageGenerationRetryPrepareRequest = bindings['ProviderImageGenerationRetryPrepareRequest']
-    ProviderImageGenerationRetryRequest = bindings['ProviderImageGenerationRetryRequest']
-    ShotListConfirmRequest = bindings['ShotListConfirmRequest']
-    ShotListRevisionCreateRequest = bindings['ShotListRevisionCreateRequest']
-    ShotRequirementImageAdoptRequest = bindings['ShotRequirementImageAdoptRequest']
-    ShotRequirementImageFulfillmentCreateRequest = bindings['ShotRequirementImageFulfillmentCreateRequest']
-    ShotRequirementImageFulfillmentPrepareRequest = bindings['ShotRequirementImageFulfillmentPrepareRequest']
     _domain = bindings['_domain']
     _error = bindings['_error']
     require_ui = bindings['require_ui']
@@ -53,7 +55,9 @@ def build_router(bindings: dict[str, Any]) -> APIRouter:
         request: ProjectCreateRequest, _: CoreState = Depends(require_ui)
     ) -> dict[str, Any]:
         try:
-            return state.projects.create_project(request.name, request.root_dir_name, request.canvas)
+            return state.projects.create_project(
+                request.name, request.root_dir_name, request.canvas
+            )
         except DomainError as exc:
             raise _domain(exc) from exc
 

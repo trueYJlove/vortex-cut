@@ -98,16 +98,8 @@
 | P192/P194 | E2E 选择器与剩余缺陷收口 | 工作包 | 🟡 全量 `ci:release` 已绿，余 `stage4d` env-gate 与 `p33-seek-play` `test.fixme` | [`BACKLOG#p194`](BACKLOG.md#p194) |
 | Wave1-L3 | Wave 1 剪辑手法真机听感签字 | 人工验收 | ⏳ 自动化已覆盖机器可判项，0.1.0 豁免放行，待人工听感确认 | [`BACKLOG#wave1-l3`](BACKLOG.md#wave1-l3) |
 | AI-Misc | 4K60 1.0s 差异 / `json_schema` 兼容 | 已知边界 | 🟡 4K60 远低于 10s 门；`script` 适配器为主通路 | [`BACKLOG#ai-misc`](BACKLOG.md#ai-misc) |
-| TD-WaveD | 代码与测试结构债（TD-01..TD-05 延后专题） | 技术债 | ⏳ 2026-11-28 审计登记，按需分专题推进 | [BACKLOG#td-wave-d](BACKLOG.md#td-wave-d) |
-| P238 | 审计修复、并发/资源加固与模块治理 | 工作包 | ⏳ 按 Wave 1A→3B 六个独立门禁推进 | [`P238 计划`](plans/P238_AUDIT_REMEDIATION_PLAN.md) / [`BACKLOG#p238`](BACKLOG.md#p238) |
-| P238-R1 | 外部审计基线与当前代码可能漂移 | 风险对策 | ⏳ 每项缺陷改前对照当前 HEAD 复核，不按旧行号盲改 | [`BACKLOG#p238-r1`](BACKLOG.md#p238-r1) |
-| P238-R2 | 跨 Core、Renderer、Electron 的回归放大 | 风险对策 | ⏳ 子波次隔离、补回归用例并运行 `pnpm run ci` | [`BACKLOG#p238-r2`](BACKLOG.md#p238-r2) |
-| P238-R3 | 时间线历史不可变性与 SQLite 事务/备份策略 | 风险对策 | ⏳ 不改写既有 revision；清理计数只含当前 revision/草稿；备份保留最近 10 份 | [`BACKLOG#p238-r3`](BACKLOG.md#p238-r3) |
-| P238-R4 | Electron IPC、契约、Command 与凭据/路径安全 | 风险对策 | ⏳ 安全改动补负例并核对 Main/Preload 边界与 dispatcher 接入 | [`BACKLOG#p238-r4`](BACKLOG.md#p238-r4) |
-| P238-R5 | 目录或大型证据清理可能有隐藏引用 | 风险对策 | ⏳ 删除前全仓检索代码、配置、测试和文档链接 | [`BACKLOG#p238-r5`](BACKLOG.md#p238-r5) |
-| P238-R6 | 巨石模块拆分可能改变公开导入、路由或运行时行为 | 风险对策 | ⏳ 保留兼容门面并以现有 API/行为回归验证 | [`BACKLOG#p238-r6`](BACKLOG.md#p238-r6) |
-| P238-R7 | Python 静态检查全仓基线未通过 | 风险对策 | ⏳ W3B 仅对本波改动文件运行 Ruff/Pyright；全仓清理另行立项 | [`BACKLOG#p238-r7`](BACKLOG.md#p238-r7) |
-| P238-R8 | Preview IR API 集成断言偏离 | 风险对策 | ⏳ 两项 `test_*_api.py` 断言差异转 Preview IR 专项复核 | [`BACKLOG#p238-r8`](BACKLOG.md#p238-r8) |
+| TD-WaveD | 代码与测试结构债（TD-01、02、04、05） | 技术债 | ⏳ 2026-11-28 审计登记，按需分专题推进 | [BACKLOG#td-wave-d](BACKLOG.md#td-wave-d) |
+| P239 | Core 静态检查存量清理 | 技术债 | 全量复测余 1,332 条 Ruff、116 条 Pyright 诊断，分模块清理 | [`BACKLOG#p239`](BACKLOG.md#p239) |
 
 ---
 
@@ -125,7 +117,7 @@
 | `evidence/performance/p200-window-attribution-20261028/ROUND7_PREREGISTRATION.md` | P200 第七轮重复运行测量 | 三次同配置 = 147/0/0（不确定）；不得引作成因 |
 | `evidence/2026-11-05-p203-recheck/P203_RECHECK_2026-11-05.md` | P203 2026-11-05 复测点时间记录 | **已被 `2026-11-29-p203-p204-closure` 与 `specs/preview-and-rendering.md` §4.5 取代** |
 | `evidence/2026-11-29-p203-p204-closure/EVIDENCE.md` | P203/P204 闭环验证记录 | 记录确定性锁定、Core 代理硬编失败回退软编及 Run A/B/C 实机指标 |
-| `evidence/m3_0/liukeai_acceptance/check1_sha256_result.json` | M3-0 哈希验收快照 | **已被压缩后更新的 `evidence/m3_0/sha256_manifest.json` 取代**；保留为原文件字节版本的点时间校验记录 |
+| `evidence/m3_0/liukeai_acceptance/check1_sha256_result.json` | M3-0 哈希验收快照 | 压缩结果哈希已被 `evidence/m3_0/sha256_manifest.json` 取代。清单中 `p2/baseline/comparison.json` 对应 `8dd435e` 的 CRLF 字节，部分原始输入未入库，不能据此声明全量复算通过。 |
 
 **活文档清单（过期即修正，不在此表豁免）**：`README.md`、`ARCHITECTURE.md`、`docs/BACKLOG.md`、`docs/guides/branding.md`、`docs/guides/user-manual.md`、`docs/specs/product-baseline.md`、`docs/specs/ai-platform.md` 及 `docs/specs/` 其余活跃规格。
 

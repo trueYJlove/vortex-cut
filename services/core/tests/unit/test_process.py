@@ -1,4 +1,6 @@
 import asyncio
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -7,7 +9,7 @@ from aivs_core.media import process
 
 
 class FakeProcess:
-    returncode = 0
+    returncode: int | None = 0
 
     async def communicate(self):
         return b"out", b"err"
@@ -30,6 +32,15 @@ async def test_run_process_uses_exec_and_decodes_output(monkeypatch):
     assert result.stdout == "out"
     assert calls[0][0] == ("tool.exe", "-v")
     assert calls[0][1]["stdin"] is asyncio.subprocess.DEVNULL
+    options = calls[0][1]
+    if os.name == "nt":
+        assert options["creationflags"] == (
+            subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+        )
+        assert "start_new_session" not in options
+    else:
+        assert options["start_new_session"] is True
+        assert "creationflags" not in options
 
 
 @pytest.mark.asyncio

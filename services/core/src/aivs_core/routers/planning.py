@@ -1,32 +1,34 @@
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
+
+from ..schemas import (
+    AgentSessionCreateRequest,
+    AgentSessionPrepareRequest,
+    CandidateAdoptRequest,
+    CandidateGenerationCreateRequest,
+    CaptionsProviderCreateRequest,
+    CaptionsProviderPrepareRequest,
+    CaptionsProviderProposalApplyRequest,
+    EditingGrammarPrepareRequest,
+    EditingGrammarProposalApplyRequest,
+    EditingGrammarProposalCreateRequest,
+    EgressPrepareRequest,
+    TimelinePatchGenerationCreateRequest,
+    TimelinePatchPrepareRequest,
+    TimelinePatchProposalApplyRequest,
+    WorklistApplyRequest,
+    WorklistCreateRequest,
+    WorklistPrepareRequest,
+)
 
 
 def build_router(bindings: dict[str, Any]) -> APIRouter:
+    from ..app import CoreState
+
     router = APIRouter()
-    AgentSessionCreateRequest = bindings['AgentSessionCreateRequest']
-    AgentSessionPrepareRequest = bindings['AgentSessionPrepareRequest']
-    Any = bindings['Any']
-    CandidateAdoptRequest = bindings['CandidateAdoptRequest']
-    CandidateGenerationCreateRequest = bindings['CandidateGenerationCreateRequest']
-    CaptionsProviderCreateRequest = bindings['CaptionsProviderCreateRequest']
-    CaptionsProviderPrepareRequest = bindings['CaptionsProviderPrepareRequest']
-    CaptionsProviderProposalApplyRequest = bindings['CaptionsProviderProposalApplyRequest']
-    CoreState = bindings['CoreState']
-    Depends = bindings['Depends']
     DomainError = bindings['DomainError']
-    EditingGrammarPrepareRequest = bindings['EditingGrammarPrepareRequest']
-    EditingGrammarProposalApplyRequest = bindings['EditingGrammarProposalApplyRequest']
-    EditingGrammarProposalCreateRequest = bindings['EditingGrammarProposalCreateRequest']
-    EgressPrepareRequest = bindings['EgressPrepareRequest']
     ProviderError = bindings['ProviderError']
-    TimelinePatchGenerationCreateRequest = bindings['TimelinePatchGenerationCreateRequest']
-    TimelinePatchPrepareRequest = bindings['TimelinePatchPrepareRequest']
-    TimelinePatchProposalApplyRequest = bindings['TimelinePatchProposalApplyRequest']
-    WorklistApplyRequest = bindings['WorklistApplyRequest']
-    WorklistCreateRequest = bindings['WorklistCreateRequest']
-    WorklistPrepareRequest = bindings['WorklistPrepareRequest']
     _domain = bindings['_domain']
     _error = bindings['_error']
     require_ui = bindings['require_ui']
@@ -280,92 +282,147 @@ def build_router(bindings: dict[str, Any]) -> APIRouter:
             raise _domain(exc) from exc
 
     @router.post("/api/v1/providers/{provider_id}/captions-provider-capability-test")
-    async def test_captions_provider_capability(provider_id: str, _: CoreState = Depends(require_ui)) -> dict[str, Any]:
+    async def test_captions_provider_capability(
+        provider_id: str, _: CoreState = Depends(require_ui)
+    ) -> dict[str, Any]:
         try:
             return await state.captions_provider_egress.test_capability(provider_id)
         except DomainError as exc:
             raise _domain(exc) from exc
 
     @router.post("/api/v1/projects/{project_id}/captions-provider/prepare")
-    async def prepare_captions_provider(project_id: str, request: CaptionsProviderPrepareRequest, _: CoreState = Depends(require_ui)) -> dict[str, Any]:
+    async def prepare_captions_provider(
+        project_id: str, request: CaptionsProviderPrepareRequest, _: CoreState = Depends(require_ui)
+    ) -> dict[str, Any]:
         try:
             return state.captions_provider_egress.prepare(project_id, request.model_dump())
         except DomainError as exc:
             raise _domain(exc) from exc
 
     @router.post("/api/v1/projects/{project_id}/captions-provider")
-    async def create_captions_provider(project_id: str, request: CaptionsProviderCreateRequest, _: CoreState = Depends(require_ui)) -> dict[str, Any]:
+    async def create_captions_provider(
+        project_id: str, request: CaptionsProviderCreateRequest, _: CoreState = Depends(require_ui)
+    ) -> dict[str, Any]:
         try:
-            return state.captions_provider_egress.create(project_id, request.captions_provider_egress_preview_id, request.payload_sha256, state.jobs)
+            return state.captions_provider_egress.create(
+                project_id,
+                request.captions_provider_egress_preview_id,
+                request.payload_sha256,
+                state.jobs,
+            )
         except DomainError as exc:
             raise _domain(exc) from exc
 
-    @router.post("/api/v1/projects/{project_id}/captions-provider-generations/{generation_id}/proposal")
-    async def create_captions_provider_proposal(project_id: str, generation_id: str, _: CoreState = Depends(require_ui)) -> dict[str, Any]:
+    @router.post(
+        "/api/v1/projects/{project_id}/captions-provider-generations/{generation_id}/proposal"
+    )
+    async def create_captions_provider_proposal(
+        project_id: str, generation_id: str, _: CoreState = Depends(require_ui)
+    ) -> dict[str, Any]:
         try:
             return state.captions_provider_egress.create_proposal(project_id, generation_id)
         except DomainError as exc:
             raise _domain(exc) from exc
 
-    @router.get("/api/v1/projects/{project_id}/captions-provider-generations/{generation_id}/proposal")
-    async def get_captions_provider_proposal(project_id: str, generation_id: str, _: CoreState = Depends(require_ui)) -> dict[str, Any]:
+    @router.get(
+        "/api/v1/projects/{project_id}/captions-provider-generations/{generation_id}/proposal"
+    )
+    async def get_captions_provider_proposal(
+        project_id: str, generation_id: str, _: CoreState = Depends(require_ui)
+    ) -> dict[str, Any]:
         try:
-            return state.captions_provider_egress.get_proposal_for_generation(project_id, generation_id)
+            return state.captions_provider_egress.get_proposal_for_generation(
+                project_id, generation_id
+            )
         except DomainError as exc:
             raise _domain(exc) from exc
 
     @router.post("/api/v1/projects/{project_id}/captions-provider-proposals/{proposal_id}/apply")
-    async def apply_captions_provider_proposal(project_id: str, proposal_id: str, request: CaptionsProviderProposalApplyRequest, _: CoreState = Depends(require_ui)) -> dict[str, Any]:
+    async def apply_captions_provider_proposal(
+        project_id: str,
+        proposal_id: str,
+        request: CaptionsProviderProposalApplyRequest,
+        _: CoreState = Depends(require_ui),
+    ) -> dict[str, Any]:
         try:
-            revision = state.captions_provider_egress.apply_proposal(project_id, proposal_id, request.model_dump())
+            revision = state.captions_provider_egress.apply_proposal(
+                project_id, proposal_id, request.model_dump()
+            )
             return with_current_preview(state.timelines.get_state(revision["project_id"]))
         except DomainError as exc:
             raise _domain(exc) from exc
 
     @router.get("/api/v1/projects/{project_id}/captions-provider-proposals/{proposal_id}")
-    async def get_captions_provider_proposal_by_id(project_id: str, proposal_id: str, _: CoreState = Depends(require_ui)) -> dict[str, Any]:
+    async def get_captions_provider_proposal_by_id(
+        project_id: str, proposal_id: str, _: CoreState = Depends(require_ui)
+    ) -> dict[str, Any]:
         try:
             return state.captions_provider_egress.get_proposal(project_id, proposal_id)
         except DomainError as exc:
             raise _domain(exc) from exc
 
     @router.get("/api/v1/projects/{project_id}/captions-provider-generations/{generation_id}")
-    async def get_captions_provider(project_id: str, generation_id: str, _: CoreState = Depends(require_ui)) -> dict[str, Any]:
+    async def get_captions_provider(
+        project_id: str, generation_id: str, _: CoreState = Depends(require_ui)
+    ) -> dict[str, Any]:
         try:
             return state.captions_provider_egress.get(project_id, generation_id)
         except DomainError as exc:
             raise _domain(exc) from exc
 
     @router.post("/api/v1/projects/{project_id}/worklists/prepare")
-    async def prepare_worklist(project_id: str, request: WorklistPrepareRequest, _: CoreState = Depends(require_ui)) -> dict[str, Any]:
-        try: return state.worklists.prepare(project_id, request.model_dump())
-        except DomainError as exc: raise _domain(exc) from exc
+    async def prepare_worklist(
+        project_id: str, request: WorklistPrepareRequest, _: CoreState = Depends(require_ui)
+    ) -> dict[str, Any]:
+        try:
+            return state.worklists.prepare(project_id, request.model_dump())
+        except DomainError as exc:
+            raise _domain(exc) from exc
 
     @router.post("/api/v1/projects/{project_id}/worklists")
-    async def create_worklist(project_id: str, request: WorklistCreateRequest, _: CoreState = Depends(require_ui)) -> dict[str, Any]:
-        try: return state.worklists.create(project_id, request.model_dump())
-        except DomainError as exc: raise _domain(exc) from exc
+    async def create_worklist(
+        project_id: str, request: WorklistCreateRequest, _: CoreState = Depends(require_ui)
+    ) -> dict[str, Any]:
+        try:
+            return state.worklists.create(project_id, request.model_dump())
+        except DomainError as exc:
+            raise _domain(exc) from exc
 
     @router.get("/api/v1/projects/{project_id}/worklists")
     async def list_worklists(project_id: str, _: CoreState = Depends(require_ui)) -> dict[str, Any]:
         return {"items": state.worklists.list(project_id)}
 
     @router.get("/api/v1/projects/{project_id}/worklists/{worklist_id}")
-    async def get_worklist(project_id: str, worklist_id: str, _: CoreState = Depends(require_ui)) -> dict[str, Any]:
-        try: return state.worklists.get(project_id, worklist_id)
-        except DomainError as exc: raise _domain(exc) from exc
+    async def get_worklist(
+        project_id: str, worklist_id: str, _: CoreState = Depends(require_ui)
+    ) -> dict[str, Any]:
+        try:
+            return state.worklists.get(project_id, worklist_id)
+        except DomainError as exc:
+            raise _domain(exc) from exc
 
     @router.post("/api/v1/projects/{project_id}/worklists/{worklist_id}/cancel")
-    async def cancel_worklist(project_id: str, worklist_id: str, _: CoreState = Depends(require_ui)) -> dict[str, Any]:
-        try: return state.worklists.cancel(project_id, worklist_id)
-        except DomainError as exc: raise _domain(exc) from exc
+    async def cancel_worklist(
+        project_id: str, worklist_id: str, _: CoreState = Depends(require_ui)
+    ) -> dict[str, Any]:
+        try:
+            return state.worklists.cancel(project_id, worklist_id)
+        except DomainError as exc:
+            raise _domain(exc) from exc
 
     @router.post("/api/v1/projects/{project_id}/worklists/{worklist_id}/steps/{step_id}/apply")
-    async def apply_worklist_step(project_id: str, worklist_id: str, step_id: str, request: WorklistApplyRequest, _: CoreState = Depends(require_ui)) -> dict[str, Any]:
+    async def apply_worklist_step(
+        project_id: str,
+        worklist_id: str,
+        step_id: str,
+        request: WorklistApplyRequest,
+        _: CoreState = Depends(require_ui),
+    ) -> dict[str, Any]:
         try:
-            result = state.worklists.apply(project_id, worklist_id, step_id, request.model_dump())
+            state.worklists.apply(project_id, worklist_id, step_id, request.model_dump())
             return with_current_preview(state.timelines.get_state(project_id))
-        except DomainError as exc: raise _domain(exc) from exc
+        except DomainError as exc:
+            raise _domain(exc) from exc
 
     @router.post("/api/v1/projects/{project_id}/agent-sessions/prepare")
     async def prepare_agent_session(

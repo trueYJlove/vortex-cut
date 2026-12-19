@@ -3,18 +3,23 @@ from __future__ import annotations
 import asyncio
 import os
 import signal
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypedDict
 
 from .windows_job import WindowsKillJob
 
 
-def process_group_kwargs() -> dict[str, int | bool]:
+class _ProcessGroupOptions(TypedDict, total=False):
+    creationflags: int
+    start_new_session: bool
+
+
+def process_group_kwargs() -> _ProcessGroupOptions:
     """Isolate a child so cancellation can terminate its whole process tree."""
     if os.name == "nt":
-        flags = getattr(asyncio.subprocess, "CREATE_NO_WINDOW", 0)
-        flags |= getattr(asyncio.subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        return {"creationflags": flags}
+        return {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
     return {"start_new_session": True}
 
 
@@ -50,7 +55,7 @@ async def terminate_process_tree(
                     stdin=asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.DEVNULL,
                     stderr=asyncio.subprocess.DEVNULL,
-                    creationflags=getattr(asyncio.subprocess, "CREATE_NO_WINDOW", 0),
+                    creationflags=subprocess.CREATE_NO_WINDOW,
                 )
                 await killer.wait()
         else:
@@ -77,6 +82,7 @@ async def terminate_process_tree(
     finally:
         if kill_job is not None:
             kill_job.close()
+
 
 @dataclass
 class ProcessResult:

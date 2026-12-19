@@ -1,42 +1,44 @@
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
+from fastapi.responses import Response
+
+from ..schemas import (
+    AngleGroupCreateRequest,
+    AngleOffsetRequest,
+    AngleSyncRequest,
+    AssetImportRequest,
+    AssetRelocateRequest,
+    BeatAnalysisRequest,
+    CvAnalysisRequest,
+    DecodeFramesRequest,
+    FilmstripRequest,
+    KeyframeCreateRequest,
+    KeyframeExcludeRequest,
+    KeyframePreviewRequest,
+    PcmChunkRequest,
+    PreviewSourceRequest,
+    ProbeRequest,
+    SemanticIndexRequest,
+    SemanticSearchRequest,
+    SpeakerDiarizationRequest,
+    SpeakerReclusterRequest,
+    WaveformRequest,
+)
 
 
 def build_router(bindings: dict[str, Any]) -> APIRouter:
+    from ..app import CoreState
+
     router = APIRouter()
-    AngleGroupCreateRequest = bindings['AngleGroupCreateRequest']
-    AngleOffsetRequest = bindings['AngleOffsetRequest']
-    AngleSyncRequest = bindings['AngleSyncRequest']
-    Any = bindings['Any']
-    AssetImportRequest = bindings['AssetImportRequest']
-    AssetRelocateRequest = bindings['AssetRelocateRequest']
     BEAT_ALGORITHM_VERSION = bindings['BEAT_ALGORITHM_VERSION']
-    BeatAnalysisRequest = bindings['BeatAnalysisRequest']
     CV_ALGORITHM_VERSION = bindings['CV_ALGORITHM_VERSION']
-    CoreState = bindings['CoreState']
     CvAnalysisError = bindings['CvAnalysisError']
-    CvAnalysisRequest = bindings['CvAnalysisRequest']
-    DecodeFramesRequest = bindings['DecodeFramesRequest']
-    Depends = bindings['Depends']
     DomainError = bindings['DomainError']
-    FilmstripRequest = bindings['FilmstripRequest']
     FrameDecodeError = bindings['FrameDecodeError']
-    KeyframeCreateRequest = bindings['KeyframeCreateRequest']
-    KeyframeExcludeRequest = bindings['KeyframeExcludeRequest']
-    KeyframePreviewRequest = bindings['KeyframePreviewRequest']
     Path = bindings['Path']
     PcmChunkError = bindings['PcmChunkError']
-    PcmChunkRequest = bindings['PcmChunkRequest']
-    PreviewSourceRequest = bindings['PreviewSourceRequest']
-    ProbeRequest = bindings['ProbeRequest']
-    Response = bindings['Response']
     SPEAKER_ALGORITHM_VERSION = bindings['SPEAKER_ALGORITHM_VERSION']
-    SemanticIndexRequest = bindings['SemanticIndexRequest']
-    SemanticSearchRequest = bindings['SemanticSearchRequest']
-    SpeakerDiarizationRequest = bindings['SpeakerDiarizationRequest']
-    SpeakerReclusterRequest = bindings['SpeakerReclusterRequest']
-    WaveformRequest = bindings['WaveformRequest']
     _domain = bindings['_domain']
     _error = bindings['_error']
     _preview_source_asset_row = bindings['_preview_source_asset_row']
@@ -123,7 +125,10 @@ def build_router(bindings: dict[str, Any]) -> APIRouter:
             )
         except DomainError as exc:
             raise _domain(exc) from exc
-        return {"removed_clips": counts.get("removed_clips", 0), "removed_captions": counts.get("removed_captions", 0)}
+        return {
+            "removed_clips": counts.get("removed_clips", 0),
+            "removed_captions": counts.get("removed_captions", 0),
+        }
 
     @router.post("/api/v1/projects/{project_id}/assets/{asset_id}/preview-source")
     async def get_preview_source(
@@ -246,7 +251,9 @@ def build_router(bindings: dict[str, Any]) -> APIRouter:
                     project_id, asset_row, resolved_path["path"], step_ms)
                 status = "queued"
             return {
-                "cache_key": state.filmstrips.filmstrip_cache_key(asset_row["fingerprint"], step_ms),
+                "cache_key": state.filmstrips.filmstrip_cache_key(
+                    asset_row["fingerprint"], step_ms
+                ),
                 "step_ms": step_ms,
                 "status": status,
                 "job_id": job_id,
@@ -286,7 +293,8 @@ def build_router(bindings: dict[str, Any]) -> APIRouter:
                 "confidence": (summary or {}).get("confidence"),
                 "beat_count": (summary or {}).get("beat_count"),
                 "downbeat_count": (summary or {}).get("downbeat_count"),
-                "algorithm_version": (summary or {}).get("algorithm_version") or str(BEAT_ALGORITHM_VERSION),
+                "algorithm_version": (summary or {}).get("algorithm_version")
+                or str(BEAT_ALGORITHM_VERSION),
                 "reason": (summary or {}).get("reason"),
             }
         except DomainError as exc:
@@ -578,7 +586,9 @@ def build_router(bindings: dict[str, Any]) -> APIRouter:
     ) -> dict[str, Any]:
         """登记同步作业（generate=True）；组内全可用且指纹相符时幂等短路。"""
         try:
-            job_id = state.angle_sync.create_sync_job(project_id, group_id) if request.generate else None
+            job_id = (
+                state.angle_sync.create_sync_job(project_id, group_id) if request.generate else None
+            )
             return {"job_id": job_id, "group": state.angle_sync.group_summary(project_id, group_id)}
         except DomainError as exc:
             raise _domain(exc) from exc
