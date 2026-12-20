@@ -897,6 +897,13 @@ export class PreviewSession {
     const oldCanvasW = this.ir.canvas.width;
     const oldCanvasH = this.ir.canvas.height;
     this.ir = nextIr;
+    this.inputById.clear();
+    this.inputIndexById.clear();
+    for (let i = 0; i < nextIr.inputs.length; i++) {
+      const input = nextIr.inputs[i]!;
+      this.inputById.set(input.input_id, input);
+      this.inputIndexById.set(input.input_id, i);
+    }
     // C20a：换表同步换帧源（引用一致性保持）；v2 注入帧源由调用方重建后传入
     this.frames = nextFrames ?? arrayFrameSource(nextIr);
     this.externalFrames = nextFrames !== undefined;
@@ -908,7 +915,7 @@ export class PreviewSession {
       const next = nextIr.segments.find(segment => segment.clip_id === clipId);
       if (!next) { // clip 已删除：停声、断开、清理 rig
         const previous = oldSegs.get(clipId);
-        const input = previous && nextIr.inputs.find(item => item.input_id === previous.input_id);
+        const input = previous ? this.inputById.get(previous.input_id) : undefined;
         if (input && this.audioCtx) {
           const key = `${input.asset_id}|${oldAudioCacheBindingGeneration}|${this.audioCtx.sampleRate}`;
           this.audioCache?.release(key, clipId);
