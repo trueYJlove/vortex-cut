@@ -271,6 +271,7 @@ const state = {
   textureBytes: 0,
   /** 每个输入各自尝试 direct，某一素材失败不会改变其他输入的上传路径。 */
   frameUploadMode: new Map<string, "probe" | "direct" | "copyTo">(),
+  directUploadFailures: new Map<string, number>(),
   forceCopyTo: false,
   /** B13-R 驻留遥测计数（见 FrameResidency）。 */
   framesIn: 0,
@@ -362,6 +363,7 @@ function handleInit(message: WorkerInit): void {
     state.geometry.set(input.inputId, { width: input.width, height: input.height });
     state.inputGenerations.set(input.inputId, 1); // B13：init 输入 = 第 1 代
     state.frameUploadMode.set(input.inputId, state.forceCopyTo ? "copyTo" : "probe");
+    state.directUploadFailures.set(input.inputId, 0);
     state.ring.set(input.inputId, Array.from({ length: state.ringDepth }, () => ({ y: createYuvTexture(gl), uv: createYuvTexture(gl) })));
     state.textureBytes += textureBytesOf(input.width, input.height, state.ringDepth, false);
   }
@@ -433,6 +435,7 @@ async function uploadToTextures(inputId: string, frame: VideoFrame, targetY: Web
       const directError = gl.getError();
       if (directError === gl.NO_ERROR) {
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        state.directUploadFailures.set(inputId, 0);
         if (state.frameUploadMode.get(inputId) !== "direct") {
           state.frameUploadMode.set(inputId, "direct");
           setInputTexturesLinear(inputId);
@@ -440,7 +443,13 @@ async function uploadToTextures(inputId: string, frame: VideoFrame, targetY: Web
         frame.close();
         return { copyToMs: 0, texMs: Math.round((performance.now() - directStart) * 1000) / 1000 };
       }
-      state.frameUploadMode.set(inputId, "copyTo");
+      if (state.frameUploadMode.get(inputId) === "direct") {
+        const failures = (state.directUploadFailures.get(inputId) ?? 0) + 1;
+        state.directUploadFailures.set(inputId, failures);
+        if (failures >= 3) state.frameUploadMode.set(inputId, "copyTo");
+      } else {
+        state.frameUploadMode.set(inputId, "copyTo");
+      }
     }
     const cw = width >> 1;
     const ch = height >> 1;
@@ -737,6 +746,7 @@ function handleRegisterInput(message: Extract<WorkerRequest, { type: "registerIn
   state.geometry.set(message.inputId, { width: message.geometry.width, height: message.geometry.height });
   state.sourceWidth.set(message.inputId, message.geometry.width);
   state.frameUploadMode.set(message.inputId, state.forceCopyTo ? "copyTo" : "probe");
+  state.directUploadFailures.set(message.inputId, 0);
   state.ring.set(message.inputId, Array.from({ length: message.ringDepth }, () => ({ y: createYuvTexture(gl), uv: createYuvTexture(gl) })));
   if (message.shadow) {
     // 影子槽按需在 shadowPair 惰性创建——此处显式预建以纳入记账
@@ -787,6 +797,7 @@ function releaseInputTextures(inputId: string, generation: number): boolean {
   state.shadowY.delete(inputId);
   state.shadowUV.delete(inputId);
   state.frameUploadMode.delete(inputId);
+  state.directUploadFailures.delete(inputId);
   const imageTexture = state.imageTex.get(inputId);
   if (imageTexture) {
     gl.deleteTexture(imageTexture);
