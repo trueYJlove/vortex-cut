@@ -205,6 +205,8 @@ export class PreviewSession {
   private get rigs(): Map<string, InputRig> { return this.decodePipeline.rigs; }
   /** Input usage is per input_id because one asset can be used as both picture and sound. */
   private readonly decodeUsageByInput = new Map<string, MutableInputDecodeUsageCounters>();
+  private readonly inputById = new Map<string, Ir["inputs"][number]>();
+  private readonly inputIndexById = new Map<string, number>();
   private rafId = 0;
   private playbackTimer: ReturnType<typeof setTimeout> | null = null;
   private playing = false;
@@ -393,6 +395,11 @@ export class PreviewSession {
   private constructor(ir: Ir, frames?: FrameSource) {
     editorPerf.record("session_open", 0, this.perfId);
     this.ir = ir;
+    for (let i = 0; i < ir.inputs.length; i++) {
+      const input = ir.inputs[i]!;
+      this.inputById.set(input.input_id, input);
+      this.inputIndexById.set(input.input_id, i);
+    }
     for (const input of ir.inputs) {
       this.decodeUsageByInput.set(input.input_id, {
         input_id: input.input_id,
@@ -1282,7 +1289,7 @@ export class PreviewSession {
       if (this.disposed || epoch !== this.seekEpoch || generation !== rig.chainGeneration) { this.skippedUploads += 1; return; }
       const decodeStart = performance.now();
       const perfRequest = ++this.perfRequest;
-      const perfInput = editorPerf.enabled ? this.ir.inputs.findIndex(item => item.input_id === inputId) : -1;
+      const perfInput = editorPerf.enabled ? (this.inputIndexById.get(inputId) ?? -1) : -1;
       this.decodeInFlight += 1;
       let decoded: DecodedFrame;
       try {
@@ -1371,7 +1378,7 @@ export class PreviewSession {
       if (epoch !== this.seekEpoch || generation !== rig.chainGeneration) return;
       const decodeStart = performance.now();
       const perfRequest = ++this.perfRequest;
-      const perfInput = editorPerf.enabled ? this.ir.inputs.findIndex(item => item.input_id === inputId) : -1;
+      const perfInput = editorPerf.enabled ? (this.inputIndexById.get(inputId) ?? -1) : -1;
       this.decodeInFlight += 1;
       try {
         const decoded = await this.decodeInput(rig, inputId, srcN);
@@ -1613,7 +1620,7 @@ export class PreviewSession {
           rig.inFlight.set(warm.srcN, generation);
           rig.fed = Math.max(rig.fed, warm.srcN);
           editorPerf.record("chain_warm", 0, this.perfId, 0, this.seekEpoch, warm.srcN,
-            editorPerf.enabled ? this.ir.inputs.findIndex(item => item.input_id === inputId) : -1);
+            editorPerf.enabled ? (this.inputIndexById.get(inputId) ?? -1) : -1);
           void this.uploadRing(rig, inputId, warm.srcN)
             .catch(error => this.noteDecodeError(inputId, warm.srcN, error))
             .finally(() => {
@@ -1653,7 +1660,7 @@ export class PreviewSession {
     if (!this.audioCtx || !this.audioCache || this.disposed) return;
     const rig = this.audioRigs.get(clipId);
     if (!rig || rig.buffer || rig.workletBuffer) return;
-    const input = this.ir.inputs.find(item => item.input_id === inputId);
+    const input = this.inputById.get(inputId);
     if (!input?.has_audio) return;
     const ticket = this.tickets?.get(input.asset_id);
     if (!ticket) return;
@@ -1881,7 +1888,7 @@ export class PreviewSession {
   /** rig → asset_id（IR 段表反查；流式喂块用）。 */
   private assetOfRig(rig: AudioRig): string {
     const segment = this.ir.segments.find(item => this.audioRigs.get(item.clip_id) === rig);
-    const input = this.ir.inputs.find(item => item.input_id === segment?.input_id);
+    const input = segment ? this.inputById.get(segment.input_id) : undefined;
     return input?.asset_id ?? "";
   }
 
@@ -1918,7 +1925,7 @@ export class PreviewSession {
       for (const segment of this.ir.segments) {
         const cfg = this.audioByClip.get(segment.clip_id);
         if (!cfg || !cfg.enabled || !mediaRateIsPlayable(this.effectiveRigSpeed(segment.speed_milli / 1000))) continue;
-        const input = this.ir.inputs.find(item => item.input_id === segment.input_id);
+        const input = this.inputById.get(segment.input_id);
         if (!input?.has_audio) continue;
         const startUs = segment.output_start_us ?? segment.timeline_start_us;
         if (startUs > tUs && startUs <= tUs + warmupHorizonUs) warmups.add(segment.clip_id);
@@ -1927,7 +1934,7 @@ export class PreviewSession {
     for (const segment of this.ir.segments) {
       const cfg = this.audioByClip.get(segment.clip_id);
       if (!cfg || !cfg.enabled) continue;
-      const input = this.ir.inputs.find(item => item.input_id === segment.input_id);
+      const input = this.inputById.get(segment.input_id);
       if (!input?.has_audio) continue;
       const speed = segment.speed_milli / 1000;
       if (!mediaRateIsPlayable(this.effectiveRigSpeed(speed))) continue;

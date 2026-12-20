@@ -15,8 +15,8 @@ from typing import Any
 
 # 输出时间域：当前合成时间域 30fps（ir.py FPS 同源常量，代理侧保持一致）
 OUTPUT_FPS = 30
-# GOP 上限（帧）：闭合 GOP 减少回退重解代价（B11 规范"≤15 帧"）
-GOP_FRAMES = 15
+# GOP 上限（帧）：闭合 GOP 8 帧（30fps 下约 0.267s，对齐 OpenFilm 0.25s 短 GOP 寻址体验，满足 B11 "≤15 帧"）
+GOP_FRAMES = 8
 
 # 短边档位（显示域短边像素）。档位字符串参与派生缓存 params——新增/修改
 # 档位即键变化，不与旧条目互撞。
