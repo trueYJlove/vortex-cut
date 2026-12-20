@@ -278,9 +278,9 @@ const HEALTHY_DELIVERIES_PER_RAISE = 3;
  *  持有窗前摄到该深度，保证解码器已经吐出、客户端即将顺序请求的帧不被驱逐。 */
 let feedAheadPeak = 0;
 
-/** 当前未 close 的持有帧总数（预算口径三处合计）。 */
+/** 当前未 close 的持有帧总数（持有窗 + LRU 缓存 + 中间延迟关闭环 + GOP 锚）。 */
 function heldFrameCount(): number {
-  return readyByPts.size + cache.size + (gopAnchor ? 1 : 0);
+  return readyByPts.size + cache.size + intermediateRing.length + (gopAnchor ? 1 : 0);
 }
 
 /** 持有窗里是否有「消费前沿之前」的陈旧帧（fps 不匹配/变速素材的固有产物）。 */
@@ -300,6 +300,7 @@ function hasStaleStashed(): boolean {
  *  已回退——窗是预读跑道，优先级高于缓存。） */
 function releaseForBudget(): void {
   while (heldFrameCount() >= unclosedBudget) {
+    if (intermediateRing.length > 0) { drainIntermediateRing(); continue; }
     if (hasStaleStashed()) { evictNewestStashed(); continue; }
     if (cache.size > 0) {
       const oldest = cache.keys().next().value as number | undefined;
@@ -331,6 +332,7 @@ function shrinkForBackpressure(): number {
   // 窗容量，于是自愈时 `want = peak + 2` 只剩 7——窗再也回不到实测需要的 12。窗口
   // 的收缩/回升由「预算 + growHoldCapFor 的新峰值门槛」共同约束，见该函数。
   while (heldFrameCount() > unclosedBudget) {
+    if (intermediateRing.length > 0) { drainIntermediateRing(); continue; }
     if (readyByPts.size > 0) { evictNewestStashed(); continue; }
     if (cache.size > 0) { releaseForBudget(); continue; }
     break;
@@ -975,18 +977,27 @@ function cancelDecodeRequest(id: number): void {
   decoderSession.activeRequest = null;
   clearActiveRequestTimer();
   feedGeneration += 1; // 作废正在等 Range/批间让步的旧喂包流
-  clearHeldFrames();
-  try {
-    decoder?.reset();
-    if (decoderConfig) decoder?.configure(decoderConfig);
-  } catch { /* 下个请求按干净锚点重试 */ }
-  fedIndex = -1;
-  lastFedSample = -1;
-  lastTargetKey = -1;
-  pendingAnchorPts = -1;
-  requestFrontier = -1;
-  requestFrontierRank = -1;
-  emittedRankMax = -1;
+  const nextQueued = decoderSession.queue[0];
+  const canSoftCancelInSameGop = Boolean(
+    nextQueued
+    && sampleIndex
+    && lastTargetKey >= 0
+    && keyframeAtOrBefore(sampleIndex, nextQueued.sampleIndex) === lastTargetKey,
+  );
+  if (!canSoftCancelInSameGop) {
+    clearHeldFrames();
+    try {
+      decoder?.reset();
+      if (decoderConfig) decoder?.configure(decoderConfig);
+    } catch { /* 下个请求按干净锚点重试 */ }
+    fedIndex = -1;
+    lastFedSample = -1;
+    lastTargetKey = -1;
+    pendingAnchorPts = -1;
+    requestFrontier = -1;
+    requestFrontierRank = -1;
+    emittedRankMax = -1;
+  }
   post({ type: "error", id: cancelled.id, message: "DECODE_CANCELLED: stale active scrub request" });
 }
 
