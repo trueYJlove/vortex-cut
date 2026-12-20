@@ -215,16 +215,16 @@ export function SyntheticPreview(props: SyntheticPreviewProps): React.ReactEleme
     if (requested === proxyAppliedEpoch.current) return;
     if (playing || props.gestureActive) return;
     proxyAppliedEpoch.current = requested;
-    const existing = sessionRefLocal.current;
+    const existing = sessionRef.current;
     if (existing && sourceResolver && typeof existing.refreshProxySources === "function") {
       setProxyNoticeTick(tick => tick + 1);
       let cancelled = false;
       void existing.refreshProxySources().then(swapped => {
-        if (cancelled || swapped || sessionRefLocal.current !== existing || existing.isDisposed) return;
+        if (cancelled || swapped || sessionRef.current !== existing || existing.isDisposed) return;
         proxyForceRebuild.current = true;
         setProxyCommitEpoch(epoch => epoch + 1);
       }).catch(() => {
-        if (cancelled || sessionRefLocal.current !== existing || existing.isDisposed) return;
+        if (cancelled || sessionRef.current !== existing || existing.isDisposed) return;
         proxyForceRebuild.current = true;
         setProxyCommitEpoch(epoch => epoch + 1);
       });

@@ -20,7 +20,7 @@ function makeExternalFrameSource(frameCount: number): {
         ...sampleFrame,
         n: index,
         t_us: Math.round((index * 1_000_000) / 30),
-        main: sampleFrame.main ? { ...sampleFrame.main, src_n: index } : null,
+        main: sampleFrame.main.kind === "segment" ? { ...sampleFrame.main, src_n: index } : sampleFrame.main,
       };
     },
     ensureRange(start: number, end: number) {
@@ -68,13 +68,13 @@ describe("Phase 3: Win3 擦洗方向预取与 refineAfterDrag 落定精修", () 
       ensureCalls.length = 0;
       // 模拟 usePreviewPlayback.seekWhileScrubbing 每次 pointermove 都调用 beginScrubStorm()
       session.beginScrubStorm();
-      void session.seekToFrame(600);
+      void session.seekToFrame(600).catch(() => undefined);
       // 首帧仅记录方向基准，不应盲目触发前向预取
       expect(ensureCalls).toEqual([[600, 601]]);
 
       ensureCalls.length = 0;
       session.beginScrubStorm();
-      void session.seekToFrame(580);
+      void session.seekToFrame(580).catch(() => undefined);
       // 反向拖动（600 → 580）：除目标帧 580 外，Win3 预取必须落在 580 之前
       expect(ensureCalls.length).toBe(2);
       expect(ensureCalls[0]).toEqual([580, 581]);
@@ -82,7 +82,7 @@ describe("Phase 3: Win3 擦洗方向预取与 refineAfterDrag 落定精修", () 
 
       ensureCalls.length = 0;
       session.beginScrubStorm();
-      void session.seekToFrame(620);
+      void session.seekToFrame(620).catch(() => undefined);
       // 切回正向拖动（580 → 620）：Win3 预取必须落在 620 之后
       expect(ensureCalls.length).toBe(2);
       expect(ensureCalls[0]).toEqual([620, 621]);
@@ -111,8 +111,8 @@ describe("Phase 3: Win3 擦洗方向预取与 refineAfterDrag 落定精修", () 
     );
     try {
       // 两次紧邻 seek 触发 dragMode=true
-      void session.seekToFrame(10);
-      void session.seekToFrame(20);
+      void session.seekToFrame(10).catch(() => undefined);
+      void session.seekToFrame(20).catch(() => undefined);
       expect(session.seekMetrics.drag_mode).toBe(true);
 
       // 立即落定精修（距离上次 seek < 5ms）：不得重新进入 dragMode=true

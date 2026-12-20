@@ -6,6 +6,9 @@ import { fixturePreviewIrPresentation } from "./fixtures/preview-ir.js";
 import { ScriptedWorker, stubOffscreenCanvas } from "./fixtures/preview-worker-stubs.js";
 
 class HotSwapWorker extends ScriptedWorker {
+  constructor() {
+    super("ready");
+  }
   override postMessage(message: any) {
     super.postMessage(message);
     if (message.type === "registerInput") {
