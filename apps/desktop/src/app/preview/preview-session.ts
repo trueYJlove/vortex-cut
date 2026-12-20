@@ -231,10 +231,17 @@ export class PreviewSession {
    *  命中它，曾击穿 C20c 的取窗数契约；显式标志只由真实拖动驱动。 */
   private scrubStorm = false;
 
-  /** 拖动开始：允许方向性窗口预取（Win3）。 */
-  beginScrubStorm(): void { this.scrubStorm = true; this.dragTarget = -1; }
-  /** 拖动结束：停用预取。 */
-  endScrubStorm(): void { this.scrubStorm = false; }
+  /** 拖动开始：允许方向性窗口预取（Win3；幂等，避免连续 pointermove 重置方向基准）。 */
+  beginScrubStorm(): void {
+    if (this.scrubStorm) return;
+    this.scrubStorm = true;
+    this.dragTarget = -1;
+  }
+  /** 拖动结束：停用预取并清零方向基准。 */
+  endScrubStorm(): void {
+    this.scrubStorm = false;
+    this.dragTarget = -1;
+  }
   private taskTimes: number[] = [];
   private decodeTimes: number[] = [];
   /** 按 **input_id** 分开的解码耗时簿记（decodeTimes 保留不动，维持既有指标
@@ -2195,10 +2202,12 @@ export class PreviewSession {
     // 隔离复测曾疑其引发 p99 尾刺，后证尾刺在 pristine 代码同样出现（环境固有），
     // 与本预取无关。fire-and-forget 不阻塞 seek 主路径。
     if (this.scrubStorm && this.externalFrames) {
-      const dir = Math.sign(index - this.dragTarget);
-      if (dir !== 0) {
-        const next = Math.max(0, Math.min(index + dir * Math.max(1, this.prefetchSpan) * PREVIEW_IR_V2_MAX_WINDOW_FRAMES, this.frames.frameCount - 1));
-        void this.frames.ensureRange?.(next, next + 1, this.lifetime.signal);
+      if (this.dragTarget >= 0) {
+        const dir = Math.sign(index - this.dragTarget);
+        if (dir !== 0) {
+          const next = Math.max(0, Math.min(index + dir * Math.max(1, this.prefetchSpan) * PREVIEW_IR_V2_MAX_WINDOW_FRAMES, this.frames.frameCount - 1));
+          void this.frames.ensureRange?.(next, next + 1, this.lifetime.signal);
+        }
       }
       this.dragTarget = index;
     }
@@ -2289,8 +2298,9 @@ export class PreviewSession {
   /** 拖拽结束后的全量精修（覆盖 PiP/转场槽位），快速档期间跳过的内容由此补齐。 */
   async refineAfterDrag(): Promise<void> {
     this.dragMode = false;
+    // 清零上次 seek 墙钟：确保松手后立即调用 refineAfterDrag 不会被 <250ms 启发式重新判回 dragMode=true
+    this.lastSeekWall = 0;
     await this.seekToFrame(this.currentFrame);
-    // seekToFrame 内部的 epoch 自增会置 dragMode=false，二次确认状态
     this.dragMode = false;
   }
 
