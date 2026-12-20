@@ -238,3 +238,23 @@ def test_add_reference_enforces_project_asset_ownership(tmp_path: Path) -> None:
     cache.add_reference(key, "p1", "a1")  # 合法
     with pytest.raises(sqlite3.IntegrityError):
         cache.add_reference(key, "p1", "missing-asset")
+
+
+def test_pending_generation_scoped_to_job_and_cache_key(tmp_path: Path) -> None:
+    cache = _cache(tmp_path)
+    with cache.db.connection() as conn:
+        conn.execute(
+            "INSERT INTO jobs (id,project_id,asset_id,kind,type,status,stage,progress,input_json,"
+            "resource_class,attempt,created_at,updated_at) VALUES "
+            "('j','p1','a1','waveform','waveform','queued','queued',0,?, 'light',1,'now','now')",
+            ('{"cache_key":"wave-key"}',),
+        )
+    lookup = cache.generation_entry
+    assert lookup("p1", "a1", "waveform", "wave-key") == {"status": "queued"}
+    assert not lookup("p2", "a1", "waveform", "wave-key")
+    assert not lookup("p1", "a2", "waveform", "wave-key")
+    assert not lookup("p1", "a1", "filmstrip", "wave-key")
+    assert not lookup("p1", "a1", "waveform", "other")
+    with cache.db.connection() as conn:
+        conn.execute("UPDATE jobs SET status='failed' WHERE id='j'")
+    assert not lookup("p1", "a1", "waveform", "wave-key")

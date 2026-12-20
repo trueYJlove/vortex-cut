@@ -8,10 +8,17 @@ resolve_asset_path/current_source 两处同步调用点 NameError。Core 单测�
 """
 from __future__ import annotations
 
+import asyncio
 import json
+import os
+import threading
 from pathlib import Path
+from unittest.mock import patch
+
+import pytest
 
 from aivs_core.database import Database, json_dumps, sha256_file
+from aivs_core.errors import DomainError
 from aivs_core.projects import ProjectAssetService, modified_iso
 
 NOW = "2026-01-01T00:00:00Z"
@@ -83,3 +90,52 @@ def test_resolve_asset_path_detects_file_change(tmp_path: Path) -> None:
         raise AssertionError("expected ASSET_CHANGED")
     except Exception as exc:  # DomainError
         assert getattr(exc, "code", None) == "ASSET_CHANGED"
+
+
+async def test_preview_resolves_share_only_inflight_work(tmp_path: Path) -> None:
+    service, media, _ = _service(tmp_path)
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_hash(path: Path) -> str:
+        started.set()
+        assert release.wait(5)
+        return sha256_file(path)
+
+    with patch("aivs_core.projects.sha256_file", side_effect=slow_hash) as digest:
+        first = asyncio.create_task(service.resolve_asset_path_async("a1"))
+        assert await asyncio.to_thread(started.wait, 5)
+        second = asyncio.create_task(service.resolve_asset_path_async("a1"))
+        await asyncio.sleep(0)
+        first.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        assert (await second)["path"] == str(media.resolve())
+        assert digest.call_count == 1
+        await service.resolve_asset_path_async("a1")
+        assert digest.call_count == 2
+
+
+async def test_pcm_revalidates_same_size_and_restored_mtime(tmp_path: Path) -> None:
+    service, media, _ = _service(tmp_path)
+    with patch("aivs_core.projects.sha256_file", wraps=sha256_file) as digest:
+        assert await service.resolve_pcm_source("a1") == str(media.resolve())
+        await service.resolve_pcm_source("a1")
+        assert digest.call_count == 1
+        before = media.stat()
+        media.write_bytes(b"x" * before.st_size)
+        os.utime(media, ns=(before.st_atime_ns, before.st_mtime_ns))
+        with pytest.raises(DomainError, match="素材文件已变化"):
+            await service.resolve_pcm_source("a1")
+        assert digest.call_count == 2
+
+
+async def test_pcm_if_change_stamp_unavailable_check_every_request(tmp_path: Path) -> None:
+    service, _, _ = _service(tmp_path)
+    with patch("aivs_core.projects._change_stamp", return_value=None), patch(
+        "aivs_core.projects.sha256_file", wraps=sha256_file
+    ) as digest:
+        await service.resolve_pcm_source("a1")
+        await service.resolve_pcm_source("a1")
+        assert digest.call_count == 2

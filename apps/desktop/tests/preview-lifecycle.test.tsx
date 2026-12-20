@@ -282,6 +282,59 @@ describe("A01 PreviewSession.create 资源栈", () => {
     expect(inputIds).toContain("in_1");
   });
 
+  it("rAF 长时间停发时播放仍推进，恢复后单路驱动，暂停时双路回收", async () => {
+    stubOffscreenCanvas();
+    const session = await PreviewSession.create(document.createElement("div"), freshIr(), TICKETS);
+    vi.useFakeTimers();
+    const request = vi.fn((_cb: FrameRequestCallback) => 42);
+    const cancel = vi.fn();
+    vi.stubGlobal("requestAnimationFrame", request);
+    vi.stubGlobal("cancelAnimationFrame", cancel);
+    const pump = vi.spyOn(session as unknown as { pump(n: number): void }, "pump")
+      .mockImplementation(() => {});
+    try {
+      session.play();
+      await vi.advanceTimersByTimeAsync(50);
+      expect(pump).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(80);
+      expect(pump.mock.calls.some(([target]) => target > 0)).toBe(true);
+      const frame = () => request.mock.calls.at(-1)![0](performance.now());
+      frame();
+      await vi.advanceTimersByTimeAsync(16);
+      frame();
+      const resumed = pump.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(30);
+      expect(pump).toHaveBeenCalledTimes(resumed);
+      frame();
+      expect(pump).toHaveBeenCalledTimes(resumed + 1);
+      session.pause();
+      expect(cancel).toHaveBeenCalledWith(42);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(pump).toHaveBeenCalledTimes(resumed + 1);
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it("原片跨过票据有效期只续签，不触发素材重扫", async () => {
+    stubOffscreenCanvas();
+    const assetMediaTicket = vi.fn().mockResolvedValue({ media_url: "aivideo://media/renewed" });
+    const refreshAsset = vi.fn();
+    window.desktop = { assetMediaTicket, refreshAsset } as never;
+    const session = await PreviewSession.create(document.createElement("div"), freshIr(), TICKETS);
+    try {
+      const decode = ScriptedWorker.instances[1]!;
+      decode.reply({ type: "ticket-refresh-request", id: 99 });
+      await vi.waitFor(() => expect(decode.messages).toContainEqual(expect.objectContaining({
+        type: "ticket-refresh-response", id: 99, refreshUrl: "aivideo://media/renewed",
+      })));
+      expect(assetMediaTicket).toHaveBeenCalledWith("asset_video");
+      expect(refreshAsset).not.toHaveBeenCalled();
+    } finally {
+      session.dispose();
+    }
+  });
+
   it("B13 Range 缓存预算：档位值传入 decode worker init（conservative = 64MiB）", async () => {
     installWorkers();
     stubOffscreenCanvas();

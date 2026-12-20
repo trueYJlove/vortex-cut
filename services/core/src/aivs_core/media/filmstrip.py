@@ -84,6 +84,8 @@ def filmstrip_args(input_path: str, step_ms: int, cell_w: int, duration_s: float
     count = max(1, min(512, math.ceil(duration_s * fps)))
     return [
         "-hide_banner", "-nostdin", "-y",
+        # 与实时播放并行时避免后台解码和缩放各自占满全部逻辑核。
+        "-threads", "2", "-filter_threads", "1",
         "-i", input_path,
         "-map", "0:v:0",
         "-vf", f"fps={fps:.6f},scale={cell_w}:-2,tile=1x{count}",

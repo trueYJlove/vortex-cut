@@ -206,6 +206,7 @@ export class PreviewSession {
   /** Input usage is per input_id because one asset can be used as both picture and sound. */
   private readonly decodeUsageByInput = new Map<string, MutableInputDecodeUsageCounters>();
   private rafId = 0;
+  private playbackTimer: ReturnType<typeof setTimeout> | null = null;
   private playing = false;
   private readonly playbackClock = new PlaybackClock();
   /** B13-R：上次驻留取样墙钟（1Hz 限流）。 */
@@ -595,10 +596,13 @@ export class PreviewSession {
         if (session.disposed) { bitmap.close(); throw new DOMException("Session disposed", "AbortError"); }
         client.uploadImage(input.input_id, bitmap);
       } else {
-        // B12：媒体票据续票回调（5min TTL 到期时 Range 源受控刷新——
-        // refreshAsset 重发同资产新票据；失败由会话错误路径处理）。
+        // Range 续票保持解码源不变。refreshAsset 会重扫整份文件并更新素材状态。
         const refreshTicket = (assetId: string) => async (): Promise<string> => {
-          const refreshed = await window.desktop.refreshAsset(assetId);
+          if (videoSource?.description.mode === "proxy") {
+            if (!sourceResolver) throw new Error("proxy resolver unavailable");
+            return sourceResolver.renewProxy(assetId, videoSource.description);
+          }
+          const refreshed = await window.desktop.assetMediaTicket(assetId);
           if (!refreshed?.media_url) throw new Error("ticket refresh failed");
           return refreshed.media_url;
         };
@@ -1930,8 +1934,14 @@ export class PreviewSession {
       const startUs = segment.output_start_us ?? segment.timeline_start_us;
       const endUs = segment.output_end_us ?? segment.timeline_end_us;
       if (tUs < startUs || tUs > endUs) {
-        // 未活跃但在预热窗口内：触发一次解码请求（single-flight 去重）
-        if (warmups.has(segment.clip_id)) void this.ensureAudioBuffer(segment.clip_id, segment.input_id);
+        if (!warmups.has(segment.clip_id)) continue;
+        // 长片必须在预热和入段使用同一路径。整段 fetch 可能在入段后仍占用数 GB。
+        if (this.useStreamingFor(input)) {
+          const first = Math.floor(segment.source_start_us / 1e6 * PCM_CHUNK_SAMPLE_RATE / PCM_CHUNK_SAMPLES);
+          void this.streamLoader!.requestChunk(input.asset_id, first * PCM_CHUNK_SAMPLES);
+        } else {
+          void this.ensureAudioBuffer(segment.clip_id, segment.input_id);
+        }
         continue;
       }
       active.add(segment.clip_id);
@@ -2255,15 +2265,39 @@ export class PreviewSession {
         this.onEnded?.();
         return;
       }
-      this.rafId = requestAnimationFrame(tick);
     };
-    this.rafId = requestAnimationFrame(tick);
+
+    // 窗口被遮挡或显示器休眠时，Chromium 的 rAF 可能降至 1 Hz。
+    // 两种唤醒共用同一播放时钟。正常时只在 rAF 合成；迟到才由定时器接管。
+    const graceMs = 64;
+    const pollMs = Math.max(8, Math.min(16, Math.floor(500 / fps)));
+    let lastFrameAt = performance.now();
+    let fallback = false;
+    const onFrame = () => {
+      if (!this.playing || this.disposed) return;
+      const now = performance.now();
+      if (now - lastFrameAt < graceMs) fallback = false;
+      lastFrameAt = now;
+      this.rafId = requestAnimationFrame(onFrame);
+      if (!fallback) tick();
+    };
+    const checkFrame = () => {
+      if (!this.playing || this.disposed) return;
+      const remaining = graceMs - (performance.now() - lastFrameAt);
+      if (remaining <= 0) fallback = true;
+      this.playbackTimer = setTimeout(checkFrame, fallback ? pollMs : Math.ceil(remaining));
+      if (fallback) tick();
+    };
+    this.rafId = requestAnimationFrame(onFrame);
+    this.playbackTimer = setTimeout(checkFrame, graceMs);
   }
 
   pause(): void {
     this.playing = false;
     if (this.rafId) cancelAnimationFrame(this.rafId);
     this.rafId = 0;
+    if (this.playbackTimer !== null) clearTimeout(this.playbackTimer);
+    this.playbackTimer = null;
     this.pauseAudio();
   }
 

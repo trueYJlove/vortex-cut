@@ -98,6 +98,25 @@ class DerivedMediaCache:
 
     # ---- 布局 ----
 
+    def generation_entry(
+        self, project_id: str, asset_id: str, kind: str, key: str,
+    ) -> dict[str, Any]:
+        """生成入口专用。排队到 begin_build 之间还没有缓存行，轮询也必须幂等。"""
+        with self.db.connection() as db:
+            row = db.execute(
+                "SELECT status,size_bytes FROM derived_media_cache WHERE cache_key=?", (key,),
+            ).fetchone()
+            if row and row["status"] in {"ready", "building"}:
+                return dict(row)
+            pending = db.execute(
+                "SELECT 1 FROM jobs WHERE project_id=? AND asset_id=? AND kind=? "
+                "AND status IN ('queued','running') AND json_extract(input_json,'$.cache_key')=? "
+                "LIMIT 1", (project_id, asset_id, kind, key),
+            ).fetchone()
+            if pending:
+                return {"status": "queued"}
+            return dict(row) if row else {}
+
     def entry_root(self, cache_key: str, kind: str) -> Path:
         if kind not in KINDS:
             raise ValueError(f"unknown derived kind: {kind}")

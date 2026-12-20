@@ -37,13 +37,16 @@ def build_router(bindings: dict[str, Any]) -> APIRouter:
             profile = request.profile_id or state.preview_source.describe(
                 asset_row, "auto")["profile_id"]
             state.preview_source.proxy_params(profile)
-            entry = state.preview_source.proxy_entry(asset_row, profile)
-            entry_status = (entry or {}).get("status")
-            # failed 允许重登记（显式 retry/重进视口）；ready/building/queued 幂等短路
-            if entry_status in {"ready", "building", "queued"}:
-                return {"job_id": None, "cache_key": (entry or {}).get("cache_key"),
-                        "status": entry_status}
-            resolved_path = state.projects.resolve_asset_path(asset_id)
+            key = state.preview_source.proxy_cache_key(asset_row["fingerprint"], profile)
+            entry = state.derived_cache.generation_entry(project_id, asset_id, "proxy", key)
+            busy = {"ready", "building", "queued"}
+            if entry.get("status") in busy:
+                return {"job_id": None, "cache_key": key, "status": entry["status"]}
+            resolved_path = await state.projects.resolve_asset_path_async(asset_id)
+            _preview_source_asset_row(state, project_id, asset_id)
+            entry = state.derived_cache.generation_entry(project_id, asset_id, "proxy", key)
+            if entry.get("status") in busy:
+                return {"job_id": None, "cache_key": key, "status": entry["status"]}
             job_id = state.preview_source.create_proxy_job(
                 project_id, asset_row, profile, resolved_path["path"],
                 request.encoder_mode,

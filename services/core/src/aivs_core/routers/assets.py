@@ -149,35 +149,27 @@ def build_router(bindings: dict[str, Any]) -> APIRouter:
             else:
                 # 未指定档位：按源几何自动选择（与 describe 一致）
                 profile = state.preview_source.describe(asset_row, "auto")["profile_id"]
-            proxy = state.preview_source.proxy_entry(asset_row, profile) if (
-                request.mode == "proxy" or request.mode == "auto"
-            ) else None
+            proxy = None
+            job_id = None
+            if request.mode in {"proxy", "auto"}:
+                key = state.preview_source.proxy_cache_key(asset_row["fingerprint"], profile)
+                entry = state.derived_cache.generation_entry(project_id, asset_id, "proxy", key)
+                busy = {"ready", "building", "queued"}
+                if request.generate and request.mode == "proxy" and entry.get("status") not in busy:
+                    resolved = await state.projects.resolve_asset_path_async(asset_id)
+                    _preview_source_asset_row(state, project_id, asset_id)
+                    entry = state.derived_cache.generation_entry(project_id, asset_id, "proxy", key)
+                    if entry.get("status") not in busy:
+                        job_id = state.preview_source.create_proxy_job(
+                            project_id, asset_row, profile, resolved["path"], request.encoder_mode,
+                        )
+                        entry = {"status": "building", "size_bytes": 0}
+                if entry:
+                    proxy = {"cache_key": key, **entry}
             description = state.preview_source.describe(
                 asset_row, request.mode, profile_id=profile, proxy=proxy,
             )
-            job_id: str | None = None
-            proxy_status = (proxy or {}).get("status")
-            generate_allowed = (
-                request.generate
-                and request.mode == "proxy"
-                # failed 允许重登记（显式 retry/重进视口）；ready/building/queued 幂等短路
-                and proxy_status not in {"ready", "building", "queued"}
-            )
-            if generate_allowed:
-                resolved_path = state.projects.resolve_asset_path(asset_id)
-                job_id = state.preview_source.create_proxy_job(
-                    project_id, asset_row, description["profile_id"],
-                    resolved_path["path"], request.encoder_mode,
-                )
-                # 回显 pending 状态（调用方立即知道作业在途）
-                description = state.preview_source.describe(
-                    asset_row, request.mode, profile_id=profile,
-                    proxy={"cache_key": state.preview_source.proxy_cache_key(
-                        asset_row["fingerprint"], description["profile_id"]),
-                        "status": "building", "size_bytes": 0},
-                )
-            if "job_id" not in description:
-                description["job_id"] = job_id
+            description["job_id"] = job_id
             return description
         except DomainError as exc:
             raise _domain(exc) from exc
@@ -197,20 +189,21 @@ def build_router(bindings: dict[str, Any]) -> APIRouter:
             if not (json_loads(asset_row["media_info_json"] or "{}").get("audio_streams") or []):
                 raise _domain(DomainError(
                     "MEDIA_NO_AUDIO", "素材无音轨，不生成波形"))
-            entry = state.waveform.waveform_entry(asset_row)
+            key = state.waveform.waveform_cache_key(asset_row["fingerprint"])
+
+            entry = state.derived_cache.generation_entry(project_id, asset_id, "waveform", key)
             job_id: str | None = None
-            status = (entry or {}).get("status")
-            if (
-                request.generate
-                # failed 允许重登记（显式 retry/重进视口）；ready/building/queued 幂等短路
-                and status not in {"ready", "building", "queued"}
-            ):
-                resolved_path = state.projects.resolve_asset_path(asset_id)
-                job_id = state.waveform.create_waveform_job(
-                    project_id, asset_row, resolved_path["path"])
-                status = "queued"
+            if request.generate and entry.get("status") not in {"ready", "building", "queued"}:
+                resolved_path = await state.projects.resolve_asset_path_async(asset_id)
+                # 等待校验期间项目可能归档，或另一个请求已经入队。
+                _preview_source_asset_row(state, project_id, asset_id)
+                entry = state.derived_cache.generation_entry(project_id, asset_id, "waveform", key)
+                if entry.get("status") not in {"ready", "building", "queued"}:
+                    job_id = state.waveform.create_waveform_job(
+                        project_id, asset_row, resolved_path["path"])
+            status = "queued" if job_id else entry.get("status")
             return {
-                "cache_key": state.waveform.waveform_cache_key(asset_row["fingerprint"]),
+                "cache_key": key,
                 "status": status,
                 "job_id": job_id,
                 "size_bytes": (entry or {}).get("size_bytes"),
@@ -239,21 +232,21 @@ def build_router(bindings: dict[str, Any]) -> APIRouter:
                 raise _domain(DomainError(
                     "MEDIA_NO_VIDEO", "素材无视频流，不生成缩略条"))
             step_ms = state.filmstrips.nearest_step(request.step_ms)
-            entry = state.filmstrips.filmstrip_entry(asset_row, step_ms)
+            key = state.filmstrips.filmstrip_cache_key(asset_row["fingerprint"], step_ms)
+
+            entry = state.derived_cache.generation_entry(project_id, asset_id, "filmstrip", key)
             job_id: str | None = None
-            status = (entry or {}).get("status")
-            if (
-                request.generate
-                and status not in {"ready", "building", "queued"}
-            ):
-                resolved_path = state.projects.resolve_asset_path(asset_id)
-                job_id = state.filmstrips.create_filmstrip_job(
-                    project_id, asset_row, resolved_path["path"], step_ms)
-                status = "queued"
+            if request.generate and entry.get("status") not in {"ready", "building", "queued"}:
+                resolved_path = await state.projects.resolve_asset_path_async(asset_id)
+                # 等待校验期间项目可能归档，或另一个请求已经入队。
+                _preview_source_asset_row(state, project_id, asset_id)
+                entry = state.derived_cache.generation_entry(project_id, asset_id, "filmstrip", key)
+                if entry.get("status") not in {"ready", "building", "queued"}:
+                    job_id = state.filmstrips.create_filmstrip_job(
+                        project_id, asset_row, resolved_path["path"], step_ms)
+            status = "queued" if job_id else entry.get("status")
             return {
-                "cache_key": state.filmstrips.filmstrip_cache_key(
-                    asset_row["fingerprint"], step_ms
-                ),
+                "cache_key": key,
                 "step_ms": step_ms,
                 "status": status,
                 "job_id": job_id,
@@ -755,9 +748,9 @@ def build_router(bindings: dict[str, Any]) -> APIRouter:
             if not (json_loads(asset_row["media_info_json"] or "{}").get("audio_streams") or []):
                 raise _domain(DomainError(
                     "MEDIA_NO_AUDIO", "素材无音轨，不生成分块 PCM"))
-            resolved_path = state.projects.resolve_asset_path(asset_id)
-            result = await state.pcm_chunks.ensure_chunk(
-                asset_row, request.start_sample, resolved_path["path"])
+            path = await state.projects.resolve_pcm_source(asset_id)
+            asset_row = _preview_source_asset_row(state, project_id, asset_id)
+            result = await state.pcm_chunks.ensure_chunk(asset_row, request.start_sample, path)
             return {
                 "cache_key": result["cache_key"],
                 "status": result["status"],

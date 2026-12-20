@@ -40,10 +40,8 @@ export class PreviewSourceResolver {
           project_id: this.projectId, asset_id: assetId, mode: "auto",
         });
         if (description.status === "ready" && description.mode === "proxy" && description.cache_key) {
-          const media = await this.deps.previewSourceMediaUrl({
-            project_id: this.projectId, asset_id: assetId, profile_id: description.profile_id,
-          });
-          return { url: media.media_url, isProxy: true, description };
+          const url = await this.renewProxy(assetId, description);
+          return { url, isProxy: true, description };
         }
         // pending/unavailable/original：原源回退（不阻塞预览）
         return null;
@@ -54,6 +52,17 @@ export class PreviewSourceResolver {
     })();
     this.cache.set(assetId, task);
     return task;
+  }
+
+  /** 既有 Range 索引只对原代理有效，续票不得重新 auto 选源。 */
+  async renewProxy(assetId: string, description: PreviewSourceDescription): Promise<string> {
+    const media = await this.deps.previewSourceMediaUrl({
+      project_id: this.projectId, asset_id: assetId, profile_id: description.profile_id,
+    });
+    if (!media.media_url || !description.cache_key || media.cache_key !== description.cache_key) {
+      throw new Error("proxy changed during ticket renewal");
+    }
+    return media.media_url;
   }
 
   /** 会话重建/素材指纹变化时清缓存。 */

@@ -45,7 +45,8 @@ test(`P33 App 内丢帧复测：${label}`, async () => {
   // 观测窗拉长时用例预算必须同步放大，否则 7 分钟硬超时会在长播放中途掀桌。
   test.setTimeout(Math.max(420_000, obsWindowMs + 720_000));
   if (!existsSync(fixture)) throw new Error(`素材不存在：${fixture}`);
-  const dir = join(root, "test-results", `p33-user-drop-${label}-${process.pid}-${Date.now()}`);
+  const longRun = process.env.AIVS_P200_VERIFY === "1";
+  const dir = join(root, longRun ? ".tmp" : "test-results", `p33-user-drop-${label}-${process.pid}-${Date.now()}`);
   await mkdir(join(dir, "user-data"), { recursive: true });
   const env = {
     ...process.env,
@@ -145,10 +146,13 @@ test(`P33 App 内丢帧复测：${label}`, async () => {
       if (!hit) throw new Error("project missing");
       const state = await window.desktop.getTimeline(hit.project_id);
       const document = state.draft?.document ?? state.current_revision.document;
-      return document.clips.reduce((sum, clip) => sum + (clip.timeline_end_us - clip.timeline_start_us), 0);
+      return document.clips.reduce((end, clip) => Math.max(end, clip.timeline_end_us), 0);
     }, projectName);
     await expect.poll(async () => (await readTotal()) > 1_000_000, { timeout: 30_000 }).toBeTruthy();
     const totalUs = await readTotal();
+    if (longRun) expect(totalUs, "P200 需要至少 8 分钟时间线").toBeGreaterThanOrEqual(480_000_000);
+    // 默认观察窗为 0 时，外层超时也必须覆盖实际片长与冷启动。
+    if (longRun) test.setTimeout(Math.max(obsWindowMs, Math.ceil(totalUs / 1000)) + 720_000);
     const expectedFrames = Math.round((totalUs / 1e6) * 30);
     console.log(`[p33drop] ${label} totalUs=${totalUs} expectedFrames≈${expectedFrames}`);
 
@@ -170,6 +174,24 @@ test(`P33 App 内丢帧复测：${label}`, async () => {
       host.__TRACE = [];
     });
 
+    if (longRun) await page.evaluate(() => {
+      const stats = { count: 0, maxGap: 0, slow: 0, hidden: 0 };
+      Object.assign(window, { __p200Frames: stats });
+      let previous = performance.now();
+      const sample = () => {
+        const now = performance.now();
+        const gap = now - previous;
+        previous = now;
+        stats.count++;
+        stats.maxGap = Math.max(stats.maxGap, gap);
+        if (gap > 100) stats.slow++;
+        if (document.hidden) stats.hidden++;
+        requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+    });
+
+    const readFrames = () => page.evaluate(() => (window as unknown as { __p200Frames: unknown }).__p200Frames);
     const playBtn = page.getByRole("button", { name: "播放", exact: true });
     const btnBox = await playBtn.boundingBox();
     if (!btnBox) throw new Error("play button not visible");
@@ -189,6 +211,8 @@ test(`P33 App 内丢帧复测：${label}`, async () => {
     const windowMs = obsWindowMs;
     const loopStart = Date.now();
     const deadline = loopStart + Math.max(120_000, (totalUs / 1000) + 60_000, windowMs);
+    const previous = new Map<string, number>();
+    const maxGap = { compose: 0, submitted: 0 };
     let reachedEnd = false;
     let frozenTailSamples = 0;
     while (Date.now() < deadline) {
@@ -201,8 +225,20 @@ test(`P33 App 内丢帧复测：${label}`, async () => {
       if (perf) {
         for (const event of perf.events as Array<Record<string, unknown>>) perfEvents.push(event);
         perfResidency = perf.residency ?? perfResidency;
+        if (longRun) {
+          for (const event of perf.events as { kind: string; at: number }[]) {
+            const { kind, at } = event;
+            if (kind !== "compose" && kind !== "submitted") continue;
+            maxGap[kind] = Math.max(maxGap[kind], at - (previous.get(kind) ?? at));
+            previous.set(kind, at);
+          }
+          if (trace.length % 30 === 1) {
+            console.log("[P200]", Date.now() - loopStart, tcText, JSON.stringify(maxGap), JSON.stringify(await readFrames()), metrics?.last_error ?? "");
+          }
+        }
       }
-      if (tcUs !== null && tcUs >= totalUs - 1_000_000) {
+      if (tcUs !== null && tcUs >= totalUs - (longRun ? 33_334 : 1_000_000)
+          && (!longRun || await playBtn.isVisible())) {
         reachedEnd = true;
         if (windowMs === 0 || Date.now() - loopStart >= windowMs) break;
         frozenTailSamples += 1;
@@ -232,6 +268,7 @@ test(`P33 App 内丢帧复测：${label}`, async () => {
       // 样本，静止态样本既不产生帧也不产生丢帧，拿来稀释分母就是造假。
       observation_window_min: windowMin > 0 ? windowMin : null,
       frozen_tail_samples: frozenTailSamples,
+      ...(longRun ? { max_gap_ms: maxGap, raf: await readFrames() } : {}),
       reached_end: reachedEnd, metrics_text: metricsText, final: finalMetrics,
       residency: perfResidency, samples: trace, perf_events: perfEvents, decisions,
       // P33 W12 取证：worker 决策 trace 的**原始事件序列**（仅在 AIVS_P33_TRACE=1 时落盘，
@@ -241,13 +278,20 @@ test(`P33 App 内丢帧复测：${label}`, async () => {
         ? await page.evaluate(() => (window as unknown as { __TRACE?: unknown[] }).__TRACE?.slice(-20_000) ?? [])
         : undefined,
     };
-    const outPath = join(root, "evidence", "performance", "preview-smoothness-baseline",
+    const outPath = longRun ? join(dir, "measurement.json") : join(root, "evidence", "performance", "preview-smoothness-baseline",
       `app-drop-${label}${process.env.AIVS_P33_ROUND ? `-r${process.env.AIVS_P33_ROUND}` : ""}.json`);
     await mkdir(dirname(outPath), { recursive: true });
     await writeFile(outPath, JSON.stringify(report, null, 1), "utf8");
     console.log(`[p33drop] metrics: ${metricsText}`);
     console.log(`[p33drop] evidence → ${outPath}`);
 
+    if (longRun) {
+      expect(reachedEnd, "长片必须到达片尾").toBe(true);
+      for (const gap of Object.values(maxGap)) {
+        expect(gap).toBeGreaterThan(0);
+        expect(gap).toBeLessThan(1000);
+      }
+    }
     expect(finalMetrics, "VITE_AIVS_PERF=1 诊断构建才有的 __aivsPreviewMetrics 缺失").toBeTruthy();
     const dropped = Number((finalMetrics as Record<string, unknown>).dropped_frames ?? -1);
     const rate = dropped / expectedFrames;

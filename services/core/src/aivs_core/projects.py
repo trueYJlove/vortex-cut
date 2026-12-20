@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sqlite3
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -32,6 +33,31 @@ def modified_iso(path: Path) -> str:
     )
 
 
+def _change_stamp(path: Path) -> tuple[int, int, int] | None:
+    """文件身份和内容变更时间。Windows st_ctime 是创建时间，不能用于失效。"""
+    try:
+        with path.open("rb") as source:
+            info = os.fstat(source.fileno())
+            changed = info.st_ctime_ns
+            if os.name == "nt":
+                import ctypes
+                import msvcrt
+
+                # FILE_BASIC_INFO: Creation/LastAccess/LastWrite/ChangeTime + attributes.
+                basic = (ctypes.c_int64 * 5)()
+                handle = ctypes.c_void_p(msvcrt.get_osfhandle(source.fileno()))
+                if not ctypes.windll.kernel32.GetFileInformationByHandleEx(
+                    handle, 0, ctypes.byref(basic), ctypes.sizeof(basic)
+                ):
+                    return None
+                changed = basic[3]
+            if not changed or not info.st_ino:
+                return None
+            return info.st_dev, info.st_ino, changed
+    except OSError:
+        return None
+
+
 class ProjectAssetService:
     def __init__(
         self,
@@ -50,6 +76,12 @@ class ProjectAssetService:
         self.purge_asset_clips = purge_asset_clips
         self.transcript_revalidate = transcript_revalidate
         self.detach_keyframe_previews = detach_keyframe_previews
+        self._pcm_verified: dict[
+            str, tuple[tuple[str, str, int, int], tuple[int, int, int]]
+        ] = {}
+        self._resolving: dict[
+            tuple[str, tuple[str, str, int, int]], asyncio.Task[dict[str, str]]
+        ] = {}
 
     _DEFAULT_CANVAS = {"width": 1080, "height": 1920, "fps_num": 30, "fps_den": 1}
 
@@ -593,6 +625,8 @@ class ProjectAssetService:
             row = self._require_asset_row(asset_id)
         except DomainError:
             return None
+        if row["availability"] != "available":
+            return None
         location = self._location(asset_id)
         if not location:
             return None
@@ -674,7 +708,45 @@ class ProjectAssetService:
         校验），但整体在线程池执行。同步版本在事件循环上做全文件 SHA-256，
         大素材/多素材投影时会把 accept 队列堵死（F04 100 素材复测实测：
         manifest 投影期间后续请求被 ECONNREFUSED）。"""
-        return await asyncio.to_thread(self.resolve_asset_path, asset_id)
+        identity = self.asset_cache_identity(asset_id)
+        if identity is None:
+            return await asyncio.to_thread(self.resolve_asset_path, asset_id)
+        key = (asset_id, identity)
+        # 同一文件同时被波形、代理、缩略条及 IR 请求时只读一次。绝不跨轮复用。
+        task = self._resolving.get(key)
+        if task is None or task.done():
+            task = asyncio.create_task(asyncio.to_thread(self.resolve_asset_path, asset_id))
+            self._resolving[key] = task
+
+            def discard(done: asyncio.Task[dict[str, str]]) -> None:
+                if self._resolving.get(key) is done:
+                    del self._resolving[key]
+                if not done.cancelled():
+                    done.exception()  # 所有等待者取消时也回收异常
+
+            task.add_done_callback(discard)
+        result = await asyncio.shield(task)
+        if self.asset_cache_identity(asset_id) != identity:
+            raise DomainError("ASSET_CHANGED", "校验期间素材已变化")
+        return dict(result)
+
+    async def resolve_pcm_source(self, asset_id: str) -> str:
+        """只为连续的 2s PCM 请求复用同一文件的完整校验，导出与其它入口不复用。"""
+        identity = self.asset_cache_identity(asset_id)
+        if identity is None:
+            return (await self.resolve_asset_path_async(asset_id))["path"]
+        path = Path(identity[1])
+        stamp = _change_stamp(path)
+        if stamp is not None and self._pcm_verified.get(asset_id) == (identity, stamp):
+            return str(path.resolve(strict=True))
+        result = await self.resolve_asset_path_async(asset_id)
+        if stamp is not None:
+            if _change_stamp(path) != stamp or self.asset_cache_identity(asset_id) != identity:
+                raise DomainError("ASSET_CHANGED", "音频校验期间素材已变化")
+            if len(self._pcm_verified) >= 32:
+                self._pcm_verified.pop(next(iter(self._pcm_verified)))
+            self._pcm_verified[asset_id] = (identity, stamp)
+        return result["path"]
 
     async def relocate_asset(self, asset_id: str, grant: dict[str, Any]) -> dict[str, Any]:
         row = self._require_asset_row(asset_id)
