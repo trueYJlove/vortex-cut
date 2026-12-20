@@ -392,6 +392,10 @@ export class PreviewSession {
   private perfRequest = 0;
   private readonly lifetime = new AbortController();
   private decoderFactory: MediaDecoderFactory | null = null;
+  private sourceResolver: PreviewSourceResolver | null = null;
+  private rangeCacheBytes = 128 * 1024 * 1024;
+  private readonly inputGenerations = new Map<string, number>();
+  private proxySwapInFlight: Promise<boolean> | null = null;
   private constructor(ir: Ir, frames?: FrameSource) {
     editorPerf.record("session_open", 0, this.perfId);
     this.ir = ir;
@@ -492,6 +496,8 @@ export class PreviewSession {
     session.container = container;
     session.tickets = tickets;
     session.audioByClip = audioByClip ?? null;
+    session.sourceResolver = sourceResolver ?? null;
+    session.rangeCacheBytes = (resourceTier ? BUDGET_TABLES[resourceTier].rangeCacheMiB : 128) * 1024 * 1024;
     for (const input of ir.inputs) {
       if (inputNeedsAudio(input) && input.has_audio && !tickets.has(input.asset_id)) {
         throw new Error(`no audio ticket for ${input.asset_id}`);
@@ -679,6 +685,7 @@ export class PreviewSession {
           decodeFrames,
         };
       }
+      session.inputGenerations.set(input.input_id, 1);
       session.rigs.set(input.input_id, rig);
     }
     // 片段音频：AudioContext + A02 音频源缓存（同素材 single-flight、并发≤2）。
@@ -954,6 +961,121 @@ export class PreviewSession {
       this.resize(cssW, cssH);
     }
     this.recomposeSoon();
+    return true;
+  }
+
+  /** Phase 3：单 InputRig 代理就地热切换（不重建 WebGL/WebGPU 合成器、
+   *  不中断其它输入与音频）。返回 true 表示已完成热切换或全部视频输入已在代理态；
+   *  返回 false 表示无可用解析器或无可切换输入，由调用方决定是否回退整会话重建。 */
+  refreshProxySources(): Promise<boolean> {
+    if (this.disposed || !this.compositor || !this.sourceResolver || !this.decoderFactory) {
+      return Promise.resolve(false);
+    }
+    if (this.proxySwapInFlight) return this.proxySwapInFlight;
+    const task = this.runRefreshProxySources().finally(() => {
+      if (this.proxySwapInFlight === task) this.proxySwapInFlight = null;
+    });
+    this.proxySwapInFlight = task;
+    return task;
+  }
+
+  private async runRefreshProxySources(): Promise<boolean> {
+    const resolver = this.sourceResolver;
+    const compositor = this.compositor;
+    const factory = this.decoderFactory;
+    if (this.disposed || !resolver || !compositor || !factory) return false;
+    const candidates = this.ir.inputs.filter(
+      input => inputNeedsVideo(input) && !this.proxyDecodedAssets.has(input.asset_id),
+    );
+    if (candidates.length === 0) return true;
+    let swapped = 0;
+    for (const input of candidates) {
+      if (this.disposed) return false;
+      const rig = this.rigs.get(input.input_id);
+      if (!rig || rig.kind !== "video") continue;
+      const original = this.tickets.get(input.asset_id);
+      if (!original) continue;
+      const usage = this.decodeUsageByInput.get(input.input_id);
+      if (usage) usage.source_resolve_requests += 1;
+      const resolved = await resolver.resolve(input.asset_id, original);
+      if (this.disposed) return false;
+      if (!resolved?.isProxy) continue;
+      const proxyDesc = resolved.description;
+      const refreshTicket = async (): Promise<string> => resolver.renewProxy(input.asset_id, proxyDesc);
+      const decoder = await factory.create({
+        mediaUrl: resolved.url,
+        codec: "auto",
+        width: input.geometry.width,
+        height: input.geometry.height,
+        cacheCapBytes: this.rangeCacheBytes,
+        refreshTicket,
+        decodeFrames: rig.decoderRetry?.decodeFrames,
+      }, this.lifetime.signal);
+      if (this.disposed) {
+        decoder.dispose();
+        return false;
+      }
+      const srcW = proxyDesc.coded_width ?? input.geometry.width ?? 1920;
+      const srcH = proxyDesc.coded_height ?? input.geometry.height ?? 1080;
+      const texSwap = needsTextureAxisSwap(input.geometry, true);
+      const nextGen = this.pool
+        ? this.pool.register({ inputId: input.input_id, width: srcW, height: srcH, shadow: false })
+        : (this.inputGenerations.get(input.input_id) ?? 1) + 1;
+      this.inputGenerations.set(input.input_id, nextGen);
+      try {
+        await compositor.registerInput(
+          input.input_id,
+          nextGen,
+          { width: srcW, height: srcH },
+          this.ringDepth,
+          false,
+          texSwap,
+        );
+      } catch {
+        decoder.dispose();
+        return false;
+      }
+      if (this.disposed) {
+        decoder.dispose();
+        return false;
+      }
+      const oldWorker = rig.worker;
+      rig.worker = decoder;
+      rig.preferFfmpeg = decoder.backend === "ffmpeg";
+      rig.ffmpegLocked = decoder.backend === "ffmpeg";
+      rig.ffmpegSince = decoder.backend === "ffmpeg" ? performance.now() : 0;
+      rig.ring = Array.from({ length: this.ringDepth }, () => null);
+      rig.ringSeq = 0;
+      rig.fed = -1;
+      rig.inFlight.clear();
+      rig.shadowUploaded = -1;
+      rig.shadowInFlight = null;
+      rig.uploadTail = Promise.resolve();
+      rig.chainGeneration += 1;
+      rig.decoderRetry = {
+        ticket: resolved.url,
+        codec: "auto",
+        width: input.geometry.width,
+        height: input.geometry.height,
+        cacheCapBytes: this.rangeCacheBytes,
+        refreshTicket,
+        decodeFrames: rig.decoderRetry?.decodeFrames,
+      };
+      try {
+        (oldWorker as (MediaDecoder & { cancelPending?: () => void }) | null)?.cancelPending?.();
+        oldWorker?.dispose();
+      } catch { /* 旧 worker 已清理 */ }
+      this.proxyDecodedAssets.add(input.asset_id);
+      if (usage) usage.proxy_resolutions += 1;
+      swapped += 1;
+    }
+    if (swapped === 0) return false;
+    if (!this.playing) {
+      this.lastSeekWall = 0;
+      void this.seekToFrame(this.currentFrame).catch(() => undefined);
+    } else {
+      this.recomposeSoon();
+    }
     return true;
   }
 

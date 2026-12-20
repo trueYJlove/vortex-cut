@@ -126,6 +126,7 @@ export function SyntheticPreview(props: SyntheticPreviewProps): React.ReactEleme
    *  proxyCommitEpoch（会话重建计数）——播放中重建会 dispose 当前会话，
    *  画面与音频当场中断。两者不等 = 已就绪但尚未切换（A3 提示的依据）。 */
   const [proxyCommitEpoch, setProxyCommitEpoch] = useState(0);
+  const [, setProxyNoticeTick] = useState(0);
   const proxyAppliedEpoch = useRef<number>(proxyEpoch ?? 0);
   /** 提交后要求下一次装配「整会话重建」，而不是 replaceIr 就地换表。 */
   const proxyForceRebuild = useRef(false);
@@ -214,9 +215,24 @@ export function SyntheticPreview(props: SyntheticPreviewProps): React.ReactEleme
     if (requested === proxyAppliedEpoch.current) return;
     if (playing || props.gestureActive) return;
     proxyAppliedEpoch.current = requested;
+    const existing = sessionRefLocal.current;
+    if (existing && sourceResolver && typeof existing.refreshProxySources === "function") {
+      setProxyNoticeTick(tick => tick + 1);
+      let cancelled = false;
+      void existing.refreshProxySources().then(swapped => {
+        if (cancelled || swapped || sessionRefLocal.current !== existing || existing.disposed) return;
+        proxyForceRebuild.current = true;
+        setProxyCommitEpoch(epoch => epoch + 1);
+      }).catch(() => {
+        if (cancelled || sessionRefLocal.current !== existing || existing.disposed) return;
+        proxyForceRebuild.current = true;
+        setProxyCommitEpoch(epoch => epoch + 1);
+      });
+      return () => { cancelled = true; };
+    }
     proxyForceRebuild.current = true;
     setProxyCommitEpoch(epoch => epoch + 1);
-  }, [proxyEpoch, playing, props.gestureActive]);
+  }, [proxyEpoch, playing, props.gestureActive, sourceResolver]);
 
   // IR 加载 + 会话创建（revision 变更时重建；手势提交的变更被吸收、会话保活）。
   useEffect(() => {
