@@ -115,7 +115,7 @@ class TestProxyArgs:
         args = proxy_args("in.mp4", "out.mp4", "preview-720-v1", 1920, 1080, "libx264")
         assert args[args.index("-r") + 1] == str(OUTPUT_FPS)
         gop = int(args[args.index("-g") + 1])
-        assert 0 < gop <= 15
+        assert 0 < gop <= 8
         assert int(args[args.index("-keyint_min") + 1]) == gop
         assert args[args.index("-bf") + 1] == "0"
         assert args[args.index("-sc_threshold") + 1] == "0"

@@ -306,3 +306,53 @@ describe("HttpRangeSource 票据过期（P70：服务端过期票返回 404，�
   });
 });
 
+describe("HttpRangeSource 在途合并与顺序预读（P0-3 优化）", () => {
+  it("同块内并发读取共享单次 Range 请求，不重复触发网络往返", async () => {
+    const data = file(6 * 1024 * 1024);
+    let rangeCalls = 0;
+    const slowFetch = vi.fn(async (_url: string, init?: RequestInit): Promise<Response> => {
+      const range = (init?.headers as Record<string, string> | undefined)?.Range ?? "";
+      const match = /^bytes=(\d+)-(\d+)$/.exec(range);
+      const start = Number(match?.[1] ?? 0);
+      const end = Math.min(Number(match?.[2] ?? data.length - 1), data.length - 1);
+      if (start > 0) {
+        rangeCalls += 1;
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      return new Response(data.subarray(start, end + 1) as unknown as BodyInit, {
+        status: 206,
+        headers: { "Content-Range": `bytes ${start}-${end}/${data.length}` },
+      });
+    });
+    const source = await HttpRangeSource.create("aivideo://media/t", slowFetch);
+    const [a, b] = await Promise.all([
+      source.read(1 * 1024 * 1024, 64),
+      source.read(1 * 1024 * 1024 + 4096, 64),
+    ]);
+    expect(rangeCalls).toBe(1);
+    for (let i = 0; i < 64; i++) {
+      expect(a[i]).toBe(data[1 * 1024 * 1024 + i]);
+      expect(b[i]).toBe(data[1 * 1024 * 1024 + 4096 + i]);
+    }
+    source.close();
+  });
+
+  it("顺序读取进入当前块后半段时自动后台预读下一块，跨块读取零等待命中", async () => {
+    const data = file(6 * 1024 * 1024);
+    const { fetchLike, calls } = makeFetch(data);
+    const source = await HttpRangeSource.create("aivideo://media/t", fetchLike);
+    // 首次读取 1MiB 处（拉取 1MiB..3MiB-1）
+    await source.read(1 * 1024 * 1024, 32);
+    const afterFirst = calls.length;
+    // 推进到当前块后半段（1MiB + 1.5MiB）→ 触发后台预取 3MiB..5MiB-1
+    await source.read(1 * 1024 * 1024 + 1_500_000, 32);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(calls.length).toBe(afterFirst + 1);
+    // 跨入下一块（3MiB）：直接命中预读缓存，不再新增请求
+    const beforeCross = calls.length;
+    const view = await source.read(3 * 1024 * 1024 + 16, 32);
+    expect(calls.length).toBe(beforeCross);
+    for (let i = 0; i < 32; i++) expect(view[i]).toBe(data[3 * 1024 * 1024 + 16 + i]);
+    source.close();
+  });
+});

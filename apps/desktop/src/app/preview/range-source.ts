@@ -28,6 +28,8 @@ export interface RangeSource {
 export const FULL_READ_LIMIT_BYTES = 16 * 1024 * 1024;
 /** 初始化探测窗口（复用为首段数据，不丢弃）。 */
 export const PROBE_WINDOW_BYTES = 65536;
+/** 单次 range 顺序合并默认块大小（2 MiB，减少长片热循环串行 Range 往返）。 */
+export const DEFAULT_CHUNK_BYTES = 2 * 1024 * 1024;
 /** 单次 range 请求上限（合并连续区间时的钳制）。 */
 export const MAX_CHUNK_BYTES = 1024 * 1024 * 16;
 /** 活跃 range 并发上限。 */
@@ -50,6 +52,12 @@ export class RangeFetchError extends Error {
 interface CacheEntry {
   bytes: Uint8Array;
   at: number;
+}
+
+interface InFlightRange {
+  start: number;
+  end: number;
+  promise: Promise<Uint8Array>;
 }
 
 /**
@@ -78,6 +86,7 @@ export class HttpRangeSource implements RangeSource {
   private cacheBytes = 0;
   private active = 0;
   private readonly queue: Array<() => void> = [];
+  private readonly inFlight: InFlightRange[] = [];
   private closed = false;
   /** 换票单飞：并发读同时撞失效态时只换一次（见 refreshTicketOnce）。 */
   private refreshInFlight: Promise<string> | null = null;
@@ -150,8 +159,17 @@ export class HttpRangeSource implements RangeSource {
     if (offset + length > this.size) {
       return Promise.reject(new RangeFetchError("RANGE_OUT_OF_BOUNDS", "读取区间超出文件长度"));
     }
-    const view = this.lookup(offset, length);
-    if (view) return Promise.resolve(view);
+    const hit = this.lookupWithBounds(offset, length);
+    if (hit) {
+      if (hit.chunkStart !== null && hit.chunkEnd !== null) {
+        this.maybePrefetchNext(hit.chunkStart, hit.chunkEnd, offset + length);
+      }
+      return Promise.resolve(hit.view);
+    }
+    const covering = this.findInFlight(offset, offset + length - 1);
+    if (covering) {
+      return this.awaitInFlight(covering, offset, length, signal);
+    }
     return this.fetchRange(offset, length, signal);
   }
 
@@ -160,27 +178,70 @@ export class HttpRangeSource implements RangeSource {
     this.cache.clear();
     this.cacheBytes = 0;
     this.head = undefined;
+    this.inFlight.length = 0;
     for (const wake of this.queue.splice(0)) wake();
   }
 
   // ---- 缓存（byte LRU，不长期持有整文件） ----
 
   private lookup(offset: number, length: number): Uint8Array | null {
+    return this.lookupWithBounds(offset, length)?.view ?? null;
+  }
+
+  private lookupWithBounds(
+    offset: number, length: number,
+  ): { view: Uint8Array; chunkStart: number | null; chunkEnd: number | null } | null {
     const head = this.head;
     if (head && offset < head.length) {
       const available = Math.min(length, head.length - offset);
-      if (available === length) return head.subarray(offset, offset + length);
+      if (available === length) {
+        return { view: head.subarray(offset, offset + length), chunkStart: null, chunkEnd: null };
+      }
       // 跨探测窗口尾部：按完整段读（走网络路径，chunk 覆盖前缀）
     }
     // 块覆盖查找：起点 ≤ offset 且块尾 ≥ offset+length 的缓存块
-    //（缓存块数受预算/块大小约束——上限 ~cacheCapBytes/1MiB，线性可接受）
+    //（缓存块数受预算/块大小约束——上限 ~cacheCapBytes/2MiB，线性可接受）
     for (const [start, entry] of this.cache) {
-      if (start <= offset && start + entry.bytes.length >= offset + length) {
+      const chunkEnd = start + entry.bytes.length;
+      if (start <= offset && chunkEnd >= offset + length) {
         entry.at = Date.now();
-        return entry.bytes.subarray(offset - start, offset - start + length);
+        return {
+          view: entry.bytes.subarray(offset - start, offset - start + length),
+          chunkStart: start,
+          chunkEnd,
+        };
       }
     }
     return null;
+  }
+
+  private findInFlight(start: number, end: number): InFlightRange | undefined {
+    for (const item of this.inFlight) {
+      if (item.start <= start && item.end >= end) return item;
+    }
+    return undefined;
+  }
+
+  private async awaitInFlight(
+    item: InFlightRange, offset: number, length: number, signal?: AbortSignal,
+  ): Promise<Uint8Array> {
+    if (signal?.aborted) throw new RangeFetchError("RANGE_FETCH_FAILED", "aborted");
+    const body = await item.promise;
+    if (this.closed) throw new RangeFetchError("RANGE_CLOSED", "源已关闭");
+    if (signal?.aborted) throw new RangeFetchError("RANGE_FETCH_FAILED", "aborted");
+    return body.subarray(offset - item.start, offset - item.start + length);
+  }
+
+  /** 顺序消费进入当前缓存块后半段时，在有空闲并发槽且缓存预算充足（≥2 块）时
+   *  后台预取下一连续块，避免热循环逐 sample 串行等待 Range 往返。 */
+  private maybePrefetchNext(chunkStart: number, chunkEnd: number, readEnd: number): void {
+    if (this.closed || chunkEnd >= this.size) return;
+    const chunkLen = chunkEnd - chunkStart;
+    if (chunkLen < 1024 * 1024 || this.cacheCapBytes < DEFAULT_CHUNK_BYTES * 2) return;
+    if (readEnd - chunkStart < chunkLen / 2) return;
+    if (this.active >= MAX_CONCURRENT || this.queue.length > 0) return;
+    if (this.lookup(chunkEnd, 1) || this.findInFlight(chunkEnd, chunkEnd)) return;
+    void this.fetchRange(chunkEnd, 1).catch(() => { /* 后台预取失败不影响前景读取 */ });
   }
 
   private store(offset: number, bytes: Uint8Array): void {
@@ -207,31 +268,44 @@ export class HttpRangeSource implements RangeSource {
 
   private async fetchRange(offset: number, length: number, signal?: AbortSignal): Promise<Uint8Array> {
     // 合并：请求从探测窗口头部起（覆盖跨窗口读取的前缀），向后扩展到
-    // 对齐边界（初值 1MiB），钳制 MAX_CHUNK_BYTES 与文件尾。
+    // 默认块边界（2MiB，受缓存预算钳制且不小于 1MiB），钳制 MAX_CHUNK_BYTES 与文件尾。
     const head = this.head;
     const chunkStart = head && offset < head.length ? 0 : offset;
+    const baseChunk = this.cacheCapBytes >= DEFAULT_CHUNK_BYTES ? DEFAULT_CHUNK_BYTES : 1024 * 1024;
     const desired = Math.min(
-      Math.max(length + (offset - chunkStart), 1024 * 1024), MAX_CHUNK_BYTES);
+      Math.max(length + (offset - chunkStart), baseChunk), MAX_CHUNK_BYTES);
     const end = Math.min(chunkStart + desired, this.size) - 1;
-    await this.acquireSlot(signal);
+
+    const run = async (): Promise<Uint8Array> => {
+      await this.acquireSlot(signal);
+      try {
+        if (this.closed) throw new RangeFetchError("RANGE_CLOSED", "源已关闭");
+        const body = await this.requestWithRefresh(chunkStart, end, signal);
+        if (body.length !== end - chunkStart + 1) {
+          throw new RangeFetchError("RANGE_BODY_MISMATCH",
+            `range 响应字节数不符（期望 ${end - chunkStart + 1}，实际 ${body.length}）`);
+        }
+        if (chunkStart === 0 && head && head.length < body.length) {
+          // 跨窗口 chunk 已包含探测前缀：升级 head（窗口内后续读零网络）
+          this.head = body;
+        } else {
+          this.store(chunkStart, body);
+        }
+        return body;
+      } finally {
+        this.releaseSlot();
+      }
+    };
+
+    const promise = run();
+    const entry: InFlightRange = { start: chunkStart, end, promise };
+    this.inFlight.push(entry);
     try {
-      if (this.closed) throw new RangeFetchError("RANGE_CLOSED", "源已关闭");
-      const body = await this.requestWithRefresh(chunkStart, end, signal);
-      if (body.length !== end - chunkStart + 1) {
-        throw new RangeFetchError("RANGE_BODY_MISMATCH",
-          `range 响应字节数不符（期望 ${end - chunkStart + 1}，实际 ${body.length}）`);
-      }
-      if (chunkStart === 0 && head && head.length < body.length) {
-        // 跨窗口 chunk 已包含探测前缀：升级 head（窗口内后续读零网络）
-        this.head = body;
-      } else {
-        this.store(chunkStart, body);
-      }
-      const view = this.lookup(offset, length);
-      if (!view) throw new RangeFetchError("RANGE_BODY_MISMATCH", "缓存视图缺失（内部错误）");
-      return view;
+      const body = await promise;
+      return body.subarray(offset - chunkStart, offset - chunkStart + length);
     } finally {
-      this.releaseSlot();
+      const index = this.inFlight.indexOf(entry);
+      if (index >= 0) this.inFlight.splice(index, 1);
     }
   }
 
