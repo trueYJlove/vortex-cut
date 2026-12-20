@@ -4,8 +4,8 @@ import hashlib
 import sqlite3
 from typing import Any
 
-from ..performance import measured
 from ..database import Database, json_dumps, json_loads
+from ..performance import measured
 from ..projects import DomainError
 from ..renditions.presets import canonical_sha256
 from ..renditions.reframe import crop_window, display_geometry
@@ -14,7 +14,7 @@ from ..timeline import TRANSITION_MOVE_PRESET_IDS, _project_active_transitions
 COMPILER_VERSION = "render-plan-v1"
 REFRAME_COMPILER_VERSION = "render-plan-reframe-v1"
 PRESET_VERSION = 1
-FONT_BUNDLE_VERSION = 1
+FONT_BUNDLE_VERSION = 2
 
 # Source reviewed from OpenFilm's transitions-move catalog. None of these
 # presets is silently reduced to a plain dissolve: the current Core renderers
@@ -577,6 +577,10 @@ class RenderPlanCompiler:
                 "origin": item["origin"],
                 "edited": item["edited"],
                 "source_segment_ids": item["source_segment_ids"],
+                **(
+                    {"style_override": item["style_override"]}
+                    if item.get("style_override") else {}
+                ),
             }
             for item in document["captions"]
         ]

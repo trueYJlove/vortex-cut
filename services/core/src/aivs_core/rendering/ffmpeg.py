@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import asyncio
-import os
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, overload
 
+from ..media.process import process_group_kwargs, terminate_process_tree
 from ..media.windows_job import WindowsKillJob
 from ..performance import measured
 from ..projects import DomainError
@@ -15,6 +15,7 @@ from .plan import ACTIVE_TRANSITION_RENDER_STATUS, OPENFILM_MOVE_PRESET_STATUS
 # 段 RSS ≈ 4.9GiB（未压缩帧驻留）；预算取 2GiB——1080p 下约 22s 段长，
 # 540p 预览下约 89s。超出即显式失败（RENDER_REVERSE_TOO_LONG）。
 REVERSE_MEMORY_BUDGET_BYTES = 2 * (1 << 30)
+TIMELINE_RENDER_STALL_SECONDS = 120.0
 
 
 def _transition_tail_us(segment: dict[str, Any]) -> int:
@@ -35,7 +36,19 @@ def _effective_duration_us(segments: list[dict[str, Any]], index: int) -> int:
     return total - _transition_tail_us(segments[index]) - _transition_head_us(segments, index)
 
 
-def _lerp_expression(track: dict[str, Any], scalar: bool, time_var: str = "t") -> str:
+@overload
+def _lerp_expression(track: dict[str, Any], scalar: Literal[True], time_var: str = "t") -> str: ...
+
+
+@overload
+def _lerp_expression(
+    track: dict[str, Any], scalar: Literal[False], time_var: str = "t"
+) -> tuple[str, str]: ...
+
+
+def _lerp_expression(
+    track: dict[str, Any], scalar: bool, time_var: str = "t"
+) -> str | tuple[str, str]:
     """B3：关键帧轨道 → 段内相对秒 t 的 FFmpeg 表达式（分段线性）。
 
     帧升序唯一（core 已校验）；窗口外取边界值。position 展开 x/y 两段，
@@ -54,12 +67,17 @@ def _lerp_expression(track: dict[str, Any], scalar: bool, time_var: str = "t") -
                 t1 = frames[high]["t_us"] / 1_000_000
                 v0 = frames[low][pick]
                 v1 = frames[high][pick]
-                span = t1 - frames[low]["t_us"] / 1_000_000
-                lerp = f"({v0:.6f}+(({time_var}-{frames[low]['t_us'] / 1_000_000:.6f})*{v1 - v0:.6f}/{span:.6f}))"
+                t0 = frames[low]["t_us"] / 1_000_000
+                span = t1 - t0
+                lerp = f"({v0:.6f}+(({time_var}-{t0:.6f})*{v1 - v0:.6f}/{span:.6f}))"
                 return f"if(lt({time_var},{t1:.6f}),{lerp},{v1:.6f})"
             mid = (low + high) // 2
             # 二分分段：左半管 [low, mid)，右半递归；不影响线性语义（嵌套 if 按 t 分派）。
-            return f"if(lt({time_var},{frames[mid]['t_us'] / 1_000_000:.6f}),{build(low, mid)},{build(mid, high)})"
+            boundary = frames[mid]["t_us"] / 1_000_000
+            return (
+                f"if(lt({time_var},{boundary:.6f}),"
+                f"{build(low, mid)},{build(mid, high)})"
+            )
 
         return build(0, len(frames) - 1)
 
@@ -113,7 +131,7 @@ def _keyframe_animation_filters(
     comma = "\\,"
     if t_scale is not None:
         step += 1
-        scaled = f"ks{step}"
+        scaled = f"{base_label}_ks{step}"
         clauses.append(
             f"[{current}]scale=w='iw*max({t_scale}{comma}0.05)':h='ih*max({t_scale}{comma}0.05)'"
             f":eval=frame[{scaled}]"
@@ -121,7 +139,7 @@ def _keyframe_animation_filters(
         current = scaled
     if rotate_expr is not None:
         step += 1
-        rotated = f"kr{step}"
+        rotated = f"{base_label}_kr{step}"
         clauses.append(f"[{current}]rotate='{rotate_expr}*PI/180':c=black@0:ow=iw:oh=ih[{rotated}]")
         current = rotated
     if opacity_expr is not None:
@@ -131,17 +149,21 @@ def _keyframe_animation_filters(
         # 整段 fade in（从 0）。中间帧的复杂曲线为已知限制：模型保留完整
         # 帧列表，UI 数值仍按插值显示，渲染统一为线性整体渐变。
         frames = keyframes["opacity"]["frames"]
-        clauses.append(f"[{current}]format=yuva420p[{current}y]")
-        fade_target = f"ko{step}"
-        clauses.append(
-            f"[{current}y]fade=alpha=1:st=0.000000:d={_seconds(frames[-1]['t_us'])}[{fade_target}]"
-        )
-        current = fade_target
+        duration_us = int(frames[-1]["t_us"])
+        if duration_us > 0:
+            direction = "out" if float(frames[-1]["v"]) < float(frames[0]["v"]) else "in"
+            clauses.append(f"[{current}]format=yuva420p[{current}y]")
+            fade_target = f"{base_label}_ko{step}"
+            clauses.append(
+                f"[{current}y]fade=alpha=1:t={direction}:st=0.000000:"
+                f"d={_seconds(duration_us)}[{fade_target}]"
+            )
+            current = fade_target
         _ = black_input_index  # opacity 不需要黑底输入
     if position is not None:
         x_expr, y_expr = position
         step += 1
-        positioned = f"kp{step}"
+        positioned = f"{base_label}_kp{step}"
         # 位置在预置黑底输入上合成（段内容浮于其上）。
         # shortest=1：黑底主输入时长为 timeline_total（远超本段），不终止输出会把
         # 段链撑到时间线总长（concat 超长、渲染校验失败），必须止于内容长度。
@@ -237,7 +259,8 @@ def build_timeline_args(
                 status = OPENFILM_MOVE_PRESET_STATUS.get(preset_id, "open: unknown preset")
                 raise DomainError(
                     "RENDER_PLAN_INVALID",
-                    f"segment {segment['clip_id']} {edge} preset {preset_id} 未实现：{status}；拒绝静默忽略",
+                    f"segment {segment['clip_id']} {edge} preset {preset_id} "
+                    f"未实现：{status}；拒绝静默忽略",
                 )
     # P231 统一盒模型：全部非音频非隐藏段都进入盒叠加（overlay 链），
     # 但时间轴 concat/xfade 基底只由最下层视觉轨的同轨时间链构成；
@@ -262,15 +285,27 @@ def build_timeline_args(
     # P231 修复：时间轴基底只走最下层视觉轨的同轨时间链；其它轨经下方
     # overlay 盒链按真实时间窗叠加。缺 track_index 的多轨计划回退 V1
     # （若无 V1 取排序首轨），单轨旧夹具保持逐字节兼容。
-    has_track_index = any(int(segment.get("track_index", 0)) != 0 for _index, segment in all_visual_items)
-    distinct_track_ids = {str(segment.get("track_id", "V1")) for _index, segment in all_visual_items}
+    has_track_index = any(
+        int(segment.get("track_index", 0)) != 0 for _index, segment in all_visual_items
+    )
+    distinct_track_ids = {
+        str(segment.get("track_id", "V1")) for _index, segment in all_visual_items
+    }
     multi_track = has_track_index or len(distinct_track_ids) > 1
     if has_track_index:
-        bottom_index = max(int(segment.get("track_index", 0)) for _index, segment in all_visual_items)
-        visual_items = [item for item in all_visual_items if int(item[1].get("track_index", 0)) == bottom_index]
+        bottom_index = max(
+            int(segment.get("track_index", 0)) for _index, segment in all_visual_items
+        )
+        visual_items = [
+            item for item in all_visual_items if int(item[1].get("track_index", 0)) == bottom_index
+        ]
     elif len(distinct_track_ids) > 1:
         bottom_track_id = "V1" if "V1" in distinct_track_ids else sorted(distinct_track_ids)[0]
-        visual_items = [item for item in all_visual_items if str(item[1].get("track_id", "V1")) == bottom_track_id]
+        visual_items = [
+            item
+            for item in all_visual_items
+            if str(item[1].get("track_id", "V1")) == bottom_track_id
+        ]
     else:
         visual_items = list(all_visual_items)
     visual_items.sort(key=lambda item: int(item[1]["timeline_start_us"]))
@@ -328,20 +363,33 @@ def build_timeline_args(
     height = int(plan["output"]["height"])
     # 帧率档（导出可选 24/25/30/60；预览恒 30）：plan["output"] 是唯一来源，
     # 合成时间域（图片循环/黑底 lavfi/倒放预算/-r）全部随它走。
-    fps = max(1, int(plan["output"].get("fps_num") or 30) // max(1, int(plan["output"].get("fps_den") or 1)))
+    fps = max(
+        1,
+        int(plan["output"].get("fps_num") or 30) // max(1, int(plan["output"].get("fps_den") or 1)),
+    )
     # C23 结项护栏：reverse 滤镜在单段全部解码帧驻留内存（实测 60s 1080p
     # ≈ 4.9GiB——FFmpeg 滤镜缓存未压缩帧）。超出预算的倒放段显式失败
     # （RENDER_REVERSE_TOO_LONG），不伪装成可完成的长任务；分块倒放
     # （C23 实验项）未实施，见 docs/specs/preview-and-rendering.md §4.2。
-    for segment in segments:
+    for segment, probe in zip(segments, segment_probes, strict=True):
         if (
             segment["asset_kind"] == "video"
             and segment.get("reverse_playback")
             and not segment.get("track_hidden", False)
         ):
             source_us = max(int(segment["source_end_us"]) - int(segment["source_start_us"]), 0)
-            frames = source_us / 1_000_000 * fps
-            est_bytes = frames * width * height * 1.5  # yuv420p 未压缩帧
+            source_video = (probe.get("video_streams") or [{}])[0]
+            source_width = int(source_video.get("width") or width)
+            source_height = int(source_video.get("height") or height)
+            source_fps_num = int(source_video.get("avg_frame_rate_num") or 0)
+            source_fps_den = int(source_video.get("avg_frame_rate_den") or 0)
+            source_fps = (
+                source_fps_num / source_fps_den
+                if source_fps_num > 0 and source_fps_den > 0
+                else fps
+            )
+            frames = source_us / 1_000_000 * source_fps
+            est_bytes = frames * source_width * source_height * 1.5  # source yuv420p frame budget
             if est_bytes > REVERSE_MEMORY_BUDGET_BYTES:
                 raise DomainError(
                     "RENDER_REVERSE_TOO_LONG",
@@ -374,7 +422,11 @@ def build_timeline_args(
         if segment["asset_kind"] == "image":
             args += ["-loop", "1", "-framerate", str(fps)]
         else:
-            window = input_windows[position] if input_windows is not None and position < len(input_windows) else None
+            window = (
+                input_windows[position]
+                if input_windows is not None and position < len(input_windows)
+                else None
+            )
             if window is not None and getattr(window, "eligible", False):
                 args += ["-ss", _seconds(int(window.seek_us))]
         args += ["-i", str(path)]
@@ -430,20 +482,39 @@ def build_timeline_args(
         duration_us = segment["timeline_end_us"] - segment["timeline_start_us"]
         duration = _seconds(duration_us)
         window_duration_us = (
-            duration_us if window_us is None else max(1, duration_us - int(window_us[0]) - int(window_us[1]))
+            duration_us
+            if window_us is None
+            else max(1, duration_us - int(window_us[0]) - int(window_us[1]))
         )
         window_duration = _seconds(window_duration_us)
         input_probe = segment_probes[input_index]
         if segment["asset_kind"] == "video" and _source_starts_past_eof(segment, input_probe):
-            base = f"color=c=black:s={width}x{height}:r={fps}:d={window_duration},setsar=1,fps={fps},format=yuv420p"
+            base = (
+                f"color=c=black:s={width}x{height}:r={fps}:d={window_duration}"
+                f",setsar=1,fps={fps},format=yuv420p"
+            )
         else:
             ff_idx = ffmpeg_index_of[input_index]
             if segment["asset_kind"] == "video":
                 head_us, tail_us = window_us if window_us is not None else (0, 0)
                 # C21a：精裁坐标回移——源绝对坐标减 seek 偏移（-ss 后流上的
                 # 相对坐标；0 时与旧图逐字符一致）。
-                start = _seconds(max(int(segment["source_start_us"]) + round(head_us * speed_milli / 1000) - seek_shift_us, 0))
-                end = _seconds(max(int(segment["source_end_us"]) - round(tail_us * speed_milli / 1000) - seek_shift_us, 0))
+                start = _seconds(
+                    max(
+                        int(segment["source_start_us"])
+                        + round(head_us * speed_milli / 1000)
+                        - seek_shift_us,
+                        0,
+                    )
+                )
+                end = _seconds(
+                    max(
+                        int(segment["source_end_us"])
+                        - round(tail_us * speed_milli / 1000)
+                        - seek_shift_us,
+                        0,
+                    )
+                )
                 source = f"[{ff_idx}:v:0]trim=start={start}:end={end},setpts=PTS-STARTPTS"
                 if reverse:
                     # 倒放：先反转帧序列；setpts 重置为从 0 起始的时间戳。
@@ -460,8 +531,13 @@ def build_timeline_args(
                 else _visual_filter(segment["layout"], width, height, label_id)
             )
             base = f"{source},{_square_pixel_filter()},{visual},setsar=1,fps={fps},format=yuv420p"
-            if _video_needs_eof_pad(segment, input_probe, input_duration_by_id.get(segment.get("input_id"))):
-                base += f",tpad=stop_mode=add:stop_duration={window_duration}:color=black,trim=duration={window_duration},setpts=PTS-STARTPTS"
+            if _video_needs_eof_pad(
+                segment, input_probe, input_duration_by_id.get(segment.get("input_id"))
+            ):
+                base += (
+                    f",tpad=stop_mode=add:stop_duration={window_duration}:color=black"
+                    f",trim=duration={window_duration},setpts=PTS-STARTPTS"
+                )
         # P1 扩展：静态画面变换（transform，中心点语义）对主轨（V1）与所有视觉
         # 片段生效——缩放至目标尺寸（可选旋转）后叠到全幅黑底；透明度 <1 时走
         # rgba + colorchannelmixer。变换先后：关键帧动画在前，静态变换在后
@@ -483,7 +559,11 @@ def build_timeline_args(
                 pip_w = max(2, int(round(width * scale_val / 2) * 2))
                 pip_h = max(2, int(round(height * scale_val / 2) * 2))
                 needs_alpha = abs(rotate_val) > 1e-9 or opacity < 1.0
-                window_len_us = duration_us if window_us is None else duration_us - int(window_us[0]) - int(window_us[1])
+                window_len_us = (
+                    duration_us
+                    if window_us is None
+                    else duration_us - int(window_us[0]) - int(window_us[1])
+                )
                 bg_duration = max(window_len_us / 1_000_000, 0.04)
                 clauses = _keyframe_animation_filters(
                     segment, base, f"vbase{label_id}", f"vkf{label_id}",
@@ -495,7 +575,8 @@ def build_timeline_args(
                     static += "format=rgba,"
                 static += f"scale={pip_w}:{pip_h}:force_divisible_by=2"
                 if abs(rotate_val) > 1e-9:
-                    # 度数语义（contracts -180..180°）→ rotate 滤镜弧度参数，与关键帧 rotate 路径一致
+                    # 度数语义（contracts -180..180°）→ rotate 滤镜弧度参数，与关键帧
+                    # rotate 路径一致
                     static += f",rotate='{rotate_val:.4f}*PI/180':fillcolor=black@0:ow=iw:oh=ih"
                 if opacity < 1.0:
                     static += f",colorchannelmixer=aa={opacity:.3f}"
@@ -545,7 +626,9 @@ def build_timeline_args(
         window = (input_windows[item["input_index"]]
                   if input_windows is not None and item["input_index"] < len(input_windows)
                   else None)
-        seek_shift_us = int(window.shift_us) if window is not None and getattr(window, "eligible", False) else 0
+        seek_shift_us = (
+            int(window.shift_us) if window is not None and getattr(window, "eligible", False) else 0
+        )
         # 转场模式下，被 xfade 旁路的段的视频链在转场分支独立构建（其 [vN] 会悬空）。
         is_transition_right = position > 0 and isinstance(
             graph_items[position - 1].get("transition_in"), dict
@@ -835,7 +918,11 @@ def build_timeline_args(
             filters.append(f"[tailbg][vcat]overlay=eof_action=pass:format=auto[{main_label}]")
         else:
             filters.append(f"[vcat]null[{main_label}]")
-        first_visual_clip = graph_items[0]["segment"]["clip_id"] if graph_items and graph_items[0]["kind"] == "segment" else None
+        first_visual_clip = (
+            graph_items[0]["segment"]["clip_id"]
+            if graph_items and graph_items[0]["kind"] == "segment"
+            else None
+        )
         for index, segment in overlay_segments:
             # 首段（时间序首段）无 transform/mask/keying → 已在 concat 基底
             # 中绘制，跳过 overlay 链（避免画两遍）。
@@ -1023,6 +1110,8 @@ def _mask_alpha_expr(mask, pw, ph):
 
 def _mask_num(mask, key, default):
     v = mask.get(key) if isinstance(mask, dict) else default
+    if v is None:
+        return default
     try:
         return float(v)
     except (TypeError, ValueError):
@@ -1068,9 +1157,7 @@ def _keying_alpha_expr(keying, pw, ph):
     # 色距归一（实测标定 2026-09-17：对键=黑/绿双组渐变读 alpha 剖面拟合）：
     # dist01 = RGB 欧氏/(255·√3)，a255 = clip((dist01−sim)/blend)·255 —— 与
     # FFmpeg colorkey 实测行为及 effects.ts keyingAlpha（0..1 域）同式。
-    dist = (
-        "sqrt(pow(r(X,Y)-%d,2)+pow(g(X,Y)-%d,2)+pow(b(X,Y)-%d,2))/441.67" % (kr, kg, kb)
-    )
+    dist = f"sqrt(pow(r(X,Y)-{kr},2)+pow(g(X,Y)-{kg},2)+pow(b(X,Y)-{kb},2))/441.67"
     return f"clip(({dist}-{sim:.4f})/{blend:.4f}*255,0,255)"
 
 
@@ -1079,8 +1166,17 @@ def _mask_invert(expr, invert):
 
 
 def _pip_overlay_chain(
-    segment, input_index, width, height, *, probe=None, enable_start_us, enable_end_us, main_label="MAINPIP",
-    seek_shift_us: int = 0, ffmpeg_index: int | None = None,
+    segment,
+    input_index,
+    width,
+    height,
+    *,
+    probe=None,
+    enable_start_us,
+    enable_end_us,
+    main_label="MAINPIP",
+    seek_shift_us: int = 0,
+    ffmpeg_index: int | None = None,
 ):
     """覆盖轨（画中画）片段子句：源取帧 -> 内容盒 -> transform(缩放/旋转) -> PTS 对齐
     -> overlay 时间窗叠加。
@@ -1121,7 +1217,11 @@ def _pip_overlay_chain(
     # 内容盒尺寸：fit / blurred_background 按素材宽高比等比适配进画布（SAR 归一）；
     # crop_fill 与未知尺寸回退满画布。
     streams = (probe or {}).get("video_streams") or []
-    content_only = segment["layout"] in ("fit", "blurred_background") and bool(streams) and "reframe" not in segment
+    content_only = (
+        segment["layout"] in ("fit", "blurred_background")
+        and bool(streams)
+        and "reframe" not in segment
+    )
     if content_only:
         raw_w = int(streams[0].get("width") or width)
         raw_h = int(streams[0].get("height") or height)
@@ -1164,26 +1264,39 @@ def _pip_overlay_chain(
         reframe = segment.get("reframe")
         if content_only:
             # 内容即元素：等比缩放到内容盒（无底、无黑边），区域外透明。
-            visual = f"scale={content_w}:{content_h}:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1"
+            visual = (
+                f"scale={content_w}:{content_h}"
+                ":force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1"
+            )
         else:
             visual = (
                 _reframe_crop_filter(width, height, reframe["crop_x"], reframe["crop_y"])
                 if isinstance(reframe, dict)
                 else _visual_filter(segment["layout"], width, height, 901 + input_index)
             )
-        head = f"{source},{_square_pixel_filter()},{visual},scale={pip_w}:{pip_h}:force_divisible_by=2"
+        head = (
+            f"{source},{_square_pixel_filter()},{visual},scale={pip_w}:{pip_h}:force_divisible_by=2"
+        )
         if _video_needs_eof_pad(segment, probe):
-            head += f",tpad=stop_mode=add:stop_duration={_seconds(duration_us)}:color=black,trim=duration={_seconds(duration_us)},setpts=PTS-STARTPTS"
-    has_rotate_kf = bool(keyframes and "rotate" in keyframes)
-    has_rotate = rotate_val != 0.0 or has_rotate_kf
-    if has_rotate_kf:
+            head += (
+                f",tpad=stop_mode=add:stop_duration={_seconds(duration_us)}:color=black"
+                f",trim=duration={_seconds(duration_us)},setpts=PTS-STARTPTS"
+            )
+    has_rotate = rotate_val != 0.0 or bool(keyframes and "rotate" in keyframes)
+    if keyframes and "rotate" in keyframes:
         rot_expr = _lerp_expression(keyframes["rotate"], True).replace(",", "\\,")
-        angle_expr = f"({rotate_val:.4f}+({rot_expr}))*PI/180" if rotate_val != 0.0 else f"({rot_expr})*PI/180"
+        angle_expr = (
+            f"({rotate_val:.4f}+({rot_expr}))*PI/180"
+            if rotate_val != 0.0
+            else f"({rot_expr})*PI/180"
+        )
         head += f",format=rgba,rotate='{angle_expr}':fillcolor=black@0:ow=iw:oh=ih"
     elif rotate_val != 0.0:
         # 浮层旋转的角落必须透明（露出下层），走 rgba + 黑透明填充。
         # 度数语义（contracts -180..180°）→ rotate 滤镜弧度参数，与关键帧 rotate 路径一致。
-        head += ",format=rgba,rotate='{}*PI/180':fillcolor=black@0:ow=iw:oh=ih".format(f"{rotate_val:.4f}")
+        head += ",format=rgba,rotate='{}*PI/180':fillcolor=black@0:ow=iw:oh=ih".format(
+            f"{rotate_val:.4f}"
+        )
     head += f"[{label}]"
     # v0.4：mask/keying alpha 并入单条 rgba-geq（a 表达式逐像素计算，RGB 通道
     # 恒等 r(X,Y)/g(X,Y)/b(X,Y)）。旧实现（split → gray-geq / colorkey
@@ -1197,7 +1310,9 @@ def _pip_overlay_chain(
     mask_obj = segment.get("mask")
     keying_obj = segment.get("keying")
     mask_expr = _mask_alpha_expr(mask_obj, pip_w, pip_h) if isinstance(mask_obj, dict) else None
-    key_expr = _keying_alpha_expr(keying_obj, pip_w, pip_h) if isinstance(keying_obj, dict) else None
+    key_expr = (
+        _keying_alpha_expr(keying_obj, pip_w, pip_h) if isinstance(keying_obj, dict) else None
+    )
     if mask_expr is not None or key_expr is not None:
         parts: list[str] = []
         if mask_expr is not None:
@@ -1222,11 +1337,14 @@ def _pip_overlay_chain(
         )
         align_label = op_label
     if keyframes and "opacity" in keyframes:
-        d_us = int(keyframes["opacity"]["frames"][-1]["t_us"])
+        frames = keyframes["opacity"]["frames"]
+        d_us = int(frames[-1]["t_us"])
         if d_us > 0:
             kop_label = f"{label}kop"
+            direction = "out" if float(frames[-1]["v"]) < float(frames[0]["v"]) else "in"
             alpha_clause.append(
-                f"[{align_label}]format=rgba,fade=alpha=1:st=0.000000:d={_seconds(d_us)}[{kop_label}]"
+                f"[{align_label}]format=rgba,fade=alpha=1:t={direction}:st=0.000000:"
+                f"d={_seconds(d_us)}[{kop_label}]"
             )
             align_label = kop_label
     picture_fade_in = max(int(segment.get("picture_fade_in_us") or 0), 0)
@@ -1285,8 +1403,6 @@ async def run_timeline_render(
     progress: Callable[[float], None],
     worker_pid: Callable[[int | None], None],
 ) -> None:
-    creationflags = getattr(asyncio.subprocess, "CREATE_NO_WINDOW", 0)
-    creationflags |= getattr(asyncio.subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     process = await asyncio.create_subprocess_exec(
         str(ffmpeg),
         *args,
@@ -1294,7 +1410,7 @@ async def run_timeline_render(
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        creationflags=creationflags,
+        **process_group_kwargs(),
     )
     try:
         kill_job = WindowsKillJob.attach(process.pid)
@@ -1302,8 +1418,13 @@ async def run_timeline_render(
         await terminate_process_tree(process)
         raise RuntimeError(f"RENDER_FAILED: unable to isolate FFmpeg: {exc}") from exc
     worker_pid(process.pid)
+    loop = asyncio.get_running_loop()
+    last_progress = loop.time()
+    stall_limit = TIMELINE_RENDER_STALL_SECONDS
+    stderr_ring = _StderrRing(32 * 1024)
 
     async def read_progress() -> None:
+        nonlocal last_progress
         assert process.stdout is not None
         async for raw in process.stdout:
             line = raw.decode("utf-8", errors="replace").strip()
@@ -1312,23 +1433,38 @@ async def run_timeline_render(
                     value = int(line.split("=", 1)[1])
                 except ValueError:
                     continue
+                last_progress = loop.time()
                 progress(min(max(value / expected_us, 0), 0.99) if expected_us else 0)
+
+    async def read_stderr() -> None:
+        assert process.stderr is not None
+        async for raw in process.stderr:
+            stderr_ring.append(raw)
 
     progress_task = asyncio.create_task(read_progress())
     assert process.stderr is not None
-    stderr_task = asyncio.create_task(process.stderr.read())
+    stderr_task = asyncio.create_task(read_stderr())
+    wait_task = asyncio.create_task(process.wait())
     try:
         while process.returncode is None:
             if cancel_event.is_set():
-                await terminate_process_tree(process)
+                await terminate_process_tree(process, kill_job=kill_job)
                 raise RuntimeError("JOB_CANCELLED")
+            if loop.time() - last_progress > stall_limit:
+                await terminate_process_tree(process, kill_job=kill_job)
+                raise RuntimeError(
+                    f"RENDER_STALL_TIMEOUT: no FFmpeg progress; {stderr_ring.tail(1000)}"
+                )
             try:
-                await asyncio.wait_for(asyncio.shield(process.wait()), timeout=0.05)
+                await asyncio.wait_for(asyncio.shield(wait_task), timeout=0.05)
             except TimeoutError:
                 pass
+        await wait_task
         await progress_task
-        stderr = (await stderr_task).decode("utf-8", errors="replace")[-32768:]
+        await stderr_task
     finally:
+        if process.returncode is None:
+            await terminate_process_tree(process, kill_job=kill_job)
         worker_pid(None)
         if kill_job is not None:
             kill_job.close()
@@ -1336,34 +1472,11 @@ async def run_timeline_render(
             progress_task.cancel()
         if not stderr_task.done():
             stderr_task.cancel()
+        await asyncio.gather(progress_task, stderr_task, wait_task, return_exceptions=True)
     if cancel_event.is_set():
         raise RuntimeError("JOB_CANCELLED")
     if process.returncode != 0:
-        raise RuntimeError(f"RENDER_FAILED: {stderr[-1000:]}")
-
-
-async def terminate_process_tree(process: asyncio.subprocess.Process) -> None:
-    if process.returncode is not None:
-        return
-    if os.name == "nt":
-        killer = await asyncio.create_subprocess_exec(
-            "taskkill",
-            "/PID",
-            str(process.pid),
-            "/T",
-            "/F",
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
-            creationflags=getattr(asyncio.subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        await killer.wait()
-    else:
-        process.kill()
-    try:
-        await asyncio.wait_for(process.wait(), timeout=5)
-    except TimeoutError:
-        process.kill()
-        await process.wait()
+        raise RuntimeError(f"RENDER_FAILED: {stderr_ring.tail(1000)}")
 
 
 @measured("validate_decode")
@@ -1396,15 +1509,13 @@ async def decode_validate(
         "null",
         "-",
     ]
-    creationflags = getattr(asyncio.subprocess, "CREATE_NO_WINDOW", 0)
-    creationflags |= getattr(asyncio.subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     process = await asyncio.create_subprocess_exec(
         str(ffmpeg),
         *args,
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        creationflags=creationflags,
+        **process_group_kwargs(),
     )
     try:
         kill_job = WindowsKillJob.attach(process.pid)
@@ -1419,12 +1530,12 @@ async def decode_validate(
     started = last_progress
     cancelled = False
     try:
-        assert process.stdout is not None
-        assert process.stderr is not None
+        stdout, stderr = process.stdout, process.stderr
+        assert stdout is not None and stderr is not None
 
         async def read_progress() -> None:
             nonlocal last_progress
-            async for raw in process.stdout:
+            async for raw in stdout:
                 last_progress = asyncio.get_running_loop().time()
                 line = raw.decode("utf-8", errors="replace").strip()
                 if line.startswith("out_time_us=") and on_progress is not None:
@@ -1436,36 +1547,45 @@ async def decode_validate(
                                 else min(max(value / media_duration_us, 0), 0.99))
 
         async def read_stderr() -> None:
-            async for raw in process.stderr:
+            async for raw in stderr:
                 stderr_ring.append(raw)
 
         progress_task = asyncio.create_task(read_progress())
         stderr_task = asyncio.create_task(read_stderr())
+        wait_task = asyncio.create_task(process.wait())
         try:
             while process.returncode is None:
                 if cancel_event is not None and cancel_event.is_set():
                     cancelled = True
-                    await terminate_process_tree(process)
+                    await terminate_process_tree(process, kill_job=kill_job)
                     break
                 now = asyncio.get_running_loop().time()
                 if now - last_progress > stall_limit or now - started > absolute_limit:
-                    await terminate_process_tree(process)
+                    await terminate_process_tree(process, kill_job=kill_job)
                     raise RuntimeError(
                         "RENDER_VALIDATION_TIMEOUT: "
                         + ("no decode progress" if now - last_progress > stall_limit
                            else "absolute validation limit exceeded")
                     )
                 try:
-                    await asyncio.wait_for(asyncio.shield(process.wait()), timeout=0.05)
+                    await asyncio.wait_for(asyncio.shield(wait_task), timeout=0.05)
                 except TimeoutError:
                     pass
+            await wait_task
             await progress_task
             await stderr_task
         finally:
+            if process.returncode is None:
+                await terminate_process_tree(process, kill_job=kill_job)
             if not progress_task.done():
                 progress_task.cancel()
             if not stderr_task.done():
                 stderr_task.cancel()
+            if not wait_task.done():
+                wait_task.cancel()
+            await asyncio.gather(
+                progress_task, stderr_task, wait_task, return_exceptions=True
+            )
     finally:
         if kill_job is not None:
             kill_job.close()

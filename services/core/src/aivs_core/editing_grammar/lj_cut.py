@@ -41,7 +41,10 @@ def choose_audio_delta(
             raise DomainError("EDITING_GRAMMAR_NO_WORDS", "切点后无词，无法 J-cut")
         # 优先用词距；若词距不在窗内则用默认 offset（仍钳在窗内）
         gap = int(next_word["start_us"]) - picture_cut_us
-        use = min(max(gap if 0 < gap <= MAX_JL_OFFSET_US else offset_us, MIN_JL_OFFSET_US), MAX_JL_OFFSET_US)
+        use = min(
+            max(gap if 0 < gap <= MAX_JL_OFFSET_US else offset_us, MIN_JL_OFFSET_US),
+            MAX_JL_OFFSET_US,
+        )
         delta = -use
         evidence = {
             "rule": "j_cut_lead_next_word",

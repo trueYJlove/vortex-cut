@@ -30,7 +30,7 @@ export interface PlayheadLine {
 
 /** 直线在 now（performance.now 毫秒）处的取值；at 之前的时刻钳在 t。 */
 export function lineTimeUs(line: PlayheadLine, nowMs: number): number {
-  return line.tUs + Math.max(0, nowMs - line.atMs) * line.rate;
+  return Math.round(line.tUs + Math.max(0, nowMs - line.atMs) * line.rate);
 }
 
 export interface PlayheadStore {
@@ -87,22 +87,25 @@ export function createPlayheadStore(): PlayheadStore {
       return () => { listeners.delete(listener); };
     },
     set(next) {
-      if (!Number.isFinite(next) || next === timeUs) return;
-      timeUs = Math.max(0, next);
+      if (!Number.isFinite(next)) return;
+      const normalized = Math.max(0, Math.round(next));
+      if (normalized === timeUs) return;
+      timeUs = normalized;
       scheduleNotify();
     },
     dispatch(command) {
       requestId += 1;
-      lastCommand = { ...command, requestId };
-      store.set(command.timeUs);
+      const timeUs = Math.max(0, Math.round(command.timeUs));
+      lastCommand = { ...command, timeUs, requestId };
+      store.set(timeUs);
     },
     get: () => (line ? Math.max(0, lineTimeUs(line, performance.now())) : timeUs),
     getLastCommand: () => lastCommand,
     getRequestId: () => requestId,
     getLine: () => line,
     startLine(next) {
-      line = next;
-      timeUs = Math.max(0, lineTimeUs(next, performance.now()));
+      line = { ...next, tUs: Math.max(0, Math.round(next.tUs)) };
+      timeUs = Math.max(0, lineTimeUs(line, performance.now()));
       // 只广播这一次：之后由消费方按直线外推，不再逐帧通知。
       scheduleNotify();
     },

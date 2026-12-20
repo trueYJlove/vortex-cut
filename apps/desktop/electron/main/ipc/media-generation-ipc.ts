@@ -8,43 +8,11 @@ import {
   parseMediaGenerationTaskPage,
   parseMediaGenerationPrepareInput
 } from "@aivideo/contracts";
-import { asId, asRecord } from "./shared.js";
+import { asId, asRecord, pageQuery, rendererSafe } from "./shared.js";
 
 type Handler = (_event: unknown, value?: unknown) => Promise<unknown> | unknown;
 type Registrar = { handle(channel: string, listener: Handler): void };
 type FetchWithUi = (path: string, init?: RequestInit) => Promise<unknown>;
-
-const sensitiveKeys = new Set([
-  "path", "absolute_path", "uri", "root_dir", "database", "database_path",
-  "admin_token", "ui_token", "token", "authorization", "api_key", "secret",
-  "prompt", "transcript", "caption", "payload", "raw_response",
-  "stderr", "command", "traceback", "http_body", "request_body", "response_body",
-  "system_message"
-]);
-
-function rendererSafe(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(rendererSafe);
-  if (!value || typeof value !== "object") return value;
-  const result: Record<string, unknown> = {};
-  for (const [key, item] of Object.entries(value)) {
-    if (!sensitiveKeys.has(key.toLowerCase())) result[key] = rendererSafe(item);
-  }
-  return result;
-}
-
-function pageQuery(input: Record<string, unknown>): string {
-  const search = new URLSearchParams();
-  if (input.limit !== undefined) {
-    if (!Number.isInteger(input.limit) || (input.limit as number) < 1 || (input.limit as number) > 100) throw new Error("Invalid limit");
-    search.set("limit", String(input.limit));
-  }
-  if (input.cursor !== undefined) {
-    if (typeof input.cursor !== "string" || !/^\d{1,10}$/.test(input.cursor)) throw new Error("Invalid cursor");
-    search.set("cursor", input.cursor);
-  }
-  const result = search.toString();
-  return result ? `?${result}` : "";
-}
 
 export function registerMediaGenerationIpc({ ipc, fetchWithUi }: { ipc: Registrar; fetchWithUi: FetchWithUi }): void {
   ipc.handle("media-generation:prepare", async (_event, value) => {

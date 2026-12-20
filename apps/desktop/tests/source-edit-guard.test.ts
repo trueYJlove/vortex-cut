@@ -43,7 +43,7 @@ describe("源码编辑事故守卫", () => {
   it("decode worker 的 pumpQueue 必须真的认领请求（事故直接后果）", () => {
     const source = readFileSync(join(PREVIEW_DIR, "decode-worker.worker.ts"), "utf8");
     const body = source.slice(source.indexOf("function pumpQueue()"), source.indexOf("function decodeSamples("));
-    // 未认领 activeRequest = 请求永远排在队里（预览卡在加载态）
-    expect(/^\s*activeRequest = request;\s*$/m.test(body), "pumpQueue 缺少 activeRequest = request;").toBe(true);
+    // 状态由 DecoderSession 持有；未认领请求会让它永远排在队里（预览卡在加载态）。
+    expect(/^\s*decoderSession\.activeRequest = request;\s*$/m.test(body), "pumpQueue 未把请求交给 DecoderSession.activeRequest").toBe(true);
   });
 });

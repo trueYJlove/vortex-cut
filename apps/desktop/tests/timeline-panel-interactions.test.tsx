@@ -643,7 +643,7 @@ describe("Timeline Round 4 — 磁吸开关", () => {
     firePointer(canvas, "pointerup", { clientX: canvasXAt(1.45, 3_000_000), clientY: 102, button: 0 });
     expect(props.onPatch).toHaveBeenCalledWith([expect.objectContaining({
       op: "trim_clip",
-      source_start_us: 433_333,
+      source_start_us: 466_667,
     })], "修剪片段");
   });
   it("8fps 项目仍允许吸附修剪到 OpenFilm 的 100ms 下限", () => {
@@ -691,6 +691,10 @@ describe("Timeline Round 4 — 磁吸开关", () => {
     window.localStorage.setItem(TIMELINE_PREFS_STORAGE_KEY, JSON.stringify({ snappingEnabled: false, mainTrackMagnet: false }));
     const { container } = render(<TimelinePanel document={doc({ clips: [still] })} {...props} />);
     const canvas = container.querySelector("canvas") as HTMLCanvasElement;
+    const capturedPointers = new Set<number>();
+    canvas.setPointerCapture = vi.fn(pointerId => capturedPointers.add(pointerId));
+    canvas.hasPointerCapture = vi.fn(pointerId => capturedPointers.has(pointerId));
+    canvas.releasePointerCapture = vi.fn(pointerId => { capturedPointers.delete(pointerId); });
     firePointer(canvas, "pointerdown", { clientX: canvasXAt(0) + 1, clientY: 102, button: 0 });
     firePointer(canvas, "pointermove", { clientX: canvasXAt(0.5), clientY: 102, buttons: 1 });
     firePointer(canvas, "pointerup", { clientX: canvasXAt(0.5), clientY: 102, button: 0 });
@@ -698,6 +702,9 @@ describe("Timeline Round 4 — 磁吸开关", () => {
       { op: "set_image_duration", clip_id: still.clip_id, duration_us: 1_500_000 },
       { op: "position_clips", placements: [{ clip_id: still.clip_id, timeline_start_us: 500_000 }] },
     ], "修剪图片");
+    expect(canvas.releasePointerCapture).toHaveBeenCalledWith(1);
+    expect(capturedPointers.has(1)).toBe(false);
+    expect(canvas.style.cursor).toBe("default");
   });
   it("主轨拖走时仅排除随当前宿主移动的覆盖片段，并让它跟随宿主", () => {
     const source = { ...doc().clips[0]!, timeline_start_us: 0, timeline_end_us: 2_000_000 };

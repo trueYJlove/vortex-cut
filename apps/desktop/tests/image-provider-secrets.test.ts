@@ -73,12 +73,33 @@ describe("ImageProviderSecretStore", () => {
     const store = new ImageProviderSecretStore(directory);
     await store.set("image_provider_1", "secret");
     const events: string[] = [];
-    const admin = { deleteImageProviderSecret: vi.fn(async () => { events.push("core"); }) };
+    const admin = {
+      deleteImageProviderSecret: vi.fn(async () => { events.push("core"); }),
+      setImageProviderSecret: vi.fn(async () => { events.push("core-restore"); }),
+    };
     const originalDelete = store.delete.bind(store);
     store.delete = vi.fn(async id => { events.push("local"); await originalDelete(id); });
     await removeImageProviderSecret(store, admin, "image_provider_1");
     expect(events).toEqual(["core", "local"]);
     expect(await store.load()).toEqual([]);
+  });
+
+  it("本地删除失败时回滚 Core 密钥；Core 删除失败时保留本地密文", async () => {
+    const directory = await root();
+    const store = new ImageProviderSecretStore(directory);
+    await store.set("image_provider_1", "secret");
+    const admin = {
+      deleteImageProviderSecret: vi.fn().mockRejectedValueOnce(new Error("core unavailable")).mockResolvedValue(undefined),
+      setImageProviderSecret: vi.fn().mockResolvedValue(undefined),
+    };
+
+    await expect(removeImageProviderSecret(store, admin, "image_provider_1")).rejects.toThrow("core unavailable");
+    expect(await store.load()).toEqual([{ provider_config_id: "image_provider_1", secret: "secret" }]);
+
+    store.delete = vi.fn().mockRejectedValue(new Error("disk unavailable"));
+    await expect(removeImageProviderSecret(store, admin, "image_provider_1")).rejects.toThrow("disk unavailable");
+    expect(admin.setImageProviderSecret).toHaveBeenCalledWith("image_provider_1", "secret");
+    expect(await store.load()).toEqual([{ provider_config_id: "image_provider_1", secret: "secret" }]);
   });
 
   it("重注入隔离单项失败且返回值和错误不回显凭据", async () => {

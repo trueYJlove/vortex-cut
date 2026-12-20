@@ -12,6 +12,7 @@ from ..database import Database, json_dumps, json_loads, utc_now
 from ..ids import new_id
 from ..projects import DomainError
 from .beat_grid import BEAT_ALGORITHM_VERSION, DEFAULT_SR, analyze_pcm
+from .process import process_group_kwargs, terminate_process_tree
 
 
 def pcm_s16le_args(input_path: str) -> list[str]:
@@ -105,14 +106,13 @@ class BeatGridService:
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
-            creationflags=getattr(asyncio.subprocess, "CREATE_NO_WINDOW", 0),
+            **process_group_kwargs(),
         )
         assert process.stdout is not None
         chunks: list[bytes] = []
         while True:
             if cancel_event is not None and cancel_event.is_set():
-                process.kill()
-                await process.wait()
+                await terminate_process_tree(process)
                 raise DomainError("JOB_CANCELLED", "任务已取消")
             chunk = await process.stdout.read(65536)
             if not chunk:

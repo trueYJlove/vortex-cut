@@ -21,10 +21,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from ..database import json_loads
+from .process import process_group_kwargs, terminate_process_tree
 
 ALGORITHM_VERSION = 1
 CELL_WIDTH = 160
@@ -82,6 +84,8 @@ def filmstrip_args(input_path: str, step_ms: int, cell_w: int, duration_s: float
     count = max(1, min(512, math.ceil(duration_s * fps)))
     return [
         "-hide_banner", "-nostdin", "-y",
+        # 与实时播放并行时避免后台解码和缩放各自占满全部逻辑核。
+        "-threads", "2", "-filter_threads", "1",
         "-i", input_path,
         "-map", "0:v:0",
         "-vf", f"fps={fps:.6f},scale={cell_w}:-2,tile=1x{count}",
@@ -122,15 +126,20 @@ async def generate_filmstrip(
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        creationflags=getattr(asyncio.subprocess, "CREATE_NO_WINDOW", 0),
+        **process_group_kwargs(),
     )
     assert process.stderr is not None
     stderr_task = asyncio.create_task(process.stderr.read())
     chunks: list[bytes] = []
     total = 0
+    cancelled = False
     try:
         assert process.stdout is not None
         while True:
+            if cancel_event.is_set():
+                cancelled = True
+                await terminate_process_tree(process)
+                break
             chunk = await process.stdout.read(1024 * 1024)
             if not chunk:
                 break
@@ -139,20 +148,18 @@ async def generate_filmstrip(
             if progress:
                 # 进度 = 已产出字节 / 期望量级（粗估：每格 ~8KB JPEG q5 @160w）
                 progress(min(0.99, total / max(1, expected_count * 8192)))
-        await process.wait()
+        if not cancelled:
+            await process.wait()
         stderr = (await stderr_task).decode("utf-8", errors="replace")[-32768:]
     finally:
         if not stderr_task.done():
             stderr_task.cancel()
-    if cancel_event.is_set():
-        try:
-            process.kill()
-        except ProcessLookupError:
-            pass
-        await process.wait()
+    if cancelled or cancel_event.is_set():
         raise FilmstripBuildError("JOB_CANCELLED", "任务已取消")
     if process.returncode != 0:
-        raise FilmstripBuildError("FILMSTRIP_FFMPEG_FAILED", "FFmpeg 缩略图生成失败: " + stderr[-300:])
+        raise FilmstripBuildError(
+            "FILMSTRIP_FFMPEG_FAILED", "FFmpeg 缩略图生成失败: " + stderr[-300:]
+        )
 
     sprite = b"".join(chunks)
     if not sprite:
@@ -287,7 +294,9 @@ class FilmstripService:
         return ladder_step_ms(raw_step_ms)
 
     def duration_us_of(self, asset_row: dict[str, Any]) -> int:
-        media_info = json_loads(asset_row["media_info_json"]) if asset_row["media_info_json"] else {}
+        media_info = (
+            json_loads(asset_row["media_info_json"]) if asset_row["media_info_json"] else {}
+        )
         return int(media_info.get("duration_us") or 0)
 
     # ---- 作业登记 ----
@@ -355,7 +364,7 @@ class FilmstripService:
             if not (probe.get("video_streams") or []):
                 raise FilmstripBuildError("MEDIA_NO_VIDEO", "素材无视频流")
             if duration_us <= 0:
-                duration_us = int((probe.get("duration_us") or 0))
+                duration_us = int(probe.get("duration_us") or 0)
             if duration_us <= 0:
                 raise FilmstripBuildError("FILMSTRIP_NO_DURATION", "素材时长未知")
             if stage:

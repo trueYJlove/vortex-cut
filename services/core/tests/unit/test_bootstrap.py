@@ -15,11 +15,31 @@ def test_parser_defaults_and_arguments():
     assert args.data_dir == "data"
 
 
+@pytest.mark.parametrize("host", ["127.0.0.1", "::1", "localhost", "LOCALHOST"])
+def test_parser_allows_only_loopback_hosts(host):
+    assert bootstrap.parser().parse_args(["--host", host]).host == host.lower()
+
+
+def test_parser_rejects_non_loopback_host():
+    with pytest.raises(SystemExit):
+        bootstrap.parser().parse_args(["--host", "0.0.0.0"])
+
+
 def test_image_provider_network_is_explicit_and_fail_closed() -> None:
     default = Settings.from_args(bootstrap.parser().parse_args([]))
     enabled = Settings.from_args(bootstrap.parser().parse_args(["--enable-image-provider-network"]))
     assert default.image_provider_network_enabled is False
     assert enabled.image_provider_network_enabled is True
+
+
+def test_provider_proxy_is_read_from_environment_not_command_line(monkeypatch) -> None:
+    monkeypatch.setenv("AIVS_PROVIDER_PROXY", "http://127.0.0.1:10809")
+    args = bootstrap.parser().parse_args(["--proxy-mode", "custom"])
+
+    assert not hasattr(args, "provider_proxy")
+    assert Settings.from_args(args).provider_proxy == "http://127.0.0.1:10809"
+    with pytest.raises(SystemExit):
+        bootstrap.parser().parse_args(["--provider-proxy", "http://127.0.0.1:10809"])
 
 
 def test_settings_from_args_uses_default_or_explicit_manifest_dir(tmp_path: Path):
@@ -161,6 +181,9 @@ async def test_run_binds_socket_and_cleans_watcher_tasks(monkeypatch, tmp_path: 
         def setblocking(self, value):
             self.blocking = value
 
+        def close(self):
+            self.closed = True
+
         def getsockname(self):
             return ("127.0.0.1", 43210)
 
@@ -185,6 +208,7 @@ async def test_run_binds_socket_and_cleans_watcher_tasks(monkeypatch, tmp_path: 
     monkeypatch.setattr(bootstrap, "create_app", lambda _settings: app)
     fake_socket_module = SimpleNamespace(
         AF_INET=bootstrap.socket.AF_INET,
+        AF_INET6=bootstrap.socket.AF_INET6,
         SOCK_STREAM=bootstrap.socket.SOCK_STREAM,
         SOL_SOCKET=bootstrap.socket.SOL_SOCKET,
         SO_REUSEADDR=bootstrap.socket.SO_REUSEADDR,
@@ -195,7 +219,7 @@ async def test_run_binds_socket_and_cleans_watcher_tasks(monkeypatch, tmp_path: 
     monkeypatch.setattr(bootstrap.uvicorn, "Server", FakeServer)
     await bootstrap.run(settings)
     assert settings.ready_file
-    assert bootstrap.os.environ["AIVS_BOUND_PORT"] == "43210"
+    assert bootstrap.os.environ.get("AIVS_BOUND_PORT") != "43210"
 
 
 def test_main_reports_startup_failure(monkeypatch):

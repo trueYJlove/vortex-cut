@@ -414,7 +414,9 @@ class ModelManager:
         error: str | None,
         install_dir: Path | None = None,
     ) -> None:
-        directory = install_dir or (self._install_root(manifest.provider) / manifest.model_id / manifest.revision)
+        directory = install_dir or (
+            self._install_root(manifest.provider) / manifest.model_id / manifest.revision
+        )
         with self.db.connection() as db:
             db.execute(
                 "INSERT INTO model_installations "

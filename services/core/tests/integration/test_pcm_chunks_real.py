@@ -36,13 +36,13 @@ def _make_wav(path: Path, seconds: float, freq_hz: float = 440.0) -> None:
         "-i", f"sine=frequency={freq_hz}:sample_rate=48000:duration={seconds}",
         "-ac", "2", "-c:a", "pcm_s16le", str(path),
     ]
-    result = subprocess.run([str(FFMPEG), *args], capture_output=True, text=True, timeout=60)
+    result = subprocess.run([str(FFMPEG), *args], capture_output=True, encoding="utf-8", timeout=60)
     if result.returncode != 0:
         raise AssertionError(result.stderr[-1000:])
 
 
 @pytest.fixture()
-def client(tmp_path: Path, monkeypatch: pytest.MonayPatch) -> TestClient:
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setenv("AIVS_ADMIN_TOKEN", "admin-b15")
     settings = Settings(
         data_dir=tmp_path,

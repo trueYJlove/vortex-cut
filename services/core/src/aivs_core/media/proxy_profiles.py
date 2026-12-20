@@ -129,6 +129,8 @@ def proxy_args(
     )
     args: list[str] = [
         "-hide_banner", "-nostdin", "-y",
+        # 与实时播放并行时避免后台解码和缩放各自占满全部逻辑核。
+        "-threads", "2", "-filter_threads", "1",
         # 全源（不限制时长）：pts 归零 = rewrite；-ss 0 丢弃源首帧偏移
         "-ss", "0",
         "-i", str(input_path),
@@ -136,7 +138,7 @@ def proxy_args(
         # 音频仍走原素材（B15 服务）；代理 AAC 延迟不混入播放时间基
         "-an",
         "-vf", scale_filter,
-        "-c:v", encoder,
+        "-c:v", encoder, "-threads", "2",
         *_rate_args(profile_id, encoder),
         "-pix_fmt", "yuv420p",
         "-r", str(OUTPUT_FPS),

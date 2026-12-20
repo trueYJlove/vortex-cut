@@ -41,7 +41,8 @@ IR_SCHEMA = "preview-ir-v1"
 # 覆盖轨叠加」）；v3（2026-09-17 v0.4）：覆盖轨 mask/keying 重入（overlay 条目携带 effects）。
 # v7（P231 复核修复）：统一盒模型真正落地——跨轨重叠不再串成 concat 时间链、
 # z 序显式由 tracks 数组序决定、转场仅同轨邻接、兼容层不再按时间序首段分裂。
-# v8（P231 OpenFilm parity follow-up）：隐藏视觉轨不触发整条预览回退；隐藏层不输出像素，仍保留时间线长度。
+# v8（P231 OpenFilm parity follow-up）：隐藏视觉轨不触发整条预览回退；隐藏层不输出像素，
+# 仍保留时间线长度。
 # v6 缓存条目包含错误的时长与层顺序，必须整体失效。
 # v11（P216）：visual inputs[] 透传可选 RFC 6381 `codec_string`（来自 ffprobe）。
 IR_PROJECTOR_VERSION = 11
@@ -124,7 +125,9 @@ def _validate_whitelist(plan: dict[str, Any]) -> None:
                 transition.get("outgoing_move_preset_id"),
             ]
             names = ", ".join(item for item in presets if isinstance(item, str)) or "unknown preset"
-            raise _unsupported(f"OpenFilm move {names} 尚未在 preview IR 中实现；拒绝降级为普通叠化")
+            raise _unsupported(
+                f"OpenFilm move {names} 尚未在 preview IR 中实现；拒绝降级为普通叠化"
+            )
         if kind == "dip-white":
             raise _unsupported("dip-white 需要可信的 HTML page frame service；当前 Core 没有该帧源")
         if kind not in SUPPORTED_ACTIVE_TRANSITIONS:
@@ -148,7 +151,8 @@ def _validate_whitelist(plan: dict[str, Any]) -> None:
             if isinstance(move, dict):
                 raise _fail(
                     clip_id,
-                    f"OpenFilm {edge} preset {move.get('preset_id', 'unknown')} 尚未实现；拒绝静默忽略",
+                    f"OpenFilm {edge} preset {move.get('preset_id', 'unknown')} "
+                    "尚未实现；拒绝静默忽略",
                 )
         # 2026-11-10：图片素材放行实时合成。
         # 依据：桌面渲染侧早已具备静图通路（preview-session 为 image 建独立 rig、
@@ -157,7 +161,9 @@ def _validate_whitelist(plan: dict[str, Any]) -> None:
         # 两处都修好后，含图片的时间线不再回退交互预览。
         # text 仍拒绝：文本素材是「插入到时间线的字幕行」，不走画面纹理通路。
         if segment["asset_kind"] not in ("video", "audio", "image"):
-            raise _fail(clip_id, f"asset_kind={segment['asset_kind']}（该素材类型不支持实时合成预览）")
+            raise _fail(
+                clip_id, f"asset_kind={segment['asset_kind']}（该素材类型不支持实时合成预览）"
+            )
         keyframes = segment.get("keyframes")
         if isinstance(keyframes, dict) and keyframes:
             # P231：关键帧全视觉段放行（统一盒模型后主轨/覆盖轨同语义）。
@@ -184,7 +190,7 @@ def _validate_whitelist(plan: dict[str, Any]) -> None:
                     f"{sorted(structural)} 超出实时合成子集")
 
 
-def _lerp_channel(frames: list[dict[str, Any]], t_seg_us: int, key: str) -> float:
+def _lerp_channel(frames: list[dict[str, Any]], t_seg_us: float, key: str) -> float:
     """复刻 _lerp_expression 语义：帧升序唯一、分段线性、窗口外取边界值。"""
     if len(frames) == 1:
         return float(frames[0].get(key, 0.0))
@@ -198,11 +204,14 @@ def _lerp_channel(frames: list[dict[str, Any]], t_seg_us: int, key: str) -> floa
             if span <= 0:
                 return float(high.get(key, 0.0))
             weight = (t_seg_us - low["t_us"]) / span
-            return float(low.get(key, 0.0)) + (float(high.get(key, 0.0)) - float(low.get(key, 0.0))) * weight
+            return (
+                float(low.get(key, 0.0))
+                + (float(high.get(key, 0.0)) - float(low.get(key, 0.0))) * weight
+            )
     raise AssertionError("unreachable")
 
 
-def _opacity_alpha(keyframes: dict[str, Any] | None, t_seg_us: int) -> float:
+def _opacity_alpha(keyframes: dict[str, Any] | None, t_seg_us: float) -> float:
     """权威端实际行为：fade=alpha=1:st=0:d=末关键帧t（恒 0→1 渐入，v 值不参与）。"""
     if not isinstance(keyframes, dict) or "opacity" not in keyframes:
         return 1.0
@@ -212,7 +221,9 @@ def _opacity_alpha(keyframes: dict[str, Any] | None, t_seg_us: int) -> float:
     return max(0.0, min(1.0, t_seg_us / d_us))
 
 
-def _fit_content_box(geometry: dict[str, Any], width: int, height: int) -> tuple[int, int, int, int]:
+def _fit_content_box(
+    geometry: dict[str, Any], width: int, height: int
+) -> tuple[int, int, int, int]:
     """主轨 fit 布局内容盒（复刻 _visual_filter("fit")：等比缩进 + 黑边居中）。"""
     # 用 display_*（旋转后方向）；缺字段回落原始值（老 IR 兼容）。
     disp_w_raw = int(geometry.get("display_width") or geometry["width"])
@@ -224,7 +235,9 @@ def _fit_content_box(geometry: dict[str, Any], width: int, height: int) -> tuple
     return (width - content_w) // 2, (height - content_h) // 2, content_w, content_h
 
 
-def _pip_box(segment: dict[str, Any], geometry: dict[str, Any], width: int, height: int) -> tuple[float, float, int, int, float]:
+def _pip_box(
+    segment: dict[str, Any], geometry: dict[str, Any], width: int, height: int
+) -> tuple[float, float, int, int, float]:
     """复刻 _pip_overlay_chain：内容盒 × transform.scale，中心点 (cx·W, cy·H)。"""
     transform = segment.get("transform") or {}
     try:
@@ -258,7 +271,9 @@ def _layer_entry(segment: dict[str, Any], input_id: str, geometry: dict[str, Any
     对齐。alpha = opacity 关键帧 × 静态 opacity（P231 后全段生效）。
     """
     keyframes = segment.get("keyframes") if isinstance(segment.get("keyframes"), dict) else None
-    transform = segment.get("transform") if isinstance(segment.get("transform"), dict) else {}
+    transform = segment.get("transform")
+    if not isinstance(transform, dict):
+        transform = {}
     try:
         scale_val = min(max(float(transform.get("scale", 1.0)), 0.05), 5.0)
     except (TypeError, ValueError):
@@ -550,7 +565,9 @@ def project_preview_ir(plan: dict[str, Any], probes: dict[str, dict[str, Any]],
         visual = [item for item in all_visual if int(item[1].get("track_index", 0)) == bottom_index]
     elif len(distinct_track_ids) > 1:
         bottom_track_id = "V1" if "V1" in distinct_track_ids else sorted(distinct_track_ids)[0]
-        visual = [item for item in all_visual if str(item[1].get("track_id", "V1")) == bottom_track_id]
+        visual = [
+            item for item in all_visual if str(item[1].get("track_id", "V1")) == bottom_track_id
+        ]
     else:
         visual = list(all_visual)
     visual.sort(key=lambda item: int(item[1]["timeline_start_us"]))
@@ -589,7 +606,9 @@ def project_preview_ir(plan: dict[str, Any], probes: dict[str, dict[str, Any]],
             successor = chain[index + 1]
             if (isinstance(transition, dict)
                     and int(successor["timeline_start_us"]) == int(segment["timeline_end_us"])):
-                borrow_points.append((int(segment["timeline_end_us"]), int(transition["duration_us"])))
+                borrow_points.append(
+                    (int(segment["timeline_end_us"]), int(transition["duration_us"]))
+                )
     cursor_us = 0
     for position, (input_index, segment) in enumerate(visual):
         start_us = int(segment["timeline_start_us"])
@@ -615,7 +634,9 @@ def project_preview_ir(plan: dict[str, Any], probes: dict[str, dict[str, Any]],
         借用点（左段终点）及之后开始的段整体前移借用量。前端音频调度消费
         本窗口（帧表 t_us 亦为输出时间轴，原 timeline_* 是输入时间轴）。
         跨越借用点的段按整体不前移近似（音频跨越主轨转场的已知近似）。"""
-        shift = sum(borrow for point, borrow in borrow_points if int(segment["timeline_start_us"]) >= point)
+        shift = sum(
+            borrow for point, borrow in borrow_points if int(segment["timeline_start_us"]) >= point
+        )
         return (int(segment["timeline_start_us"]) - shift, int(segment["timeline_end_us"]) - shift)
 
     def _span_us(item: dict[str, Any]) -> int:
@@ -643,7 +664,10 @@ def project_preview_ir(plan: dict[str, Any], probes: dict[str, dict[str, Any]],
                     if isinstance(item["segment"].get("transition_in"), dict) else 0
                 )
                 if next_tail_us > 0:
-                    raise _fail(item["segment"]["clip_id"], "链接转场（后继段同时锚定下一转场）不在实时合成子集")
+                    raise _fail(
+                        item["segment"]["clip_id"],
+                        "链接转场（后继段同时锚定下一转场）不在实时合成子集",
+                    )
                 right_span = _span_us(item)
                 regions.append({"t0": offset_us, "t1": acc, "item": item, "phase": "blend",
                                 "blend": {"kind": previous["transition_in"]["kind"],
@@ -652,7 +676,9 @@ def project_preview_ir(plan: dict[str, Any], probes: dict[str, dict[str, Any]],
                                 "phase": "body", "head_us": duration_us})
                 acc = acc + (right_span - duration_us)
             else:
-                regions.append({"t0": acc, "t1": acc + _span_us(item), "item": item, "phase": "full"})
+                regions.append(
+                    {"t0": acc, "t1": acc + _span_us(item), "item": item, "phase": "full"}
+                )
                 acc += _span_us(item)
 
     region_t0_by_id: dict[str, float] = {}
@@ -665,7 +691,11 @@ def project_preview_ir(plan: dict[str, Any], probes: dict[str, dict[str, Any]],
         input_id = segment_input[segment["clip_id"]]
         geometry = geometry_by_input[input_id]
         keyframes = segment.get("keyframes") if isinstance(segment.get("keyframes"), dict) else None
-        origin_us = region_t0_by_id.get(segment["clip_id"], float(segment["timeline_start_us"])) if content_origin_us is None else content_origin_us
+        origin_us = (
+            region_t0_by_id.get(segment["clip_id"], float(segment["timeline_start_us"]))
+            if content_origin_us is None
+            else content_origin_us
+        )
         t_seg_us = max(0, t_exact_us - origin_us)
         # 静态 transform（V1 主轨，与权威端 visual_chain 静态变换对齐）：
         # 内容盒 × scale，中心点 (cx·W, cy·H)；rotate 度数；opacity 乘入 alpha。
@@ -690,7 +720,11 @@ def project_preview_ir(plan: dict[str, Any], probes: dict[str, dict[str, Any]],
             src_n = _source_frame_n(segment, int(segment["timeline_start_us"]) + blend_elapsed, 0)
         elif phase == "body":
             speed_milli = int(segment.get("speed_milli", 1000))
-            src_n = _source_frame_n(segment, int(segment["timeline_start_us"]) + t_seg_us, round(head_us * speed_milli / 1000))
+            src_n = _source_frame_n(
+                segment,
+                int(segment["timeline_start_us"]) + t_seg_us,
+                round(head_us * speed_milli / 1000),
+            )
         else:
             src_n = _source_frame_n(segment, int(segment["timeline_start_us"]) + t_seg_us, 0)
         shift_dx = shift_dy = 0.0
@@ -799,12 +833,25 @@ def project_preview_ir(plan: dict[str, Any], probes: dict[str, dict[str, Any]],
                     "transition": blend["kind"],
                     "p": round(min(max(p, 0.0), 1.0), 6),
                     "left": segment_frame(anchor_segment, t_exact_us, "full"),
-                    "right": segment_frame(segment, t_exact_us, "blend", head_us=blend["duration_us"],
-                                           content_origin_us=blend["offset_us"]),
+                    "right": segment_frame(
+                        segment,
+                        t_exact_us,
+                        "blend",
+                        head_us=blend["duration_us"],
+                        content_origin_us=blend["offset_us"],
+                    ),
                 }
             else:
-                main_entry = {"kind": "segment", **segment_frame(segment, t_exact_us, region["phase"], head_us=region.get("head_us", 0),
-                                                                 content_origin_us=region["t0"])}
+                main_entry = {
+                    "kind": "segment",
+                    **segment_frame(
+                        segment,
+                        t_exact_us,
+                        region["phase"],
+                        head_us=region.get("head_us", 0),
+                        content_origin_us=region["t0"],
+                    ),
+                }
         # P231 layers：全部活跃可见段（含首段）统一盒条目。overlays 已在上面
         # 按「下层在前、上层在后」排序；IntervalLookup 保持构造序，
         # 合成器后画覆盖先画 ⇒ 最后画出的就是最上层轨道。
@@ -863,8 +910,11 @@ def project_preview_ir(plan: dict[str, Any], probes: dict[str, dict[str, Any]],
             "mode": plan["mode"],
         },
         "canvas": {
-            "width": width, "height": height, "fps": FPS,
-            "duration_frames": total_frames, "duration_us": total_us,
+            "width": width,
+            "height": height,
+            "fps": FPS,
+            "duration_frames": total_frames,
+            "duration_us": total_us,
             "background": plan.get("canvas_background_color", "#000000"),
         },
         "inputs": inputs,
@@ -874,12 +924,19 @@ def project_preview_ir(plan: dict[str, Any], probes: dict[str, dict[str, Any]],
         "compatibility_transitions": plan.get("compatibility_transitions", []),
         "segments": [
             {
-                "clip_id": segment["clip_id"], "track_id": segment["track_id"],
-                "input_id": segment_input[segment["clip_id"]] if segment["asset_kind"] != "audio" else segment["input_id"],
-                "source_start_us": segment["source_start_us"], "source_end_us": segment["source_end_us"],
-                "timeline_start_us": segment["timeline_start_us"], "timeline_end_us": segment["timeline_end_us"],
-                "output_start_us": _output_window(segment)[0], "output_end_us": _output_window(segment)[1],
-                "layout": segment["layout"], "speed_milli": segment.get("speed_milli", 1000),
+                "clip_id": segment["clip_id"],
+                "track_id": segment["track_id"],
+                "input_id": segment_input[segment["clip_id"]]
+                if segment["asset_kind"] != "audio"
+                else segment["input_id"],
+                "source_start_us": segment["source_start_us"],
+                "source_end_us": segment["source_end_us"],
+                "timeline_start_us": segment["timeline_start_us"],
+                "timeline_end_us": segment["timeline_end_us"],
+                "output_start_us": _output_window(segment)[0],
+                "output_end_us": _output_window(segment)[1],
+                "layout": segment["layout"],
+                "speed_milli": segment.get("speed_milli", 1000),
                 "video_required": bool(
                     segment.get("video_required", segment["asset_kind"] != "audio")
                 ),
@@ -901,28 +958,44 @@ def project_preview_ir(plan: dict[str, Any], probes: dict[str, dict[str, Any]],
         # P231 Q5：窗口列表覆盖所有视觉轨的同轨转场，不只是基底链。
         # 每条轨独立取同轨时间序后继；跨轨段不参与。
         "transition_windows": [
-            {"clip_id": segment["clip_id"],
-             "kind": transition["kind"],
-             "offset_us": int(segment["timeline_end_us"]),
-             "duration_us": int(transition["duration_us"])}
+            {
+                "clip_id": segment["clip_id"],
+                "kind": transition["kind"],
+                "offset_us": int(segment["timeline_end_us"]),
+                "duration_us": int(transition["duration_us"]),
+            }
             for track_id, track_index in track_keys
             for segment, successor in zip(
-                sorted((seg for _idx, seg in all_visual
+                sorted(
+                    (
+                        seg
+                        for _idx, seg in all_visual
                         if str(seg.get("track_id", "V1")) == track_id
-                        and int(seg.get("track_index", 0)) == track_index),
-                       key=lambda seg: int(seg["timeline_start_us"]))[:-1],
-                sorted((seg for _idx, seg in all_visual
+                        and int(seg.get("track_index", 0)) == track_index
+                    ),
+                    key=lambda seg: int(seg["timeline_start_us"]),
+                )[:-1],
+                sorted(
+                    (
+                        seg
+                        for _idx, seg in all_visual
                         if str(seg.get("track_id", "V1")) == track_id
-                        and int(seg.get("track_index", 0)) == track_index),
-                       key=lambda seg: int(seg["timeline_start_us"]))[1:],
+                        and int(seg.get("track_index", 0)) == track_index
+                    ),
+                    key=lambda seg: int(seg["timeline_start_us"]),
+                )[1:],
             )
             for transition in [segment.get("transition_in")]
-            if (isinstance(transition, dict)
-                and int(successor["timeline_start_us"]) == int(segment["timeline_end_us"]))
+            if (
+                isinstance(transition, dict)
+                and int(successor["timeline_start_us"]) == int(segment["timeline_end_us"])
+            )
         ],
         "known_approximations": [
-            "opacity 关键帧 = fade=alpha=1:st=0:d=末关键帧t 整体渐入近似（权威端实际行为，非 lerp）",
-            "scale 关键帧 = 无视觉效果（逐帧 scale 被静态归一化 scale=min(iw,W)+pad 完全抵消；M3-0 实证 bbox 恒全画布）——IR 与合成器一致忽略",
+            "opacity 关键帧 = fade=alpha=1:st=0:d=末关键帧t 整体渐入近似（权威端实际行为，非 "
+            "lerp）",
+            "scale 关键帧 = 无视觉效果（逐帧 scale 被静态归一化 scale=min(iw,W)+pad 完全抵消；"
+            "M3-0 实证 bbox 恒全画布）——IR 与合成器一致忽略",
             "字幕帧文本光栅化 libass vs 浏览器（单独口径：bbox IoU + diff 比率）",
             "A1 音频窗口按段起点取借用位移；跨越转场借用点的音频段不做分段重映射",
             "blurred_background 垫底 = 两级降采样(÷4→÷16)线性放大近似 gblur sigma=20",

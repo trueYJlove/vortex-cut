@@ -4,14 +4,15 @@ import asyncio
 import json
 import sqlite3
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from aivs_core.captions_provider_egress import CaptionsProviderEgressService
 from aivs_core.database import Database, json_dumps
 from aivs_core.planning import sha256
-from aivs_core.providers import ProviderSecretVault
 from aivs_core.projects import DomainError
+from aivs_core.providers import ProviderSecretVault
 from aivs_core.timeline import TimelineService
 
 # v34 起 captions capability 有状态不变量：supported 必须携带已选适配器、
@@ -39,13 +40,29 @@ def test_v30_captions_provider_egress_schema_is_present(tmp_path: Path) -> None:
     db = Database(tmp_path / "app.db")
     db.initialize()
     with db.connection() as conn:
-        names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        assert {"captions_provider_egress_previews", "captions_provider_egress_consents", "captions_provider_generations", "captions_provider_results", "captions_provider_proposals"} <= names
-        assert conn.execute("SELECT version FROM schema_migrations WHERE version='v32'").fetchone() is not None
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(captions_provider_egress_previews)")}
+        names = {
+            row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        assert {
+            "captions_provider_egress_previews",
+            "captions_provider_egress_consents",
+            "captions_provider_generations",
+            "captions_provider_results",
+            "captions_provider_proposals",
+        } <= names
+        assert (
+            conn.execute("SELECT version FROM schema_migrations WHERE version='v32'").fetchone()
+            is not None
+        )
+        columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(captions_provider_egress_previews)")
+        }
         assert "payload_json" in columns
         provider_columns = {row[1] for row in conn.execute("PRAGMA table_info(provider_configs)")}
-        assert {"captions_provider_capability_status", "captions_provider_capability_tested_at"} <= provider_columns
+        assert {
+            "captions_provider_capability_status",
+            "captions_provider_capability_tested_at",
+        } <= provider_columns
         # v34：适配器阶梯持久化四列（ADAPTER_DESIGN_GATE 2026-10-05）
         assert {
             "captions_provider_response_adapter_id",
@@ -53,66 +70,232 @@ def test_v30_captions_provider_egress_schema_is_present(tmp_path: Path) -> None:
             "captions_provider_capability_failure_code",
             "captions_provider_capability_probe_sha256",
         } <= provider_columns
-        assert conn.execute("SELECT version FROM schema_migrations WHERE version='v34'").fetchone() is not None
+        assert (
+            conn.execute("SELECT version FROM schema_migrations WHERE version='v34'").fetchone()
+            is not None
+        )
 
 
 def test_claim_for_runner_consumes_consent_once_and_returns_durable_payload(tmp_path: Path) -> None:
     db = Database(tmp_path / "app.db")
     db.initialize()
     provider_id, project_id, revision_id = "provider_1", "project_1", "revision_1"
-    snapshot = {"provider_config_id": provider_id, "display_name": "P", "base_url": "https://provider.test", "model": "m", "enabled": True, "credential_status": "configured"}
-    payload = {"schema_version": 1, "recipe_id": "captions_provider_v1", "language": "en", "preset_id": "default-bottom", "max_chars_per_caption": 24, "segments": [{"segment_id": "s1", "ordinal": 0, "text": "hello", "duration_bucket": "short"}]}
+    snapshot = {
+        "provider_config_id": provider_id,
+        "display_name": "P",
+        "base_url": "https://provider.test",
+        "model": "m",
+        "enabled": True,
+        "credential_status": "configured",
+    }
+    payload = {
+        "schema_version": 1,
+        "recipe_id": "captions_provider_v1",
+        "language": "en",
+        "preset_id": "default-bottom",
+        "max_chars_per_caption": 24,
+        "segments": [
+            {"segment_id": "s1", "ordinal": 0, "text": "hello", "duration_bucket": "short"}
+        ],
+    }
     with db.connection() as conn:
-        conn.execute("INSERT INTO projects(id,name,status,canvas_json,root_dir,root_dir_name,created_at,updated_at,last_opened_at,current_timeline_revision_id) VALUES (?,?,?,?,?,?,?,?,?,?)", (project_id, "p", "active", "{}", "r", "r", "n", "n", "n", revision_id))
-        conn.execute("INSERT INTO timeline_revisions(id,project_id,schema_version,document_json,document_sha256,summary,created_by,created_at) VALUES (?,?,?,?,?,?,?,?)", (revision_id, project_id, 1, "{}", "sha256:" + "b" * 64, "", "test", "n"))
-        conn.execute("INSERT INTO provider_configs(id,kind,display_name,base_url,model,enabled,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)", (provider_id, "openai_compatible_text", "P", "https://provider.test", "m", 1, "n", "n"))
+        conn.execute(
+            "INSERT INTO projects(id,name,status,canvas_json,root_dir,root_dir_name,created_at,"
+            "updated_at,last_opened_at,current_timeline_revision_id) VALUES (?,?,?,?,?,?,?,?,?,"
+            "?)",
+            (project_id, "p", "active", "{}", "r", "r", "n", "n", "n", revision_id),
+        )
+        conn.execute(
+            "INSERT INTO timeline_revisions(id,project_id,schema_version,document_json,"
+            "document_sha256,summary,created_by,created_at) VALUES (?,?,?,?,?,?,?,?)",
+            (revision_id, project_id, 1, "{}", "sha256:" + "b" * 64, "", "test", "n"),
+        )
+        conn.execute(
+            "INSERT INTO provider_configs(id,kind,display_name,base_url,model,enabled,"
+            "created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
+            (provider_id, "openai_compatible_text", "P", "https://provider.test", "m", 1, "n", "n"),
+        )
         conn.execute(CAPABLE_SQL, (provider_id,))
         preview_id, consent_id, generation_id = "cp_1", "cc_1", "cg_1"
-        conn.execute("INSERT INTO captions_provider_egress_previews(id,project_id,provider_config_id,base_revision_id,base_document_sha256,provider_snapshot_json,provider_config_sha256,payload_sha256,stats_json,expires_at,created_at,payload_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (preview_id, project_id, provider_id, revision_id, "sha256:" + "b" * 64, json_dumps(snapshot), sha256(snapshot), sha256(payload), "{}", "2999-01-01T00:00:00Z", "n", json_dumps(payload)))
-        conn.execute("INSERT INTO captions_provider_egress_consents VALUES (?,?,?,?,?)", (consent_id, preview_id, sha256(payload), "n", None))
-        conn.execute("INSERT INTO captions_provider_generations VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (generation_id, project_id, preview_id, consent_id, provider_id, revision_id, "sha256:" + "b" * 64, "queued", sha256(payload), "n", "n", None))
+        conn.execute(
+            "INSERT INTO captions_provider_egress_previews(id,project_id,provider_config_id,"
+            "base_revision_id,base_document_sha256,provider_snapshot_json,"
+            "provider_config_sha256,payload_sha256,stats_json,expires_at,created_at,"
+            "payload_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                preview_id,
+                project_id,
+                provider_id,
+                revision_id,
+                "sha256:" + "b" * 64,
+                json_dumps(snapshot),
+                sha256(snapshot),
+                sha256(payload),
+                "{}",
+                "2999-01-01T00:00:00Z",
+                "n",
+                json_dumps(payload),
+            ),
+        )
+        conn.execute(
+            "INSERT INTO captions_provider_egress_consents VALUES (?,?,?,?,?)",
+            (consent_id, preview_id, sha256(payload), "n", None),
+        )
+        conn.execute(
+            "INSERT INTO captions_provider_generations VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                generation_id,
+                project_id,
+                preview_id,
+                consent_id,
+                provider_id,
+                revision_id,
+                "sha256:" + "b" * 64,
+                "queued",
+                sha256(payload),
+                "n",
+                "n",
+                None,
+            ),
+        )
+
     class FakeProviders:
         def get(self, _id: str) -> dict:
             return {**snapshot, **CAPABLE_FIELDS}
-    service = CaptionsProviderEgressService(db, FakeProviders(), ProviderSecretVault(), TimelineService(db), object())  # type: ignore[arg-type]
+
+    service = CaptionsProviderEgressService(
+        db, FakeProviders(), ProviderSecretVault(), TimelineService(db), object()
+    )  # type: ignore[arg-type]
     claimed = service.claim_for_runner(project_id, generation_id)
     assert claimed["payload"] == payload
     with db.connection() as conn:
-        assert conn.execute("SELECT status FROM captions_provider_generations WHERE id=?", (generation_id,)).fetchone()[0] == "running"
-        assert conn.execute("SELECT consumed_at FROM captions_provider_egress_consents WHERE id=?", (consent_id,)).fetchone()[0] is not None
+        assert (
+            conn.execute(
+                "SELECT status FROM captions_provider_generations WHERE id=?", (generation_id,)
+            ).fetchone()[0]
+            == "running"
+        )
+        assert (
+            conn.execute(
+                "SELECT consumed_at FROM captions_provider_egress_consents WHERE id=?",
+                (consent_id,),
+            ).fetchone()[0]
+            is not None
+        )
     with pytest.raises(Exception, match="不可领取"):
         service.claim_for_runner(project_id, generation_id)
 
 
-def _seed_generation(db: Database, project_id: str = "project_1", generation_id: str = "generation_1", proposal: bool = False) -> None:
+def _seed_generation(
+    db: Database,
+    project_id: str = "project_1",
+    generation_id: str = "generation_1",
+    proposal: bool = False,
+) -> None:
     suffix = project_id
-    provider_id, revision_id, preview_id, consent_id = (f"provider_{suffix}", f"revision_{suffix}", f"preview_{suffix}", f"consent_{suffix}")
+    provider_id, revision_id, preview_id, consent_id = (
+        f"provider_{suffix}",
+        f"revision_{suffix}",
+        f"preview_{suffix}",
+        f"consent_{suffix}",
+    )
     with db.connection() as conn:
-        conn.execute("INSERT INTO projects(id,name,status,canvas_json,root_dir,root_dir_name,created_at,updated_at,last_opened_at,current_timeline_revision_id) VALUES (?,?,?,?,?,?,?,?,?,?)", (project_id, "p", "active", "{}", "r", "r", "n", "n", "n", revision_id))
-        conn.execute("INSERT INTO timeline_revisions(id,project_id,schema_version,document_json,document_sha256,summary,created_by,created_at) VALUES (?,?,?,?,?,?,?,?)", (revision_id, project_id, 1, "{}", "sha256:" + "b" * 64, "", "test", "n"))
-        conn.execute("INSERT INTO provider_configs(id,kind,display_name,base_url,model,enabled,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)", (provider_id, "openai_compatible_text", "P", "https://provider.test", "m", 1, "n", "n"))
+        conn.execute(
+            "INSERT INTO projects(id,name,status,canvas_json,root_dir,root_dir_name,created_at,"
+            "updated_at,last_opened_at,current_timeline_revision_id) VALUES (?,?,?,?,?,?,?,?,?,"
+            "?)",
+            (project_id, "p", "active", "{}", "r", "r", "n", "n", "n", revision_id),
+        )
+        conn.execute(
+            "INSERT INTO timeline_revisions(id,project_id,schema_version,document_json,"
+            "document_sha256,summary,created_by,created_at) VALUES (?,?,?,?,?,?,?,?)",
+            (revision_id, project_id, 1, "{}", "sha256:" + "b" * 64, "", "test", "n"),
+        )
+        conn.execute(
+            "INSERT INTO provider_configs(id,kind,display_name,base_url,model,enabled,"
+            "created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
+            (provider_id, "openai_compatible_text", "P", "https://provider.test", "m", 1, "n", "n"),
+        )
         conn.execute(CAPABLE_SQL, (provider_id,))
         payload = {"schema_version": 1, "segments": []}
-        conn.execute("INSERT INTO captions_provider_egress_previews(id,project_id,provider_config_id,base_revision_id,base_document_sha256,provider_snapshot_json,provider_config_sha256,payload_sha256,stats_json,expires_at,created_at,payload_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (preview_id, project_id, provider_id, revision_id, "sha256:" + "b" * 64, "{}", sha256({}), sha256(payload), "{}", "2999-01-01T00:00:00Z", "n", json_dumps(payload)))
-        conn.execute("INSERT INTO captions_provider_egress_consents VALUES (?,?,?,?,?)", (consent_id, preview_id, sha256(payload), "n", None))
-        conn.execute("INSERT INTO captions_provider_generations VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (generation_id, project_id, preview_id, consent_id, provider_id, revision_id, "sha256:" + "b" * 64, "succeeded", sha256(payload), "n", "n", "n"))
+        conn.execute(
+            "INSERT INTO captions_provider_egress_previews(id,project_id,provider_config_id,"
+            "base_revision_id,base_document_sha256,provider_snapshot_json,"
+            "provider_config_sha256,payload_sha256,stats_json,expires_at,created_at,"
+            "payload_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                preview_id,
+                project_id,
+                provider_id,
+                revision_id,
+                "sha256:" + "b" * 64,
+                "{}",
+                sha256({}),
+                sha256(payload),
+                "{}",
+                "2999-01-01T00:00:00Z",
+                "n",
+                json_dumps(payload),
+            ),
+        )
+        conn.execute(
+            "INSERT INTO captions_provider_egress_consents VALUES (?,?,?,?,?)",
+            (consent_id, preview_id, sha256(payload), "n", None),
+        )
+        conn.execute(
+            "INSERT INTO captions_provider_generations VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                generation_id,
+                project_id,
+                preview_id,
+                consent_id,
+                provider_id,
+                revision_id,
+                "sha256:" + "b" * 64,
+                "succeeded",
+                sha256(payload),
+                "n",
+                "n",
+                "n",
+            ),
+        )
         if proposal:
-            conn.execute("INSERT INTO captions_provider_proposals VALUES (?,?,?,?,?,?,?,?,?,?)", (f"proposal_{project_id}", generation_id, project_id, revision_id, "sha256:" + "b" * 64, json_dumps({"operations": []}), sha256({"operations": []}), "{}", sha256({}), "n"))
+            conn.execute(
+                "INSERT INTO captions_provider_proposals VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (
+                    f"proposal_{project_id}",
+                    generation_id,
+                    project_id,
+                    revision_id,
+                    "sha256:" + "b" * 64,
+                    json_dumps({"operations": []}),
+                    sha256({"operations": []}),
+                    "{}",
+                    sha256({}),
+                    "n",
+                ),
+            )
 
 
 def _service(db: Database) -> CaptionsProviderEgressService:
-    return CaptionsProviderEgressService(db, object(), ProviderSecretVault(), TimelineService(db), object())  # type: ignore[arg-type]
+    return CaptionsProviderEgressService(
+        db, object(), ProviderSecretVault(), TimelineService(db), object()
+    )  # type: ignore[arg-type]
 
 
 def test_generation_dto_uses_contract_key(tmp_path: Path) -> None:
-    db = Database(tmp_path / "app.db"); db.initialize(); _seed_generation(db)
+    db = Database(tmp_path / "app.db")
+    db.initialize()
+    _seed_generation(db)
     result = _service(db).get("project_1", "generation_1")
     assert result["captions_provider_generation_id"] == "generation_1"
     assert "id" not in result
 
 
 def test_get_proposal_for_generation_is_read_only_and_cross_project_safe(tmp_path: Path) -> None:
-    db = Database(tmp_path / "app.db"); db.initialize(); _seed_generation(db)
+    db = Database(tmp_path / "app.db")
+    db.initialize()
+    _seed_generation(db)
     service = _service(db)
     with db.connection() as conn:
         before = conn.execute("SELECT COUNT(*) FROM captions_provider_proposals").fetchone()[0]
@@ -120,7 +303,9 @@ def test_get_proposal_for_generation_is_read_only_and_cross_project_safe(tmp_pat
     with pytest.raises(DomainError, match="提案不存在"):
         service.get_proposal_for_generation("project_1", "generation_1")
     with db.connection() as conn:
-        assert conn.execute("SELECT COUNT(*) FROM captions_provider_proposals").fetchone()[0] == before
+        assert (
+            conn.execute("SELECT COUNT(*) FROM captions_provider_proposals").fetchone()[0] == before
+        )
     _seed_generation(db, "project_2", "generation_2", proposal=True)
     with db.connection() as conn:
         revisions_before = conn.execute("SELECT COUNT(*) FROM timeline_revisions").fetchone()[0]
@@ -129,21 +314,31 @@ def test_get_proposal_for_generation_is_read_only_and_cross_project_safe(tmp_pat
     result = service.get_proposal_for_generation("project_2", "generation_2")
     assert result["captions_provider_proposal_id"] == "proposal_project_2"
     with db.connection() as conn:
-        assert conn.execute("SELECT COUNT(*) FROM timeline_revisions").fetchone()[0] == revisions_before
+        assert (
+            conn.execute("SELECT COUNT(*) FROM timeline_revisions").fetchone()[0]
+            == revisions_before
+        )
 
 
 def test_proposal_immutable_trigger_rejects_actual_update(tmp_path: Path) -> None:
-    db = Database(tmp_path / "app.db"); db.initialize(); _seed_generation(db, proposal=True)
+    db = Database(tmp_path / "app.db")
+    db.initialize()
+    _seed_generation(db, proposal=True)
     with pytest.raises(sqlite3.IntegrityError, match="immutable"):
         with db.connection() as conn:
-            conn.execute("UPDATE captions_provider_proposals SET patch_json=? WHERE id=?", ("{}", "proposal_project_1"))
+            conn.execute(
+                "UPDATE captions_provider_proposals SET patch_json=? WHERE id=?",
+                ("{}", "proposal_project_1"),
+            )
 
 
 def test_captions_provider_immutability_triggers_are_registered(tmp_path: Path) -> None:
     db = Database(tmp_path / "app.db")
     db.initialize()
     with db.connection() as conn:
-        triggers = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger'")}
+        triggers = {
+            row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger'")
+        }
         assert "captions_provider_previews_no_update" in triggers
         assert "captions_provider_consents_only_consume" in triggers
 
@@ -184,7 +379,12 @@ class _ScriptedProvider:
 
 
 def _probe_service(db: Database, outcomes: dict[str, list[str]], calls: list[str]):
-    provider = {"provider_config_id": "provider_1", "enabled": True, "base_url": "https://p.test", "model": "m"}
+    provider = {
+        "provider_config_id": "provider_1",
+        "enabled": True,
+        "base_url": "https://p.test",
+        "model": "m",
+    }
     vault = ProviderSecretVault()
     vault.set("provider_1", "secret")
     service = CaptionsProviderEgressService(
@@ -198,7 +398,8 @@ def _probe_service(db: Database, outcomes: dict[str, list[str]], calls: list[str
 def _seed_provider(db: Database, provider_id: str = "provider_1") -> None:
     with db.connection() as conn:
         conn.execute(
-            "INSERT INTO provider_configs(id,kind,display_name,base_url,model,enabled,created_at,updated_at)"
+            "INSERT INTO provider_configs(id,kind,display_name,base_url,model,enabled,"
+            "created_at,updated_at)"
             " VALUES (?,?,?,?,?,?,?,?)",
             (provider_id, "openai_compatible_text", "P", "https://p.test", "m", 1, "n", "n"),
         )
@@ -226,7 +427,10 @@ def test_capability_probe_walks_ladder_and_persists_chosen_adapter(tmp_path: Pat
         "openai_chat_completions_captionscript_v1",
     ]
     assert result["captions_provider_capability_status"] == "supported"
-    assert result["captions_provider_response_adapter_id"] == "openai_chat_completions_captionscript_v1"
+    assert (
+        result["captions_provider_response_adapter_id"]
+        == "openai_chat_completions_captionscript_v1"
+    )
     with db.connection() as conn:
         row = conn.execute(
             "SELECT captions_provider_response_adapter_id,captions_provider_probe_protocol_version,"
@@ -320,7 +524,8 @@ def test_capability_probe_treats_token_exhaustion_as_deterministic(tmp_path: Pat
     )
     with db.connection() as conn:
         row = conn.execute(
-            "SELECT captions_provider_capability_failure_code FROM provider_configs WHERE id='provider_1'"
+            "SELECT captions_provider_capability_failure_code FROM provider_configs WHERE "
+            "id='provider_1'"
         ).fetchone()
     assert row[0] == "PROVIDER_TOKEN_BUDGET_EXHAUSTED"
 
@@ -351,7 +556,10 @@ def test_capability_probe_advances_ladder_on_schema_invalid_output(tmp_path: Pat
         "openai_chat_completions_captionscript_v1",
     ], "首档 schema 失败后必须继续尝试第二档"
     assert result["captions_provider_capability_status"] == "supported"
-    assert result["captions_provider_response_adapter_id"] == "openai_chat_completions_captionscript_v1"
+    assert (
+        result["captions_provider_response_adapter_id"]
+        == "openai_chat_completions_captionscript_v1"
+    )
 
 
 @pytest.mark.parametrize(
@@ -382,7 +590,8 @@ def test_capability_probe_advances_ladder_on_schema_invalid_output(tmp_path: Pat
         "captions_provider_capability_tested_at='n',"
         "captions_provider_capability_probe_sha256='sha256:x' WHERE id='provider_1'",
         # untested 但残留探测元数据
-        "UPDATE provider_configs SET captions_provider_capability_tested_at='n' WHERE id='provider_1'",
+        "UPDATE provider_configs SET captions_provider_capability_tested_at='n' WHERE "
+        "id='provider_1'",
     ],
 )
 def test_captions_capability_invariant_trigger_rejects_invalid_states(
@@ -414,7 +623,8 @@ def test_v34_resets_legacy_captions_capability_rows(
     # v30 形状：status + tested_at 已存在（改造前的列集合）
     conn.executescript(V1_MINIMAL)
     conn.execute(
-        "INSERT INTO provider_configs(id,kind,display_name,base_url,model,enabled,created_at,updated_at)"
+        "INSERT INTO provider_configs(id,kind,display_name,base_url,model,enabled,created_at,"
+        "updated_at)"
         " VALUES ('provider_1','openai_compatible_text','P','https://p.test','m',1,'n','n')"
     )
     conn.execute(
@@ -475,7 +685,9 @@ def _seed_ready_generation(
         "language": "en",
         "preset_id": "default-bottom",
         "max_chars_per_caption": 24,
-        "segments": [{"segment_id": "s1", "ordinal": 0, "text": "hello", "duration_bucket": "short"}],
+        "segments": [
+            {"segment_id": "s1", "ordinal": 0, "text": "hello", "duration_bucket": "short"}
+        ],
     }
     snapshot = {
         "provider_config_id": provider_id,
@@ -538,7 +750,9 @@ class _FakeJobs:
     def __init__(self) -> None:
         self.inserted: list[dict[str, Any]] = []
 
-    def insert_captions_provider_job(self, db, job_id, now, project_id, generation_id, invocation_id, payload_sha256):  # type: ignore[no-untyped-def]
+    def insert_captions_provider_job(
+        self, db, job_id, now, project_id, generation_id, invocation_id, payload_sha256
+    ):  # type: ignore[no-untyped-def]
         self.inserted.append(
             {
                 "job_id": job_id,
@@ -572,7 +786,8 @@ def test_create_wires_invocation_and_job_so_generation_is_actually_executable(
     service.vault.set("provider_project_1", "secret")
     with db.connection() as conn:
         payload_sha = conn.execute(
-            "SELECT payload_sha256 FROM captions_provider_egress_previews WHERE id='preview_project_1'"
+            "SELECT payload_sha256 FROM captions_provider_egress_previews WHERE "
+            "id='preview_project_1'"
         ).fetchone()[0]
     result = service.create("project_1", "preview_project_1", payload_sha, jobs)
     assert result["status"] == "queued"
@@ -651,7 +866,8 @@ def test_run_generation_persists_normalized_result_and_invocation(tmp_path: Path
     svc.providers = _Repo(db, "provider_project_1")  # type: ignore[assignment]
     with db.connection() as conn:
         payload_sha = conn.execute(
-            "SELECT payload_sha256 FROM captions_provider_egress_previews WHERE id='preview_project_1'"
+            "SELECT payload_sha256 FROM captions_provider_egress_previews WHERE "
+            "id='preview_project_1'"
         ).fetchone()[0]
     created = svc.create("project_1", "preview_project_1", payload_sha, jobs)
     gid = created["captions_provider_generation_id"]
@@ -693,14 +909,18 @@ def test_run_generation_fails_closed_without_leaking_raw_provider_output(
     svc.providers = _Repo(db, "provider_project_1")  # type: ignore[assignment]
     with db.connection() as conn:
         payload_sha = conn.execute(
-            "SELECT payload_sha256 FROM captions_provider_egress_previews WHERE id='preview_project_1'"
+            "SELECT payload_sha256 FROM captions_provider_egress_previews WHERE "
+            "id='preview_project_1'"
         ).fetchone()[0]
     gid = svc.create("project_1", "preview_project_1", payload_sha, jobs)[
         "captions_provider_generation_id"
     ]
     sentinel = "RAW_PROVIDER_TEXT_SENTINEL"
     svc.provider_factory = lambda: _RunnerProvider(
-        {"items": [{"segment_refs": ["s1"], "text": sentinel * 100, "confidence": None}], "warnings": []}
+        {
+            "items": [{"segment_refs": ["s1"], "text": sentinel * 100, "confidence": None}],
+            "warnings": [],
+        }
     )
     row = _job_row(db, gid)
     with pytest.raises(Exception):
@@ -741,7 +961,8 @@ def test_run_generation_refuses_unprobed_adapter(tmp_path: Path) -> None:
     svc.providers = _Repo(db, "provider_project_1")  # type: ignore[assignment]
     with db.connection() as conn:
         payload_sha = conn.execute(
-            "SELECT payload_sha256 FROM captions_provider_egress_previews WHERE id='preview_project_1'"
+            "SELECT payload_sha256 FROM captions_provider_egress_previews WHERE "
+            "id='preview_project_1'"
         ).fetchone()[0]
     gid = svc.create("project_1", "preview_project_1", payload_sha, jobs)[
         "captions_provider_generation_id"
@@ -752,7 +973,16 @@ def test_run_generation_refuses_unprobed_adapter(tmp_path: Path) -> None:
     svc.provider_factory = lambda: provider
     # 模拟探测结果被清空/篡改：直接改 provider 仓库返回
     svc.providers = type(  # type: ignore[assignment]
-        "P", (), {"get": staticmethod(lambda _id: {**_Repo(db, "provider_project_1").get(_id), "captions_provider_response_adapter_id": None})}
+        "P",
+        (),
+        {
+            "get": staticmethod(
+                lambda _id: {
+                    **_Repo(db, "provider_project_1").get(_id),
+                    "captions_provider_response_adapter_id": None,
+                }
+            )
+        },
     )()
     row = _job_row(db, gid)
     with pytest.raises(Exception):
@@ -789,7 +1019,8 @@ async def test_job_service_dispatches_captions_generation_end_to_end(tmp_path: P
     )
     with db.connection() as conn:
         payload_sha = conn.execute(
-            "SELECT payload_sha256 FROM captions_provider_egress_previews WHERE id='preview_project_1'"
+            "SELECT payload_sha256 FROM captions_provider_egress_previews WHERE "
+            "id='preview_project_1'"
         ).fetchone()[0]
     gid = svc.create("project_1", "preview_project_1", payload_sha, jobs)[
         "captions_provider_generation_id"
@@ -822,7 +1053,12 @@ class _MappingTranscripts:
         self._segments = segments
 
     def get(self, transcript_id: str):
-        return {"transcript_id": transcript_id, "asset_id": "a1", "language": "zh", "segments": self._segments}
+        return {
+            "transcript_id": transcript_id,
+            "asset_id": "a1",
+            "language": "zh",
+            "segments": self._segments,
+        }
 
 
 class _MappingProviders:
@@ -907,11 +1143,19 @@ def test_create_proposal_maps_mapping_failure_to_domain_error(tmp_path: Path) ->
     db.initialize()
     _seed_mapping_world(db, caption_segment="seg_captioned")
     payload = {
-        "schema_version": 1, "recipe_id": "captions_provider_v1", "language": "zh",
-        "preset_id": "default-bottom", "max_chars_per_caption": 24,
-        "segments": [{"segment_id": "seg_unmapped", "ordinal": 0, "text": "旧", "duration_bucket": "short"}],
+        "schema_version": 1,
+        "recipe_id": "captions_provider_v1",
+        "language": "zh",
+        "preset_id": "default-bottom",
+        "max_chars_per_caption": 24,
+        "segments": [
+            {"segment_id": "seg_unmapped", "ordinal": 0, "text": "旧", "duration_bucket": "short"}
+        ],
     }
-    output = {"items": [{"segment_refs": ["seg_unmapped"], "text": "新文字", "confidence": None}], "warnings": []}
+    output = {
+        "items": [{"segment_refs": ["seg_unmapped"], "text": "新文字", "confidence": None}],
+        "warnings": [],
+    }
     with db.connection() as conn:
         conn.execute(
             "INSERT INTO captions_provider_egress_previews(id,project_id,provider_config_id,"
@@ -927,12 +1171,17 @@ def test_create_proposal_maps_mapping_failure_to_domain_error(tmp_path: Path) ->
                      ("g1", "p1", "pv1", "c1", "provider_1", "rev1", "sha256:" + "b" * 64,
                       "succeeded", sha256(payload), "n", "n", None))
         conn.execute(
-            "INSERT INTO captions_provider_results(id,generation_id,output_json,output_sha256,created_at)"
+            "INSERT INTO captions_provider_results(id,generation_id,output_json,output_sha256,"
+            "created_at)"
             " VALUES (?,?,?,?,?)",
             ("r1", "g1", json_dumps(output), sha256(output), "n"),
         )
     service = CaptionsProviderEgressService(
-        db, _MappingProviders(), ProviderSecretVault(), TimelineService(db), _MappingTranscripts([]),
+        db,
+        _MappingProviders(),
+        ProviderSecretVault(),
+        TimelineService(db),
+        _MappingTranscripts([]),
     )
     with pytest.raises(DomainError) as raised:
         service.create_proposal("p1", "g1")
@@ -945,11 +1194,19 @@ def test_create_proposal_builds_patch_for_mapped_segments(tmp_path: Path) -> Non
     db.initialize()
     _seed_mapping_world(db, caption_segment="seg_captioned")
     payload = {
-        "schema_version": 1, "recipe_id": "captions_provider_v1", "language": "zh",
-        "preset_id": "default-bottom", "max_chars_per_caption": 24,
-        "segments": [{"segment_id": "seg_captioned", "ordinal": 0, "text": "旧", "duration_bucket": "short"}],
+        "schema_version": 1,
+        "recipe_id": "captions_provider_v1",
+        "language": "zh",
+        "preset_id": "default-bottom",
+        "max_chars_per_caption": 24,
+        "segments": [
+            {"segment_id": "seg_captioned", "ordinal": 0, "text": "旧", "duration_bucket": "short"}
+        ],
     }
-    output = {"items": [{"segment_refs": ["seg_captioned"], "text": "新文字", "confidence": None}], "warnings": []}
+    output = {
+        "items": [{"segment_refs": ["seg_captioned"], "text": "新文字", "confidence": None}],
+        "warnings": [],
+    }
     with db.connection() as conn:
         conn.execute(
             "INSERT INTO captions_provider_egress_previews(id,project_id,provider_config_id,"
@@ -965,12 +1222,17 @@ def test_create_proposal_builds_patch_for_mapped_segments(tmp_path: Path) -> Non
                      ("g1", "p1", "pv1", "c1", "provider_1", "rev1", "sha256:" + "b" * 64,
                       "succeeded", sha256(payload), "n", "n", None))
         conn.execute(
-            "INSERT INTO captions_provider_results(id,generation_id,output_json,output_sha256,created_at)"
+            "INSERT INTO captions_provider_results(id,generation_id,output_json,output_sha256,"
+            "created_at)"
             " VALUES (?,?,?,?,?)",
             ("r1", "g1", json_dumps(output), sha256(output), "n"),
         )
     service = CaptionsProviderEgressService(
-        db, _MappingProviders(), ProviderSecretVault(), TimelineService(db), _MappingTranscripts([]),
+        db,
+        _MappingProviders(),
+        ProviderSecretVault(),
+        TimelineService(db),
+        _MappingTranscripts([]),
     )
     proposal = service.create_proposal("p1", "g1")
     assert proposal["patch"]["operations"] == [

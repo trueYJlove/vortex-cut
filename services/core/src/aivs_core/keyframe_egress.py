@@ -220,7 +220,7 @@ class KeyframeEgressService:
         generation_id = f"keyframe_gen_{new_id()}"
         job_id = f"job_{new_id()}"
         with self.db.connection() as db:
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             try:
                 db.execute(
                     "INSERT INTO keyframe_egress_consents VALUES (?,?,?,?,?)",

@@ -7,10 +7,10 @@ import socket
 from pathlib import Path
 
 import pytest
+from test_timeline import _create, _patch, _service
 
 from aivs_core.editing_grammar import EditingGrammarService
 from aivs_core.projects import DomainError
-from test_timeline import _create, _patch, _service
 
 
 def _insert_clips(service, state, count: int, duration_us: int):

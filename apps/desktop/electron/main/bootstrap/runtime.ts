@@ -102,6 +102,40 @@ async function waitForCoreHealth(client: CoreAdminClient, timeoutMs = 20_000): P
   throw new Error(`Core health check timed out: ${String(lastError)}`);
 }
 
+interface RuntimeReadiness {
+  promise: Promise<void>;
+  readonly settled: boolean;
+  resolve(): void;
+  reject(reason: unknown): void;
+}
+
+function createRuntimeReadiness(): RuntimeReadiness {
+  let settleState: "pending" | "ready" | "failed" = "pending";
+  let resolvePromise!: () => void;
+  let rejectPromise!: (reason: unknown) => void;
+  const promise = new Promise<void>((resolve, reject) => {
+    resolvePromise = resolve;
+    rejectPromise = reject;
+  });
+  // A startup can fail before a Renderer asks for readiness. Keep that failure
+  // available to waiters without creating an unhandled rejection in Main.
+  void promise.catch(() => undefined);
+  return {
+    promise,
+    get settled() { return settleState !== "pending"; },
+    resolve() {
+      if (settleState !== "pending") return;
+      settleState = "ready";
+      resolvePromise();
+    },
+    reject(reason: unknown) {
+      if (settleState !== "pending") return;
+      settleState = "failed";
+      rejectPromise(reason);
+    },
+  };
+}
+
 export interface RuntimeManager {
   requireCore: () => CoreAdminClient;
   getProviderSecrets: () => ProviderSecretStore;
@@ -140,10 +174,8 @@ export function createRuntimeManager({
   // null = 运行时尚未启动）。
   let startRuntimeSettings: DesktopSettings | null = null;
   let restartingCore = false;
-  let resolveRuntime: ((value: NonNullable<typeof runtime>) => void) | undefined;
-  const runtimeReady = new Promise<NonNullable<typeof runtime>>(resolve => {
-    resolveRuntime = resolve;
-  });
+  let runtimeReadiness = createRuntimeReadiness();
+  const responseCleanup = new WeakMap<Response, () => void>();
 
   function requireCore(): CoreAdminClient {
     if (!core) throw new Error("Core is not ready");
@@ -160,15 +192,46 @@ export function createRuntimeManager({
     return imageProviderSecrets;
   }
 
-  async function requestUiResponse(path: string, init: RequestInit = {}): Promise<Response> {
+  async function requestUiResponse(path: string, init: RequestInit = {}, timeoutMs = 30_000): Promise<Response> {
     if (!runtime) throw new Error("Runtime is not ready");
-    const response = await fetch(`${runtime.base_url}${path}`, {
-      ...init,
-      headers: { Authorization: `Bearer ${runtime.ui_token}`, ...(init.body ? { "Content-Type": "application/json" } : {}) },
-    });
+    const headers = new Headers(init.headers);
+    headers.set("Authorization", `Bearer ${runtime.ui_token}`);
+    if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+    const controller = new AbortController();
+    const callerSignal = init.signal;
+    let cleaned = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      clearTimeout(timer);
+      callerSignal?.removeEventListener("abort", abortFromCaller);
+    };
+    const abortFromCaller = () => {
+      controller.abort(callerSignal?.reason);
+      cleanup();
+    };
+    timer = setTimeout(() => {
+      controller.abort(new Error(`Core request timed out after ${timeoutMs}ms`));
+      cleanup();
+    }, timeoutMs);
+    if (callerSignal?.aborted) abortFromCaller();
+    else callerSignal?.addEventListener("abort", abortFromCaller, { once: true });
+    let response: Response;
+    try {
+      response = await fetch(`${runtime.base_url}${path}`, {
+        ...init,
+        headers,
+        signal: controller.signal,
+      });
+    } catch (error) {
+      cleanup();
+      throw error;
+    }
     if (!response.ok) {
       let data: unknown = null;
       try { data = await response.json(); } catch { /* preserve HTTP status for empty/binary error responses */ }
+      cleanup();
       const error = isApiErrorResponse(data) ? data.error : undefined;
       const code = error?.code ?? statusCode(response.status);
       // Electron IPC 只把 message 传给渲染端（自定义 .code 属性会被剥离）；
@@ -176,6 +239,7 @@ export function createRuntimeManager({
       // TIMELINE_NOT_FOUND / PREVIEW_IR_UNSUPPORTED 等业务错误。
       throw new CoreHttpError(response.status, `[${code}] ${redact(error?.message ?? "Core request failed")}`, code, error?.trace_id);
     }
+    responseCleanup.set(response, cleanup);
     return response;
   }
 
@@ -183,78 +247,91 @@ export function createRuntimeManager({
     const response = await requestUiResponse(path, init);
     let data: unknown = null;
     try { data = await response.json(); } catch { /* preserve empty 204/no-body responses */ }
+    finally { responseCleanup.get(response)?.(); responseCleanup.delete(response); }
     return data as T;
   }
 
   async function fetchBinaryWithUi(path: string, init: RequestInit = {}): Promise<ArrayBuffer> {
-    const response = await requestUiResponse(path, init);
-    return response.arrayBuffer();
+    const response = await requestUiResponse(path, init, 60_000);
+    try { return await response.arrayBuffer(); }
+    finally { responseCleanup.get(response)?.(); responseCleanup.delete(response); }
   }
 
   async function startRuntime(): Promise<void> {
-    const logPath = defaultLogPath(app.getPath("userData"));
-    setLogPath(logPath);
-    const adminToken = randomBytes(32).toString("hex");
-    const launchSettings = settingsStore().get();
-    startRuntimeSettings = launchSettings;
-    const resourcesPath = process.env.AIVS_RESOURCES_PATH
-      ? resolve(process.env.AIVS_RESOURCES_PATH)
-      : app.isPackaged
-        ? process.resourcesPath
-        : resolve(__dirname, "../../../../resources");
-    const dataDir = join(app.getPath("userData"), "data-v2");
-    await assertRuntimeResources(resourcesPath);
-    await appendLog(logPath, `runtime resources=${resourcesPath} data=${dataDir}`);
-    const runtimeDir = join(dataDir, "runtime", `${process.pid}-${randomBytes(8).toString("hex")}`);
-    supervisor = new SidecarSupervisor({
-      executable: process.env.AIVS_SIDECAR_EXECUTABLE ?? SidecarSupervisor.packagedExecutable(resourcesPath),
-      executableArgs: parseExecutableArgs(process.env.AIVS_SIDECAR_EXECUTABLE_ARGS),
-      resourcesPath,
-      dataDir,
-      runtimeDir,
-      logPath,
-      ffmpegPath: join(resourcesPath, "ffmpeg", "win-x64", "ffmpeg.exe"),
-      ffprobePath: join(resourcesPath, "ffmpeg", "win-x64", "ffprobe.exe"),
-      manifestDir: join(resourcesPath, "model-manifests"),
-      buildVersion: app.getVersion(),
-      adminToken,
-      launchEvidencePath: process.env.AIVS_E2E_SIDECAR_ARGV_EVIDENCE,
-      enableImageProviderNetwork: process.env.AIVS_ENABLE_IMAGE_PROVIDER_NETWORK === "true",
-      // DESK-2：设置持久化的代理模式/地址随 sidecar 启动传入（Core 启动时解析
-      // 一次，运行中不热生效——生效语义 = 重启内核，规划门 §5 裁决①）。
-      proxyMode: launchSettings.proxy_mode,
-      providerProxy: launchSettings.provider_proxy ?? undefined,
-    });
-    await appendLog(logPath, `starting sidecar resources=${resourcesPath}`);
-    const ready = await supervisor.start();
-    await appendLog(logPath, `sidecar ready pid=${ready.pid} port=${ready.port}`);
-    core = new CoreAdminClient(`http://127.0.0.1:${ready.port}`, adminToken);
-    await appendLog(logPath, `Core process ready pid=${ready.pid} port=${ready.port} build=${ready.build_version}`);
-    await waitForCoreHealth(core);
-    await appendLog(logPath, "Core public health ready");
-    const session = await core.createSession();
-    await reinjectProviderSecrets(getProviderSecrets(), core);
-    await reinjectImageProviderSecrets(getImageProviderSecrets(), core);
-    await appendLog(logPath, "Core session response received");
-    // Do not publish a runtime until the per-sidecar UI session exists.  The
-    // admin client remains Main-only; returning readiness while it was briefly
-    // stored here let an eager renderer issue public requests with a token that
-    // Core correctly rejects after session isolation is enabled.
-    runtime = { base_url: `http://127.0.0.1:${ready.port}`, ui_token: session.token, protocol_version: 1 };
-    resolveRuntime?.(runtime);
-    // B16b：编辑器负载 lease 心跳（1s 自重调度；停止/崩溃 = Core TTL 过期
-    // 回 idle——Renderer 崩溃不永久饿死后台任务）
-    editorLease?.stop();
-    editorLease = new EditorLoadLeaseHeartbeat({
-      windowId: makeWindowOwnerId(),
-      report: input => core!.reportEditorLoadLease(input),
-      schedule: (delayMs, callback) => {
-        const timer = setTimeout(() => callback(), delayMs);
-        return () => clearTimeout(timer);
-      },
-    });
-    editorLease.start();
-    await appendLog(getLogPath(), "Core UI session ready");
+    if (runtimeReadiness.settled) runtimeReadiness = createRuntimeReadiness();
+    const readiness = runtimeReadiness;
+    try {
+      const logPath = defaultLogPath(app.getPath("userData"));
+      setLogPath(logPath);
+      const adminToken = randomBytes(32).toString("hex");
+      const launchSettings = settingsStore().get();
+      startRuntimeSettings = launchSettings;
+      const resourcesPath = process.env.AIVS_RESOURCES_PATH
+        ? resolve(process.env.AIVS_RESOURCES_PATH)
+        : app.isPackaged
+          ? process.resourcesPath
+          : resolve(__dirname, "../../../../resources");
+      const dataDir = join(app.getPath("userData"), "data-v2");
+      await assertRuntimeResources(resourcesPath);
+      await appendLog(logPath, `runtime resources=${resourcesPath} data=${dataDir}`);
+      const runtimeDir = join(dataDir, "runtime", `${process.pid}-${randomBytes(8).toString("hex")}`);
+      supervisor = new SidecarSupervisor({
+        executable: process.env.AIVS_SIDECAR_EXECUTABLE ?? SidecarSupervisor.packagedExecutable(resourcesPath),
+        executableArgs: parseExecutableArgs(process.env.AIVS_SIDECAR_EXECUTABLE_ARGS),
+        resourcesPath,
+        dataDir,
+        runtimeDir,
+        logPath,
+        ffmpegPath: join(resourcesPath, "ffmpeg", "win-x64", "ffmpeg.exe"),
+        ffprobePath: join(resourcesPath, "ffmpeg", "win-x64", "ffprobe.exe"),
+        manifestDir: join(resourcesPath, "model-manifests"),
+        buildVersion: app.getVersion(),
+        adminToken,
+        launchEvidencePath: app.isPackaged ? undefined : process.env.AIVS_E2E_SIDECAR_ARGV_EVIDENCE,
+        enableImageProviderNetwork: process.env.AIVS_ENABLE_IMAGE_PROVIDER_NETWORK === "true",
+        // DESK-2：设置持久化的代理模式/地址随 sidecar 启动传入（Core 启动时解析
+        // 一次，运行中不热生效——生效语义 = 重启内核，规划门 §5 裁决①）。
+        proxyMode: launchSettings.proxy_mode,
+        providerProxy: launchSettings.provider_proxy ?? undefined,
+      });
+      await appendLog(logPath, `starting sidecar resources=${resourcesPath}`);
+      const ready = await supervisor.start();
+      await appendLog(logPath, `sidecar ready pid=${ready.pid} port=${ready.port}`);
+      core = new CoreAdminClient(`http://127.0.0.1:${ready.port}`, adminToken);
+      await appendLog(logPath, `Core process ready pid=${ready.pid} port=${ready.port} build=${ready.build_version}`);
+      await waitForCoreHealth(core);
+      await appendLog(logPath, "Core public health ready");
+      const session = await core.createSession();
+      await reinjectProviderSecrets(getProviderSecrets(), core);
+      await reinjectImageProviderSecrets(getImageProviderSecrets(), core);
+      await appendLog(logPath, "Core session response received");
+      // Do not publish a runtime until the per-sidecar UI session exists.  The
+      // admin client remains Main-only; returning readiness while it was briefly
+      // stored here let an eager renderer issue public requests with a token that
+      // Core correctly rejects after session isolation is enabled.
+      runtime = { base_url: `http://127.0.0.1:${ready.port}`, ui_token: session.token, protocol_version: 1 };
+      // B16b：编辑器负载 lease 心跳（1s 自重调度；停止/崩溃 = Core TTL 过期
+      // 回 idle——Renderer 崩溃不永久饿死后台任务）
+      editorLease?.stop();
+      editorLease = new EditorLoadLeaseHeartbeat({
+        windowId: makeWindowOwnerId(),
+        report: input => core!.reportEditorLoadLease(input),
+        schedule: (delayMs, callback) => {
+          const timer = setTimeout(() => callback(), delayMs);
+          return () => clearTimeout(timer);
+        },
+      });
+      editorLease.start();
+      await appendLog(getLogPath(), "Core UI session ready");
+      readiness.resolve();
+    } catch (error) {
+      runtime = undefined;
+      core = undefined;
+      readiness.reject(error);
+      try { await supervisor?.stop(true); } catch { /* preserve the startup error for waiters */ }
+      supervisor = undefined;
+      throw error;
+    }
   }
 
   async function shutdownRuntime(): Promise<void> {
@@ -276,6 +353,7 @@ export function createRuntimeManager({
     if (restartingCore) throw new Error("内核正在重启，请稍候");
     if (!runtime || !supervisor) throw new Error("内核尚未就绪，无法重启");
     restartingCore = true;
+    runtimeReadiness = createRuntimeReadiness();
     try {
       const windowRef = getWindow();
       if (windowRef && !windowRef.isDestroyed()) windowRef.webContents.send("runtime:error", "内核正在重启，界面恢复后可继续操作。");
@@ -292,15 +370,19 @@ export function createRuntimeManager({
     getImageProviderSecrets,
     getStartRuntimeSettings: () => startRuntimeSettings,
     async waitForRendererRuntime() {
-      // 重启窗口期（restartingCore 且 runtime 已清空）：等 startRuntime 完成，
-      // 避免竞态窗口拿到已停用旧 sidecar 的 base_url。
-      const deadline = Date.now() + 30_000;
-      while (!runtime && restartingCore && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 200));
-      if (runtime) return rendererRuntime();
-      await Promise.race([
-        runtimeReady,
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Core UI session startup timed out")), 30_000)),
-      ]);
+      const readiness = runtimeReadiness;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          readiness.promise,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error("Core UI session startup timed out")), 30_000);
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+      if (!runtime) throw new Error("Core UI session is not ready");
       return rendererRuntime();
     },
     updateEditorLoad(mode) {

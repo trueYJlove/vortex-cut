@@ -20,16 +20,28 @@ def build_captions_provider_payload(
         raise ValueError("invalid captions language")
     if not isinstance(preset_id, str) or not preset_id.strip() or len(preset_id) > 64:
         raise ValueError("invalid captions preset")
-    if not isinstance(max_chars_per_caption, int) or isinstance(max_chars_per_caption, bool) or not 1 <= max_chars_per_caption <= 200:
+    if (
+        not isinstance(max_chars_per_caption, int)
+        or isinstance(max_chars_per_caption, bool)
+        or not 1 <= max_chars_per_caption <= 200
+    ):
         raise ValueError("invalid captions max chars")
     if not isinstance(segments, list) or not segments or len(segments) > 2000:
         raise ValueError("captions segments are required or too many")
     result: list[dict[str, Any]] = []
     seen: set[str] = set()
     for ordinal, segment in enumerate(segments):
-        if not isinstance(segment, dict) or set(segment) != {"segment_id", "text", "duration_bucket"}:
+        if not isinstance(segment, dict) or set(segment) != {
+            "segment_id",
+            "text",
+            "duration_bucket",
+        }:
             raise ValueError("invalid captions segment")
-        segment_id, text, bucket = segment["segment_id"], segment["text"], segment["duration_bucket"]
+        segment_id, text, bucket = (
+            segment["segment_id"],
+            segment["text"],
+            segment["duration_bucket"],
+        )
         if not isinstance(segment_id, str) or not segment_id or segment_id in seen:
             raise ValueError("invalid captions segment id")
         if not isinstance(text, str) or not text.strip() or len(text) > 10_000:
@@ -37,7 +49,9 @@ def build_captions_provider_payload(
         if bucket not in {"short", "medium", "long"}:
             raise ValueError("invalid captions duration bucket")
         seen.add(segment_id)
-        result.append({"segment_id": segment_id, "ordinal": ordinal, "text": text, "duration_bucket": bucket})
+        result.append(
+            {"segment_id": segment_id, "ordinal": ordinal, "text": text, "duration_bucket": bucket}
+        )
     if sum(len(item["text"]) for item in result) > 200_000:
         raise ValueError("captions payload is too large")
     return {
@@ -84,41 +98,67 @@ def unmapped_segments(document: dict[str, Any], segment_ids: list[str]) -> list[
     return [segment_id for segment_id in segment_ids if segment_id not in by_segment]
 
 
-def build_captions_provider_patch(*, document: dict[str, Any], payload: dict[str, Any], provider_value: dict[str, Any]) -> dict[str, Any]:
+def build_captions_provider_patch(
+    *, document: dict[str, Any], payload: dict[str, Any], provider_value: dict[str, Any]
+) -> dict[str, Any]:
     """Map validated Provider text to existing transcript captions only.
 
     Timing and caption IDs come exclusively from the Core document; Provider
     output can change text but cannot invent timing or TimelinePatch fields.
     """
-    normalized = validate_captions_provider_value(provider_value, [item["segment_id"] for item in payload["segments"]], payload["max_chars_per_caption"])
+    normalized = validate_captions_provider_value(
+        provider_value,
+        [item["segment_id"] for item in payload["segments"]],
+        payload["max_chars_per_caption"],
+    )
     by_segment = transcript_caption_index(document)
     operations: list[dict[str, Any]] = []
     touched: set[str] = set()
     for item in normalized["items"]:
         targets = [by_segment.get(ref) for ref in item["segment_refs"]]
         if any(target is None for target in targets):
-            raise CaptionsProviderMappingError("Provider segment_refs do not map to any timeline caption")
+            raise CaptionsProviderMappingError(
+                "Provider segment_refs do not map to any timeline caption"
+            )
         assert targets[0] is not None
         if len({target["caption_id"] for target in targets if target is not None}) != 1:
-            raise CaptionsProviderMappingError("Provider segments do not map to one existing caption")
+            raise CaptionsProviderMappingError(
+                "Provider segments do not map to one existing caption"
+            )
         caption = targets[0]
         caption_id = caption["caption_id"]
         if caption_id in touched:
             raise CaptionsProviderMappingError("caption mapped more than once")
         touched.add(caption_id)
         if caption.get("text") != item["text"]:
-            operations.append({"op": "update_caption", "caption_id": caption_id, "text": item["text"]})
+            operations.append(
+                {"op": "update_caption", "caption_id": caption_id, "text": item["text"]}
+            )
     return {"summary": "Provider 字幕文本提案", "operations": operations}
 
 
-def captions_provider_preview(*, provider: dict[str, Any], payload: dict[str, Any], payload_sha256: str, expires_at: str) -> dict[str, Any]:
+def captions_provider_preview(
+    *, provider: dict[str, Any], payload: dict[str, Any], payload_sha256: str, expires_at: str
+) -> dict[str, Any]:
     """Return only the consent summary; never expose payload text or credentials."""
     segments = payload["segments"]
     return {
-        "provider": {"display_name": provider["display_name"], "origin": provider["base_url"], "model": provider["model"]},
+        "provider": {
+            "display_name": provider["display_name"],
+            "origin": provider["base_url"],
+            "model": provider["model"],
+        },
         "prompt_template_version": CAPTIONS_PROVIDER_RECIPE_ID,
         "output_schema_version": CAPTIONS_PROVIDER_OUTPUT_SCHEMA,
-        "sent_fields": ["language", "preset_id", "max_chars_per_caption", "segments.segment_id", "segments.ordinal", "segments.text", "segments.duration_bucket"],
+        "sent_fields": [
+            "language",
+            "preset_id",
+            "max_chars_per_caption",
+            "segments.segment_id",
+            "segments.ordinal",
+            "segments.text",
+            "segments.duration_bucket",
+        ],
         "payload_sha256": payload_sha256,
         "segment_count": len(segments),
         "character_count": sum(len(item["text"]) for item in segments),
@@ -126,4 +166,10 @@ def captions_provider_preview(*, provider: dict[str, Any], payload: dict[str, An
     }
 
 
-__all__ = ["CAPTIONS_PROVIDER_RECIPE_ID", "CAPTIONS_PROVIDER_OUTPUT_SCHEMA", "build_captions_provider_payload", "captions_provider_preview", "validate_captions_provider_value"]
+__all__ = [
+    "CAPTIONS_PROVIDER_RECIPE_ID",
+    "CAPTIONS_PROVIDER_OUTPUT_SCHEMA",
+    "build_captions_provider_payload",
+    "captions_provider_preview",
+    "validate_captions_provider_value",
+]

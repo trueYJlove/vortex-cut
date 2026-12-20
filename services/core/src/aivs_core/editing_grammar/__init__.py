@@ -3,7 +3,7 @@
 from .beat_sync import BeatSyncPlanner
 from .lj_cut import LjCutPlanner
 from .planners import DropShortClipsPlanner
-from .protocol import PlanResult, Planner, ToolDescription
+from .protocol import Planner, PlanResult, ToolDescription
 from .registry import PlannerRegistry, default_registry
 from .service import EditingGrammarService
 from .silence import RemovePausesPlanner

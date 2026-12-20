@@ -1,8 +1,7 @@
 import { editorPerf } from "../preview/perf-metrics.js";
-import { ToolButton } from "../../ui/of/ToolButton.js";
-import { ModePicker, timelineModeFromKeyEvent, type TimelineMode } from "../../ui/of/ModePicker.js";
+import { timelineModeFromKeyEvent, type TimelineMode } from "../../ui/of/ModePicker.js";
 import { ContextMenu } from "../../ui/of/ContextMenu.js";
-import { ASSET_BATCH_DRAG, ASSET_DRAG, SYSTEM_FILE_DROP_ID, assetDropKindFromFile, clearSystemFileDrop, getActiveDraggedAssetIds, hasAssetDrag, peekSystemFileDrop, readAssetDrop, resolveTimelineAssetDropIntent, restoreSystemFileDrop, setActiveDraggedAssetIds } from "./asset-drop.js";
+import { clearSystemFileDrop, restoreSystemFileDrop } from "./asset-drop.js";
 import { splitClipAt, splitSelectionAt } from "./split-point.js";
 import { createClipDragPlanner } from "./clip-drag-plan.js";
 import { planAdvancedEdit, type AdvancedEditMode } from "./advanced-edit.js";
@@ -30,19 +29,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import {
-  ChevronLeft,
-  ChevronRight,
-  Magnet,
-  Paperclip,
-  PenLine,
-  Redo2,
-  SeparatorVertical,
-  SquareDashed,
-  Undo2,
-  ZoomIn,
-  ZoomOut,
-} from "lucide-react";
+import { PenLine } from "lucide-react";
 import type {
   TimelineCaption,
   TimelineClip,
@@ -60,8 +47,6 @@ import {
   TIMELINE_HEAD_COLLAPSED_WIDTH,
   TIMELINE_HEAD_EMPTY_WIDTH,
   TIMELINE_HEAD_EXPANDED_WIDTH,
-  TIMELINE_TOOLBAR_HEIGHT,
-  TIMELINE_ZOOM_SLIDER_WIDTH,
   TIMELINE_ZOOM_DEFAULT,
   TIMELINE_PREFS_STORAGE_KEY,
   type AssetMediaEntry,
@@ -80,7 +65,6 @@ import { MarkerLane } from "./MarkerLane.js";
 import type { TimelineMarker } from "./markers.js";
 import { formatRange, MIN_RANGE_US, type TimeRange } from "./time-range.js";
 import { createPlayheadStore, type PlayheadStore } from "./playhead-store.js";
-import { ThumbnailLoader, defaultFilmstripSourceFactory } from "./thumbnail-loader.js";
 import { OVERSCAN_ROWS } from "./viewport-index.js";
 import type { WaveformCache } from "./waveform-cache.js";
 import {
@@ -96,7 +80,6 @@ import {
   frameTierFor,
   quantizeFrameCount,
   thumbnailStepMs,
-  type FilmstripSprite,
 } from "./canvas/render/filmstrip-index.js";
 import { drawRulerStrip } from "./canvas/render/ruler.js";
 import { drawTimelineFrame } from "./canvas/render/render-frame.js";
@@ -162,19 +145,16 @@ import {
   computeActiveTransitionRects,
   TRACK_VIEW_PAD,
   dragEdgeAutoScrollStep,
+  snapTimeToFrame,
+  stepTimeByFrames,
   hitTestClips,
   scrollBounds,
   snapCandidates,
   snapClipPaintRect,
   snapValue,
-  stepTimelineZoom,
   timeToX,
-  timelineDropHit,
-  timelineSliderToZoom,
   timelineZoomAfterDurationChange,
-  timelineZoomLimits,
   timelineZoomToPps,
-  timelineZoomToSlider,
   trackRowOf,
   xToTime,
   yToVolume,
@@ -182,6 +162,10 @@ import {
   type TrackRowLayout,
 } from "./geometry.js";
 import { planActiveTransitionResize } from "./active-transition-edit.js";
+import { isTimelineShortcutTarget, useTimelineKeyboardShortcuts } from "./hooks/useTimelineKeyboardShortcuts.js";
+import { useTimelineFilmstripLoader } from "./hooks/useTimelineFilmstripLoader.js";
+import { useTimelineDragDrop } from "./hooks/useTimelineDragDrop.js";
+import { TimelineToolbar } from "./TimelineToolbar.js";
 
 export {
   THUMB_CELL_PX,
@@ -192,6 +176,7 @@ export {
   quantizeFrameCount,
   thumbnailStepMs,
 };
+export { loadFilmstripsOnce, SPRITE_RETRY_BACKOFF_MS } from "./hooks/useTimelineFilmstripLoader.js";
 
 const canChangeClipSpeed = (clip: TimelineClip): boolean =>
   (clip.asset_kind === "video" || clip.asset_kind === "audio")
@@ -208,182 +193,15 @@ const createTimelineClipId = (): TimelineClipId => {
 };
 
 const snapUsToFrame = (us: number, fpsNum: number, fpsDen: number) => {
-  const safeNum = Number.isFinite(fpsNum) && fpsNum > 0 ? fpsNum : 30;
-  const safeDen = Number.isFinite(fpsDen) && fpsDen > 0 ? fpsDen : 1;
-  const frame = Math.round((us * safeNum) / (1_000_000 * safeDen));
-  return Math.max(0, Math.round((frame * 1_000_000 * safeDen) / safeNum));
+  return snapTimeToFrame(us, fpsNum, fpsDen);
 };
 
 /** 时间线总时长 = 所有片段最大终点（自由定位下允许空隙，列表末尾未必最晚）。 */
 const duration = (document?: TimelineDocument) =>
   document?.clips.reduce((max, clip) => Math.max(max, clip.timeline_end_us), 0) ?? 0;
 
-function IconButton({
-  label,
-  title,
-  disabled,
-  expanded,
-  onClick,
-  children,
-}: {
-  label: string;
-  /** Optional tooltip text (defaults to the accessible label). */
-  title?: string;
-  disabled?: boolean;
-  /** aria-expanded state for toggle buttons（如"添加轨道"菜单）。 */
-  expanded?: boolean;
-  onClick: () => void;
-  children: React.ReactNode;
-}) {
-  /* 实现换成参照的 ToolButton（2026-11-16 移植，ui/of/ToolButton.tsx）。
-     19 处调用点签名不变，但行为与观感随之变成参照的：
-     28×28 / 圆角 6 / muted 字色 / hover 走 --bg-hover / 按下态强调色+柔底；
-     鼠标点击不留焦点（否则下一次空格会去按按钮而不是播放）；
-     用 aria-disabled 而非原生 disabled（原生 disabled 会吞掉提示，而「为什么不能点」
-     恰恰是 disabled 时最需要的）。
-     注意：expanded 是 aria-expanded（菜单开合），ToolButton 的 active 是 aria-pressed，
-     两者语义不同，故 expanded 单独透传。 */
-  void title;
-  return (
-    <ToolButton label={label} disabled={disabled} active={Boolean(expanded)} menuOpen={expanded} onClick={onClick}>
-      {children}
-    </ToolButton>
-  );
-}
 
-function MarkerToolbarGlyph() {
-  return <svg aria-hidden="true" width={16} height={16} viewBox="0 0 16 16" fill="none">
-    <path d="M4 2.5h8a1 1 0 0 1 1 1v6.3a1 1 0 0 1-.38.78l-4 3.2a1 1 0 0 1-1.24 0l-4-3.2A1 1 0 0 1 3 9.8V3.5a1 1 0 0 1 1-1Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
-  </svg>;
-}
 
-function SplitToolbarGlyph() {
-  return <svg aria-hidden="true" width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square">
-    <path d="M5 4h4v16H5m14-16h-4v16h4" />
-  </svg>;
-}
-
-// ── WP-P232 预抽 sprite 装载（可测的调度体） ────────────────────────────────
-
-/** 单素材退避档（ms）：首查几乎立刻（已 ready 的素材零延迟），生成中拉到 2s。
- *  真机大素材 filmstrip 作业需 6~75s（ffmpeg tile 单 pass 解码全片），
- *  20 次 ≈ 30s 足够覆盖主流素材；超长素材由画布运行时补抽兜底。 */
-export const SPRITE_RETRY_BACKOFF_MS = [250, 500, 1000, 2000, 2000, 2000, 2000, 2000, 2000, 2000] as const;
-
-export interface FilmstripLoadDeps {
-  loader: {
-    registerSprite(assetId: string, entry: {
-      bitmap: ImageBitmap; stepMs: number; cellW: number; cellH: number; count: number;
-    }): void;
-  };
-  /** 当前项目 id（Core 路由用；null = 尚未加载，整轮跳过）。 */
-  projectId: () => string | null;
-  /** 已登记/已放弃的素材（跨 effect 轮次存活，来自 ref）。 */
-  isDone: (assetId: string) => boolean;
-  markLoaded: (assetId: string) => void;
-  markSkipped: (assetId: string) => void;
-  unmarkLoaded: (assetId: string) => void;
-  onLoaded: () => void;
-  /** 注入点（测试用）；生产留空走 window.desktop / fetch / createImageBitmap。 */
-  stepMs?: number;
-  backoffMs?: readonly number[];
-  desktopApi?: {
-    ensureFilmstrip(input: { project_id: string; asset_id: string; step_ms: number; generate: boolean }): Promise<{ status: string } | null>;
-    filmstripMediaUrl(input: { project_id: string; asset_id: string; step_ms: number }): Promise<{
-      media_url: string; step_ms: number; cell_w: number; cell_h: number; count: number;
-    }>;
-  };
-  fetchImpl?: (url: string) => Promise<{ ok: boolean; status: number; blob(): Promise<Blob> }>;
-  createBitmap?: (blob: Blob) => Promise<ImageBitmap>;
-  scheduleTimer?: (callback: () => void, ms: number) => number;
-  cancelTimer?: (handle: number) => void;
-}
-
-/**
- * 装载素材缩略图 sprite，直到 ready 或放弃；返回取消函数。
- *
- * 为什么不是「查一次就好」（P232 真机缺陷）：导入 → 拖上轨道只隔几百毫秒，
- * 此刻 filmstrip 作业还在 queued/running，filmstripMediaUrl 必抛「未就绪」。
- * 旧实现把 assetId 一次性写进「已装载」集合再 catch 静默，sprite 永不登记
- * ——预抽链路整体失效，只剩运行时补抽兜底（档位不同即空格）。
- *
- * 语义：ensure 报非 ready（queued/building）→ 退避重试，永不取件（必 404）；
- * ensure 报 failed / 无视频流（MEDIA_NO_VIDEO）→ 立即放弃并负缓存；
- * 取件/解码瞬时失败 → 退避重试，耗尽即放弃。
- */
-export function loadFilmstripsOnce(
-  assetMedia: Array<{ asset_id: string; kind?: string }>,
-  deps: FilmstripLoadDeps,
-): () => void {
-  const backoff = deps.backoffMs ?? SPRITE_RETRY_BACKOFF_MS;
-  const stepMs = deps.stepMs ?? 1000;
-  const timer = deps.scheduleTimer ?? ((callback, ms) => setTimeout(callback, ms) as unknown as number);
-  const cancel = deps.cancelTimer ?? ((handle) => clearTimeout(handle));
-  const handles = new Set<number>();
-  let cancelled = false;
-
-  const api = deps.desktopApi ?? (window as unknown as { desktop: FilmstripLoadDeps["desktopApi"] }).desktop!;
-  const doFetch = deps.fetchImpl ?? ((url: string) => fetch(url));
-  const makeBitmap = deps.createBitmap ?? ((blob: Blob) => createImageBitmap(blob));
-
-  const schedule = (fn: () => void, ms: number): void => {
-    const handle = timer(() => { handles.delete(handle); if (!cancelled) fn(); }, ms);
-    handles.add(handle);
-  };
-
-  const run = (assetId: string, attempt: number): void => {
-    if (cancelled) return;
-    const retryOrGiveUp = (): void => {
-      if (cancelled) return;
-      const next = attempt + 1;
-      if (next >= backoff.length) { deps.markSkipped(assetId); return; }
-      schedule(() => run(assetId, next), backoff[next]);
-    };
-    void (async () => {
-      const projectId = deps.projectId();
-      if (!projectId) { deps.unmarkLoaded(assetId); return; }
-      try {
-        const ensured = await api.ensureFilmstrip({
-          project_id: projectId, asset_id: assetId, step_ms: stepMs, generate: true,
-        });
-        const status = ensured?.status;
-        if (status !== "ready") {
-          // failed = 作业真失败（无视频流/素材变化）：不再重试。
-          if (status === "failed") { deps.markSkipped(assetId); return; }
-          retryOrGiveUp();
-          return;
-        }
-        const sprite = await api.filmstripMediaUrl({
-          project_id: projectId, asset_id: assetId, step_ms: stepMs,
-        });
-        const response = await doFetch(sprite.media_url);
-        if (!response.ok) { retryOrGiveUp(); return; }
-        const bitmap = await makeBitmap(await response.blob());
-        if (cancelled) { bitmap.close(); return; }
-        deps.loader.registerSprite(assetId, {
-          bitmap, stepMs: sprite.step_ms, cellW: sprite.cell_w, cellH: sprite.cell_h, count: sprite.count,
-        });
-        deps.markLoaded(assetId);
-        deps.onLoaded();
-      } catch {
-        retryOrGiveUp();
-      }
-    })();
-  };
-
-  for (const media of assetMedia) {
-    if (!media.asset_id || deps.isDone(media.asset_id)) continue;
-    if (media.kind && media.kind !== "video") { deps.markSkipped(media.asset_id); continue; }
-    deps.markLoaded(media.asset_id); // 本轮单飞占位（成功后保持，失败由 markSkipped 落负缓存）
-    run(media.asset_id, 0);
-  }
-
-  return () => {
-    cancelled = true;
-    for (const handle of handles) cancel(handle);
-    handles.clear();
-  };
-}
 
 // ── Thumbnail frame computation（剪映式：抽帧铺满片段） ──────────────────────
 
@@ -695,8 +513,6 @@ export function TimelinePanel({
   // Synchronous view mirror so the auto-scroll rAF loop reads fresh values.
   const viewRef = useRef<TimelineViewState>(view);
   viewRef.current = view;
-  const [dropIndex, setDropIndex] = useState<number | null>(null);
-  const [dropIntent, setDropIntent] = useState<TimelineAssetDropIntent | null>(null);
   const [replaceAssetRequest, setReplaceAssetRequest] = useState<{ assetIds: string[]; targetClipId: TimelineClipId; intent: TimelineAssetDropIntent; systemFiles: readonly File[] } | null>(null);
   const replaceAssetRequestRef = useRef(replaceAssetRequest);
   replaceAssetRequestRef.current = replaceAssetRequest;
@@ -705,9 +521,6 @@ export function TimelinePanel({
     targetClipId: TimelineClipId;
     expected: Array<{ clipId: TimelineClipId; trackId: string; startUs: number; endUs: number }>;
   } | null>(null);
-  const dropIntentRef = useRef(dropIntent);
-  dropIntentRef.current = dropIntent;
-  const dropItemCountRef = useRef(0);
   // B2：点击两片段边界时记录转场锚点（左侧片段 id），弹出添加浮层。
   const [addTransitionAnchor, setAddTransitionAnchor] = useState<string | null>(null);
   const [canvasSize, setCanvasSize] = useState({ width: 800, height: 200 });
@@ -798,19 +611,6 @@ export function TimelinePanel({
   }, [speedModeKey, speedSelectionKey]);
   useEffect(() => {
     if (!speedModeActive) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || interactionRef.current) return;
-      const target = event.target as (EventTarget & { closest?: (selector: string) => Element | null; isContentEditable?: boolean }) | null;
-      if (target?.closest?.("input, textarea, select, [contenteditable], [role=dialog], [role=menu], [role=listbox]") || target?.isContentEditable) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      setSpeedModeKey(null);
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [speedModeActive]);
-  useEffect(() => {
-    if (!speedModeActive) return;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Element | null;
       if (!target || target.closest?.("[role=menu], [data-speed-handle], [data-work-mode]")) return;
@@ -823,7 +623,7 @@ export function TimelinePanel({
   const fpsNum = document?.canvas?.fps_num && document?.canvas?.fps_den ? document.canvas.fps_num : 30;
   const fpsDen = document?.canvas?.fps_num && document?.canvas?.fps_den ? document.canvas.fps_den : 1;
   const frameRate = fpsNum / fpsDen;
-  const frameUs = Math.max(1, 1_000_000 * fpsDen / fpsNum);
+  const frameUs = Math.max(1, Math.round(1_000_000 * fpsDen / fpsNum));
   // Preserve OpenFilm's absolute time scale when content duration changes; on
   // viewport resize the same relative zoom naturally scales with the width.
   // The canvas starts after the 132/28/12px track head; only its 51px cover rail
@@ -1018,129 +818,12 @@ export function TimelinePanel({
   // Thumbnail frame cache: key = "clipId:source window:tier:cell" -> captured frame canvas.
   const thumbnailCache = useRef<Map<string, HTMLCanvasElement>>(new Map());
   const pendingImageKeys = useRef<Set<string>>(new Set());
-  const [thumbnailVersion, setThumbnailVersion] = useState(0); // trigger re-render when frames load
-
-  // A08：缩略图加载器——组件作用域 owner（非全局单例），请求带 viewport
-  // epoch/priority；旧视口未开始的任务取消、超时 5s 不堵队列、完成回调
-  // rAF 批量通知（详见 timeline/thumbnail-loader.ts）。
-  // loader 持有走 state 而非渲染期 ref 惰性初始化：StrictMode（dev）的
-  // setup→cleanup→setup 会 dispose 掉 ref 实例且 ref 不重建——之后所有请求
-  // 静默返回 null，视频抽帧永不出现（安装版无双跑故不复现）。effect 里创建
-  // /清理让 StrictMode 重挂载拿到新实例，生产行为不变。
-  const [thumbnailLoader, setThumbnailLoader] = useState<ThumbnailLoader | null>(null);
-  const projectIdRef = useRef<string | null>(document?.project_id ?? null);
-  useEffect(() => { projectIdRef.current = document?.project_id ?? null; }, [document?.project_id]);
-  // WP-P232：预抽 sprite 装载——素材出现在时间线时查 Core 条目，ready 则取
-  // sprite（Main 换票）→ ImageBitmap 一次解码 → registerSprite；此后该素材的
-  // 缩略格全部查表命中（零解码），运行时路径只兜底未预抽档位。
-  //
-  // P232 修复（真机复现「拖上时间线仍不显示抽帧」的根因）：旧实现把素材 id
-  // 一次性记进 spriteLoadedRef 就再也不试——而导入→拖上轨道通常只隔几百毫秒，
-  // 那时 filmstrip 作业还在 queued/running（实测真机大素材 6~75s 才 ready）。
-  // 首次 filmstripMediaUrl 抛「未就绪」后 catch 静默、ref 已置位，sprite 永不
-  // 登记，整条预抽链路等于没生效（只能靠运行时补抽兜底，档位不对就空格）。
-  // 现在：只有真登记成功才置位；未就绪按退避重试（与 WaveformCache 同形态），
-  // 作业 failed 或无视频流（ensure 报 MEDIA_NO_VIDEO）才放弃。
-  const spriteLoadedRef = useRef<Set<string>>(new Set());
-  /** 已放弃的素材（无视频流/作业失败/超时）——负缓存，防 effect 反复空转。 */
-  const spriteSkippedRef = useRef<Set<string>>(new Set());
-  /** 每素材在途装载的取消器：effect 重跑只取消「已不再需要」的素材，
-   *  而不是把所有在途装载一起掐掉。旧写法在 cleanup 里无条件 cancel：
-   *  assetMedia 每次引用变化（导入/选中/切轨都会重建数组）就重跑 effect，
-   *  于是退避重试链被反复打断，sprite 永远等不到 ready —— 与「只试一次」
-   *  是同一个症状的两种写法。 */
-  const spriteInflightRef = useRef<Map<string, () => void>>(new Map());
-  /** 已解码 sprite 的权威库（跨 loader 换代存活）：loader 只是消费端，
-   *  换代时由下面的 effect 把库里所有条目重新登记进去。 */
-  const spriteStoreRef = useRef<Map<string, FilmstripSprite>>(new Map());
-  /** 当前 loader 的实时引用（装载链异步完成时用它投递，而非捕获启动时的实例）。 */
-  const thumbnailLoaderRef = useRef<ThumbnailLoader | null>(null);
-  useEffect(() => { thumbnailLoaderRef.current = thumbnailLoader; }, [thumbnailLoader]);
-  useEffect(() => {
-    if (!thumbnailLoader) return;
-    const visualVideoAssetIds = new Set<string>(
-      clips.filter(clip => clip.asset_kind === "video").map(clip => clip.asset_id),
-    );
-    // 素材已无时间线视觉消费者：取消其装载（减少无谓请求），但保留已登记的 sprite。
-    for (const [assetId, cancel] of [...spriteInflightRef.current]) {
-      if (!visualVideoAssetIds.has(assetId)) { cancel(); spriteInflightRef.current.delete(assetId); }
-    }
-    // 仍在途的素材不再重复起链（每素材单飞）；仅作音频使用的视频跳过预抽。
-    const pending = assetMedia.filter(media =>
-      media.asset_id
-      && media.kind === "video"
-      && visualVideoAssetIds.has(media.asset_id)
-      && !spriteInflightRef.current.has(media.asset_id)
-      && !spriteLoadedRef.current.has(media.asset_id)
-      && !spriteSkippedRef.current.has(media.asset_id),
-    );
-    if (pending.length === 0) return;
-    for (const media of pending) {
-      const cancel = loadFilmstripsOnce([media], {
-        loader: {
-          // 落库 + 投给"当前"loader：装载链可能跨越 loader 换代（StrictMode
-          // 重挂载、面板重建），只把 bitmap 交给启动时捕获的实例会让新实例
-          // 查表永远 miss——真机表现「sprite 明明 ready 了，格子还是空」。
-          registerSprite: (assetId, entry) => {
-            spriteStoreRef.current.set(assetId, entry);
-            thumbnailLoaderRef.current?.registerSprite(assetId, entry);
-          },
-        },
-        projectId: () => projectIdRef.current,
-        isDone: () => false,
-        markLoaded: () => spriteLoadedRef.current.add(media.asset_id),
-        markSkipped: () => spriteSkippedRef.current.add(media.asset_id),
-        unmarkLoaded: () => undefined,
-        onLoaded: () => setThumbnailVersion(v => v + 1),
-      });
-      spriteInflightRef.current.set(media.asset_id, cancel);
-    }
-    // 注意：不返回清理函数——在途链跨 effect 轮次存活，由上面的差集取消。
-  }, [assetMedia, clips, thumbnailLoader]);
-
-  // 卸载时取消全部在途装载：退避定时器若继续跑，会在组件消失后仍发 IPC/fetch，
-  // 测试环境里表现为「上一个用例的定时器打断下一个用例」（已实测）。
-  useEffect(() => () => {
-    for (const cancel of spriteInflightRef.current.values()) cancel();
-    spriteInflightRef.current.clear();
-  }, []);
-
-  // sprite 库 → 当前 loader：loader 换代后把已解码的 sprite 重新登记进去
-  // （ImageBitmap 可重复登记，格采样只是 drawImage 源矩形裁切）。
-  useEffect(() => {
-    if (!thumbnailLoader) return;
-    for (const [assetId, entry] of spriteStoreRef.current) {
-      thumbnailLoader.registerSprite(assetId, entry);
-    }
-    if (spriteStoreRef.current.size > 0) setThumbnailVersion(v => v + 1);
-  }, [thumbnailLoader]);
-
-  useEffect(() => {
-    const loader = new ThumbnailLoader({
-      // 抽帧源：首选 filmstrip worker（WebCodecs 硬解，FIFO 出队 = 源时间
-      // 单调 → 近似一次线性解码 pass）；不可用时 loader 内部降级 video seek。
-      createFilmstripSource: defaultFilmstripSourceFactory(assetId => window.desktop.assetMediaTicket(assetId).then(result => result.media_url)),
-      onBatchLoaded: keys => {
-        const cache = thumbnailCache.current;
-        if (!loader) return;
-        let changed = false;
-        for (const key of keys) {
-          const frame = loader.peek(key);
-          if (!frame) continue;
-          cache.set(key, frame.canvas);
-          const prefix = key.split(":").slice(0, -2).join(":");
-          cache.set(`${prefix}:preview`, frame.canvas);
-          changed = true;
-        }
-        if (changed) setThumbnailVersion(v => v + 1);
-      },
-    });
-    setThumbnailLoader(loader);
-    return () => {
-      loader.dispose();
-      setThumbnailLoader(current => (current === loader ? null : current));
-    };
-  }, []);
+  const { thumbnailLoader, spriteStoreRef, thumbnailVersion, markThumbnailChanged } = useTimelineFilmstripLoader({
+    projectId: document?.project_id ?? null,
+    assetMedia,
+    clips,
+    thumbnailCache,
+  });
 
   // B14 波形：素材级金字塔缓存（App 注入；绘制路径按 clip 取窗）。
   // 版本号 = 金字塔 ready/失效信号——驱动主画布重绘（不随播放头变化）。
@@ -1182,14 +865,17 @@ export function TimelinePanel({
             const img = new Image();
             img.src = frames[fi].url;
             img.onload = () => {
+              const sourceWidth = Math.max(2, img.naturalWidth || 96);
+              const sourceHeight = Math.max(2, img.naturalHeight || 54);
+              const scale = Math.min(1, THUMB_CELL_PX / sourceWidth, THUMB_CELL_PX / sourceHeight);
               const captured = window.document.createElement("canvas");
-              captured.width = Math.max(2, img.naturalWidth || 96);
-              captured.height = Math.max(2, img.naturalHeight || 54);
-              captured.getContext("2d")?.drawImage(img, 0, 0, captured.width, captured.height);
+              captured.width = Math.max(2, Math.round(sourceWidth * scale));
+              captured.height = Math.max(2, Math.round(sourceHeight * scale));
+              captured.getContext("2d")?.drawImage(img, 0, 0, sourceWidth, sourceHeight, 0, 0, captured.width, captured.height);
               cache.set(key, captured);
               cache.set(`${cachePrefix}:preview`, captured);
               pendingImageKeys.current.delete(`${key}:img`);
-              setThumbnailVersion((v) => v + 1);
+              markThumbnailChanged();
             };
             img.onerror = () => pendingImageKeys.current.delete(`${key}:img`);
             continue;
@@ -1315,6 +1001,7 @@ export function TimelinePanel({
         thumbnailCache.current,
         spriteStoreRef.current,
         hiddenTrackIds,
+        thumbnailVersion,
       )
       : [],
     [filmstripOverlayEnabled, filmstripClipRects, view, scrollTop, canvasSize.width, canvasSize.height, thumbnailVersion, hiddenTrackIds],
@@ -1442,6 +1129,7 @@ export function TimelinePanel({
       // B17：内容 y → 画布 y 平移（画布顶=canvasTopY 内容坐标）
       canvasTopY,
       scrollTop,
+      thumbnailVersion,
     );
     // playheadUs 刻意不在依赖里：播放头绘制已拆到独立覆盖层，caption
     // 高亮按交互语义改由 selection/hover 驱动；播放期间主画布零重绘。
@@ -1459,39 +1147,9 @@ export function TimelinePanel({
   const [scrubMode, setScrubMode] = useState<TimelineMode>("select");
   // T3：离开分割模式即隐藏刀线（mode 切换发生在 ModePicker onPick）。
   useEffect(() => { if (scrubMode !== "split") hideBlade(); }, [scrubMode, hideBlade]);
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (scrollRef.current?.closest("[inert]")) return;
-      const mode = timelineModeFromKeyEvent(event);
-      if (!mode) return;
-      event.preventDefault();
-      setScrubMode(mode);
-      setToolbarFeedback(mode === "split"
-        ? "分割工具：在片段上单击可按指针位置分割。"
-        : "选择工具：拖动片段移动，拖动边缘修剪。");
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [setToolbarFeedback]);
   /** 标记悬停/拖动时的贯穿引导线（null = 无）。 */
   const [markerGuide, setMarkerGuide] = useState<{ timeUs: number; color: string; held: boolean } | null>(null);
   const markerLaneRef = useRef<{ addAtTime: (timeUs: number) => void }>(null);
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (event.key.toLowerCase() !== "m" || event.ctrlKey || event.metaKey || event.repeat ||
-          target?.closest?.("input, textarea, select, [contenteditable=true], [role=dialog]") || !document || totalUs <= 0) return;
-      event.preventDefault();
-      const now = activePlayheadStore.get();
-      if (event.shiftKey || event.altKey) {
-        const times = markers.map(marker => marker.timeUs).sort((a, b) => a - b);
-        const next = event.shiftKey ? times.find(time => time > now + 1_000) : [...times].reverse().find(time => time < now - 1_000);
-        if (next !== undefined) { onSeek?.(next); onSeekCommit?.(next); }
-      } else markerLaneRef.current?.addAtTime(Math.min(now, totalUs));
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activePlayheadStore, document, markers, onSeek, onSeekCommit, totalUs]);
   const [rangeButton, setRangeButton] = useState<HTMLButtonElement | null>(null);
   const rangeTrigger = useRef<HTMLButtonElement | null>(null);
   /** 时间区间选取（Shift + 在标尺上拖动）：只做视觉，不接任何操作。
@@ -1506,23 +1164,6 @@ export function TimelinePanel({
       return totalUs - current.startUs >= MIN_RANGE_US ? { ...current, endUs: totalUs } : null;
     });
   }, [totalUs]);
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      const key = event.key.toLowerCase();
-      if ((key !== "i" && key !== "o") || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || event.repeat ||
-          target?.closest?.("input, textarea, select, [contenteditable=true], [role=dialog]") || !document || totalUs <= 0) return;
-      event.preventDefault();
-      const at = Math.min(Math.max(activePlayheadStore.get(), 0), totalUs);
-      setTimeRange(current => {
-        const startUs = key === "i" ? at : current?.startUs ?? 0;
-        const endUs = key === "o" ? at : current?.endUs ?? totalUs;
-        return endUs - startUs >= MIN_RANGE_US ? { startUs, endUs } : current;
-      });
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activePlayheadStore, document, totalUs]);
   useEffect(() => {
     const canvas = rulerCanvasRef.current;
     if (!canvas) return;
@@ -2321,26 +1962,6 @@ export function TimelinePanel({
     [view, onSeek, clipRects, clips, markers, activePlayheadStore, prefs.snappingEnabled, prefs.mainTrackMagnet, prefs.linkageEnabled, totalUs, frameRate, frameUs, fpsNum, fpsDen, assetDurationById, document, canvasSize.width, canvasSize.height, trackRows, scrubMode, getAdvancedEditPlan, setToolbarFeedback, clipDragPlanner],
   );
 
-  // OpenFilm changes Place ↔ Insert as Alt is pressed/released during an active move,
-  // even when the pointer itself does not emit another move event.
-  useEffect(() => {
-    if (interaction?.kind !== "move" || interaction.copyOnStart) return;
-    const updateMode = (event: KeyboardEvent) => {
-      if (event.key !== "Alt") return;
-      const last = lastClientPointerRef.current;
-      if (!last || activeCanvasPointerIdRef.current === null) return;
-      const altKey = event.type === "keydown";
-      lastClientPointerRef.current = { ...last, altKey };
-      processCanvasPointerMove({ ...last, altKey });
-    };
-    window.addEventListener("keydown", updateMode);
-    window.addEventListener("keyup", updateMode);
-    return () => {
-      window.removeEventListener("keydown", updateMode);
-      window.removeEventListener("keyup", updateMode);
-    };
-  }, [interaction?.kind, interaction?.kind === "move" ? interaction.copyOnStart : false, processCanvasPointerMove]);
-
   const processCanvasPointerMoveRef = useRef(processCanvasPointerMove);
   processCanvasPointerMoveRef.current = processCanvasPointerMove;
 
@@ -2380,20 +2001,74 @@ export function TimelinePanel({
     }));
   }, [totalUs, canvasSize.width]);
 
-  // 全局预览缩放快捷键（剪映式 Shift+Z）：输入框聚焦时不抢键。
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key.toLowerCase() !== "z") return;
-      const target = event.target as HTMLElement | null;
-      if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
-      if (event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+  // Keep shortcuts on a single listener path and leave form/modal controls alone.
+  useTimelineKeyboardShortcuts({
+    onKeyDownCapture: (event) => {
+      if (!speedModeActive || event.key !== "Escape" || interactionRef.current || isTimelineShortcutTarget(event.target)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      setSpeedModeKey(null);
+    },
+    onKeyDown: (event) => {
+      if (!scrollRef.current?.closest("[inert]") && !isTimelineShortcutTarget(event.target)) {
+        const mode = timelineModeFromKeyEvent(event);
+        if (mode) {
+          event.preventDefault();
+          setScrubMode(mode);
+          setToolbarFeedback(mode === "split"
+            ? "分割工具：在片段上单击可按指针位置分割。"
+            : "选择工具：拖动片段移动，拖动边缘修剪。");
+        }
+      }
+
+      const key = event.key.toLowerCase();
+      if (key === "m" && !event.ctrlKey && !event.metaKey && !event.repeat &&
+          !isTimelineShortcutTarget(event.target) && document && totalUs > 0) {
+        event.preventDefault();
+        const now = activePlayheadStore.get();
+        if (event.shiftKey || event.altKey) {
+          const times = markers.map(marker => marker.timeUs).sort((a, b) => a - b);
+          const next = event.shiftKey ? times.find(time => time > now + 1_000) : [...times].reverse().find(time => time < now - 1_000);
+          if (next !== undefined) { onSeek?.(next); onSeekCommit?.(next); }
+        } else markerLaneRef.current?.addAtTime(Math.min(now, totalUs));
+      }
+
+      if ((key === "i" || key === "o") && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.repeat &&
+          !isTimelineShortcutTarget(event.target) && document && totalUs > 0) {
+        event.preventDefault();
+        const at = Math.min(Math.max(activePlayheadStore.get(), 0), totalUs);
+        setTimeRange(current => {
+          const startUs = key === "i" ? at : current?.startUs ?? 0;
+          const endUs = key === "o" ? at : current?.endUs ?? totalUs;
+          return endUs - startUs >= MIN_RANGE_US ? { startUs, endUs } : current;
+        });
+      }
+
+      if (event.key === "Alt") {
+        const active = interactionRef.current;
+        const last = lastClientPointerRef.current;
+        if (active?.kind === "move" && !active.copyOnStart && last && activeCanvasPointerIdRef.current !== null) {
+          const altKey = true;
+          lastClientPointerRef.current = { ...last, altKey };
+          processCanvasPointerMoveRef.current({ ...last, altKey });
+        }
+      }
+
+      if (key === "z" && !isTimelineShortcutTarget(event.target) && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
         event.preventDefault();
         fitToContent();
       }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [fitToContent]);
+    },
+    onKeyUp: (event) => {
+      if (event.key !== "Alt") return;
+      const active = interactionRef.current;
+      const last = lastClientPointerRef.current;
+      if (active?.kind !== "move" || active.copyOnStart || !last || activeCanvasPointerIdRef.current === null) return;
+      const altKey = false;
+      lastClientPointerRef.current = { ...last, altKey };
+      processCanvasPointerMoveRef.current({ ...last, altKey });
+    },
+  });
 
   const handleCanvasDoubleClick = useCallback(
     (event: React.MouseEvent<HTMLCanvasElement>) => {
@@ -2469,7 +2144,7 @@ export function TimelinePanel({
           setToolbarFeedback(`速度已提交 · ${(active.targetSpeedMilli / 1_000).toFixed(2)}x`);
         }
       } else if (active.kind === "trim") {
-        const res = commitClipTrimGesture({
+        commitClipTrimGesture({
           active,
           clips,
           document,
@@ -2478,7 +2153,6 @@ export function TimelinePanel({
           setToolbarFeedback,
           onPatch,
         });
-        if (res === "early-return") return;
       } else if (active.kind === "caption-trim") {
         const startChanged = Math.abs(active.targetStartUs - active.originalStartUs) >= 1000;
         const endChanged = Math.abs(active.targetEndUs - active.originalEndUs) >= 1000;
@@ -2606,8 +2280,9 @@ export function TimelinePanel({
   // edge zone, advance scrollX and shift the drag targets by the same delta so
   // the ghost follows the content point under the cursor.
   useEffect(() => {
-    if (!interaction) return;
-    if (!["move", "group-move", "trim", "speed", "edge-edit", "caption-trim", "caption-move", "marquee"].includes(interaction.kind)) return;
+    const activeInteraction = interactionRef.current;
+    if (!activeInteraction) return;
+    if (!["move", "group-move", "trim", "speed", "edge-edit", "caption-trim", "caption-move", "marquee"].includes(activeInteraction.kind)) return;
     if (!pointerDragLiftedRef.current) return;
     let raf = 0;
     const tick = () => {
@@ -2664,7 +2339,7 @@ export function TimelinePanel({
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [interaction, canvasSize.width, totalUs, document, prefs.mainTrackMagnet, prefs.linkageEnabled, clipDragPlanner]);
+  }, [hasInteraction, canvasSize.width, totalUs, document, prefs.mainTrackMagnet, prefs.linkageEnabled, clipDragPlanner]);
 
   const handleCanvasMouseLeave = useCallback(() => {
     if (!interactionRef.current) setHover({ clipId: null, edge: null });
@@ -2715,138 +2390,21 @@ export function TimelinePanel({
     };
   }, [hasContextMenu]);
 
-  // ── Drag & drop (asset → timeline) ────────────────────────────────────────
-
-  const dragKinds = (transfer: DataTransfer, droppedIds?: readonly string[]) => {
-    const types = Array.from(transfer.types ?? []);
-    if (droppedIds?.length) {
-      if (droppedIds.length === 1 && droppedIds[0] === SYSTEM_FILE_DROP_ID) {
-        const files = peekSystemFileDrop();
-        const supportedKinds = files
-          .map(file => assetDropKindFromFile(file.name, file.type))
-          .filter((kind): kind is NonNullable<typeof kind> => kind !== null);
-        return { itemCount: supportedKinds.length, kinds: supportedKinds.length ? supportedKinds : null, durationsUs: supportedKinds.map(() => null) };
-      }
-      const media = droppedIds.map(id => mediaById.get(id));
-      const kinds = media.map(item => item?.kind ?? null);
-      return { itemCount: droppedIds.length, kinds: kinds.length && kinds.every((kind): kind is NonNullable<typeof kind> => kind !== null) ? kinds : null,
-        durationsUs: media.map(item => item?.kind === "image" ? 4_000_000 : item?.duration_us ?? null) };
-    }
-
-    const activeIds = getActiveDraggedAssetIds();
-    if (activeIds.length) {
-      const media = activeIds.map(id => mediaById.get(id));
-      const kinds = media.map(item => item?.kind ?? null);
-      return { itemCount: activeIds.length, kinds: kinds.every((kind): kind is NonNullable<typeof kind> => kind !== null) ? kinds : null,
-        durationsUs: media.map(item => item?.kind === "image" ? 4_000_000 : item?.duration_us ?? null) };
-    }
-    if (types.includes("Files")) {
-      const items = Array.from(transfer.items ?? []).filter(item => item.kind === "file");
-      if (!items.length) return { itemCount: 1, kinds: ["video"] as const, durationsUs: [null] };
-      const kinds = items.map(item => assetDropKindFromFile("", item.type, true));
-      return { itemCount: items.length, kinds: kinds.every((kind): kind is NonNullable<typeof kind> => kind !== null) ? kinds : null, durationsUs: items.map(() => null) };
-    }
-    if (types.includes(ASSET_BATCH_DRAG) || types.includes(ASSET_DRAG)) return { itemCount: 1, kinds: null, durationsUs: [] };
-    return { itemCount: 0, kinds: null, durationsUs: [] };
-  };
-
-  const resolveAssetDropIntentForEvent = (event: React.DragEvent<HTMLElement>, index: number, droppedIds?: readonly string[]) => {
-    const coords = canvasCoords(event);
-    const hit = coords
-      ? timelineDropHit(coords.x, coords.y, trackRows, clipRects)
-      : { rowIndex: -1, trackId: null, band: "above" as const, clipId: null, zone: null };
-    const timeUs = coords ? xToTime(coords.x, view) : 0;
-    const drag = dragKinds(event.dataTransfer, droppedIds);
-    const intent = resolveTimelineAssetDropIntent({
-      hit,
-      clips,
-      tracks,
-      lockedClipIds: document?.locked_elements,
-      assetKinds: drag.kinds,
-      assetDurationsUs: drag.durationsUs,
-      itemCount: drag.itemCount,
-      canReplace: Boolean(onReplaceAssetDrop),
-      pointerUs: timeUs,
-      fpsNum: document?.canvas.fps_num ?? 30,
-      fpsDen: document?.canvas.fps_den ?? 1,
-      hasCoordinates: Boolean(coords),
-      defaultSlot: index,
-      altKey: event.altKey,
-      mainTrackMagnet: prefs.mainTrackMagnet,
-    });
-    return { intent, itemCount: drag.itemCount };
-  };
-
-  const clearDropPreview = (preserveSystemFiles = Boolean(replaceAssetRequestRef.current)) => {
-    setDropIndex(null);
-    setDropIntent(null);
-    dropItemCountRef.current = 0;
-    setActiveDraggedAssetIds([]);
-    if (!preserveSystemFiles) clearSystemFileDrop();
-  };
-
-  useEffect(() => {
-    const onDragEnd = () => clearDropPreview();
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      if (replaceAssetRequestRef.current) {
-        event.preventDefault();
-        event.stopPropagation();
-        setReplaceAssetRequest(null);
-        clearDropPreview(false);
-      } else if (dropIntentRef.current) {
-        clearDropPreview(false);
-      }
-    };
-    window.addEventListener("dragend", onDragEnd, true);
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => {
-      window.removeEventListener("dragend", onDragEnd, true);
-      window.removeEventListener("keydown", onKeyDown, true);
-      clearSystemFileDrop();
-      setActiveDraggedAssetIds([]);
-    };
-  }, []);
-
-  const updateDropPreview = (event: React.DragEvent<HTMLElement>, index: number, ids?: readonly string[]) => {
-    const { intent, itemCount } = resolveAssetDropIntentForEvent(event, index, ids);
-    dropItemCountRef.current = itemCount;
-    setDropIntent(intent);
-    setDropIndex(intent.slot);
-    event.dataTransfer.dropEffect = intent.accepts ? "copy" : "none";
-    return intent;
-  };
-
-  const allowDrop = (event: React.DragEvent<HTMLElement>, index: number) => {
-    if (!hasAssetDrag(event.dataTransfer)) return;
-    event.preventDefault();
-    updateDropPreview(event, index);
-  };
-
-  const handleDrop = (event: React.DragEvent<HTMLElement>, index: number) => {
-    event.preventDefault();
-    const assetIds = readAssetDrop(event.dataTransfer);
-    if (!assetIds.length) {
-      clearDropPreview(false);
-      return;
-    }
-    const intent = updateDropPreview(event, index, assetIds);
-    const singleCenterReplace = intent.accepts && intent.zone === "center" && Boolean(intent.targetClipId) && assetIds.length === 1;
-    clearDropPreview(Boolean(singleCenterReplace) || assetIds[0] === SYSTEM_FILE_DROP_ID);
-    if (!intent.accepts) {
-      clearSystemFileDrop();
-      return;
-    }
-    if (singleCenterReplace && intent.targetClipId) {
-      setReplaceAssetRequest({ assetIds, targetClipId: intent.targetClipId, intent, systemFiles: peekSystemFileDrop() });
-      return;
-    }
-    const targetTrack = intent.trackId && intent.trackId !== "new" ? tracks.find(track => track.id === intent.trackId) : undefined;
-    const edit = event.altKey && !intent.boundary && intent.zone !== "center" && targetTrack && targetTrack.kind !== "text"
-      ? { mode: "overwrite" as const, atUs: intent.atUs }
-      : undefined;
-    onDropAsset(assetIds, intent.slot, intent.trackId ?? undefined, edit, intent);
-  };
+  const { dropIndex, dropIntent, dropItemCountRef, allowDrop, handleDrop, clearDropPreview } = useTimelineDragDrop({
+    mediaById,
+    clips,
+    tracks,
+    document,
+    view,
+    trackRows,
+    clipRects,
+    canvasCoords,
+    mainTrackMagnet: prefs.mainTrackMagnet,
+    replaceAssetRequestRef,
+    setReplaceAssetRequest,
+    onDropAsset,
+    onReplaceAssetDrop,
+  });
 
   const cancelReplaceAsset = () => {
     setReplaceAssetRequest(null);
@@ -2974,8 +2532,13 @@ export function TimelinePanel({
       ? getAdvancedEditPlan(scrubMode, ids, deltaUs)
       : null;
   };
-  const canAdvancedNudge = (deltaUs: number) => Boolean(advancedNudgePlan(deltaUs)?.operations.length);
-  const nudge = (deltaUs: number) => {
+  const nudgeDeltaUs = (direction: number) => {
+    const anchorUs = selectedClip?.timeline_start_us ?? selectedClips[0]?.timeline_start_us ?? 0;
+    return stepTimeByFrames(anchorUs, direction, fpsNum, fpsDen) - anchorUs;
+  };
+  const canAdvancedNudge = (direction: number) => Boolean(advancedNudgePlan(nudgeDeltaUs(direction))?.operations.length);
+  const nudge = (direction: number) => {
+    const deltaUs = nudgeDeltaUs(direction);
     if (scrubMode === "roll" || scrubMode === "slip" || scrubMode === "slide") {
       const plan = advancedNudgePlan(deltaUs);
       if (!plan?.operations.length) {
@@ -3019,104 +2582,40 @@ export function TimelinePanel({
   return (
     <section className="timeline-pane" aria-label="时间线">
       {/* Toolbar (DOM) */}
-      <div className="timeline-toolbar" style={{ height: TIMELINE_TOOLBAR_HEIGHT, minHeight: TIMELINE_TOOLBAR_HEIGHT }}>
-        {/* 参照工具栏最左侧是模式切换（选择 / 分割）+ 1px 竖分隔（Timeline.tsx:4081-4084）。
-            主操作在最靠左、其余工具随后，这是时间线工具栏的统一阅读起点。
-            我们此前没有这个入口，工具栏从「添加轨道」开始。 */}
-        <ModePicker mode={scrubMode} onPick={pickTimelineMode} />
-        <span className="toolbar-sep timeline-mode-sep" aria-hidden="true" />
-        <IconButton label="撤销" disabled={!canUndo} onClick={onUndo}>
-          <Undo2 size={16} />
-        </IconButton>
-        <IconButton label="重做" disabled={!canRedo} onClick={onRedo}>
-          <Redo2 size={16} />
-        </IconButton>
-        {/* Frame nudge remains available through the keyboard/edit commands. OpenFilm's select/split toolbar has no
-            duplicate nudge controls, so keep this row focused on its actual editing tools. */}
-        {scrubMode !== "select" && scrubMode !== "split" ? <>
-          <IconButton label="向前微调一帧" title="向前微调一帧" disabled={!canAdvancedNudge(-frameUs)} onClick={() => nudge(-frameUs)}><ChevronLeft /></IconButton>
-          <IconButton label="向后微调一帧" title="向后微调一帧" disabled={!canAdvancedNudge(frameUs)} onClick={() => nudge(frameUs)}><ChevronRight /></IconButton>
-        </> : null}
-        <IconButton label="添加标记" disabled={!document || totalUs <= 0}
-          onClick={() => markerLaneRef.current?.addAtTime(clampRulerTime(activePlayheadStore.get()))}>
-          <MarkerToolbarGlyph />
-        </IconButton>
-        <IconButton label="拆分片段" disabled={!canSplitSelection} onClick={() => {
-          const operations = splitSelectionAt(selectedClips, activePlayheadStore.get(), document);
-          if (operations.length) void onPatch(operations, "在播放头处拆分");
-        }}>
-          <SplitToolbarGlyph />
-        </IconButton>
-        <ToolButton label="时间区间" disabled={totalUs <= 0} active={Boolean(timeRange)} menuOpen={Boolean(rangeButton)}
-          onClick={event => {
-            rangeTrigger.current = event.currentTarget;
-            if (rangeButton) closeRangeMenu();
-            else setRangeButton(event.currentTarget);
-          }}>
-          <SquareDashed size={16} />
-        </ToolButton>
-        {rangeAnchor && <ContextMenu x={rangeAnchor.left} y={rangeAnchor.bottom + 4} flipTo={rangeAnchor.top - 4}
-          onClose={closeRangeMenu} trigger={rangeTrigger} items={[
-            { id: "in", label: "设为区间入点", disabled: (timeRange?.endUs ?? totalUs) - activePlayheadStore.get() < MIN_RANGE_US, onSelect: () => markRange("in") },
-            { id: "out", label: "设为区间出点", disabled: activePlayheadStore.get() - (timeRange?.startUs ?? 0) < MIN_RANGE_US, onSelect: () => markRange("out") },
-            { id: "clear", label: "清除时间区间", disabled: !timeRange, onSelect: () => setTimeRange(null) },
-          ]} />}
-        {/* 中段状态区（参照 Timeline.tsx:4130-4168）：工具栏中央留给状态，
-            不把「正在应用 / 出错了」放进工具堆里，否则读起来像一个按钮。
-            我们暂无长任务态，先占位——三段工具围绕它分布，这是参照的阅读节奏。 */}
-        <div className="toolbar-status" aria-live="polite">{toolbarFeedback}</div>
-        <button
-          className="icon-btn"
-          title="磁吸吸附：拖动时对齐片段边缘、播放头与网格"
-          aria-label="磁吸吸附"
-          aria-pressed={prefs.snappingEnabled}
-          onClick={toggleSnapping}
-        >
-          <SeparatorVertical size={15} />
-        </button>
-        <button className="icon-btn" title={`主轨磁吸${prefs.mainTrackMagnet ? "：开，主轨片段自动首尾相接" : "：关，保留放置位置"}`} aria-label="主轨磁吸" aria-pressed={prefs.mainTrackMagnet} onClick={() => toggleTimelinePref("mainTrackMagnet")}>
-          <Magnet size={15} />
-        </button>
-        <button className="icon-btn" title={`联动${prefs.linkageEnabled ? "：开，随主轨片段移动或删除字幕、画中画和声音" : "：关，编辑主轨时不移动关联素材"}`} aria-label="联动" aria-pressed={prefs.linkageEnabled} onClick={() => toggleTimelinePref("linkageEnabled")}>
-          <Paperclip size={15} />
-        </button>
-        <span className="toolbar-sep toolbar-zoom-sep" aria-hidden="true" />
-        <div className="timeline-zoom">
-          <button
-            aria-label="缩小时间线"
-            title="缩小时间线"
-            disabled={tracks.length === 0 || totalUs <= 0 || view.projectZoom <= timelineZoomLimits(totalUs).min + 1e-9}
-            onClick={() => setZoomAnchored(stepTimelineZoom(view.projectZoom, totalUs, -1))}
-          >
-            <ZoomOut size={15} />
-          </button>
-          {/* 已走过部分点亮的轨道（对齐 OpenFilm 的 .tl-zoom）：把当前百分比
-              经 --pos 传给 CSS，轨道用 accent 渐变到 --pos 处切换成灰。
-              原来轨道是纯灰，看不出"当前处于整条缩放区间的哪一段"。 */}
-          <input
-            className="timeline-zoom-slider"
-            type="range"
-            aria-label="时间线缩放"
-            min={0}
-            max={1}
-            step={0.001}
-            disabled={tracks.length === 0 || totalUs <= 0}
-            value={timelineZoomToSlider(view.projectZoom, totalUs)}
-            style={{ width: TIMELINE_ZOOM_SLIDER_WIDTH, "--pos": timelineZoomToSlider(view.projectZoom, totalUs) } as React.CSSProperties}
-            onChange={(event) => setZoomAnchored(timelineSliderToZoom(Number(event.target.value), totalUs))}
-          />
-          <button
-            aria-label="放大时间线"
-            title="放大时间线"
-            disabled={tracks.length === 0 || totalUs <= 0 || view.projectZoom >= timelineZoomLimits(totalUs).max - 1e-9}
-            onClick={() => setZoomAnchored(stepTimelineZoom(view.projectZoom, totalUs, 1))}
-          >
-            <ZoomIn size={15} />
-          </button>
-        </div>
-      </div>
-
-      {/* Body: 冻结标尺（滚动区外，零抖动）+ 滚动区（轨道头列/封面条带/片段区）。
+<TimelineToolbar
+        mode={scrubMode}
+        onPickMode={pickTimelineMode}
+        canUndo={canUndo}
+        canRedo={canRedo}
+        onUndo={onUndo}
+        onRedo={onRedo}
+        canAdvancedNudge={canAdvancedNudge}
+        onNudge={nudge}
+        document={document}
+        totalUs={totalUs}
+        onAddMarker={() => markerLaneRef.current?.addAtTime(clampRulerTime(activePlayheadStore.get()))}
+        canSplitSelection={canSplitSelection}
+        onSplitSelection={() => { const operations = splitSelectionAt(selectedClips, activePlayheadStore.get(), document); if (operations.length) void onPatch(operations, "在播放头处拆分"); }}
+        timeRange={timeRange}
+        rangeMenuOpen={Boolean(rangeButton)}
+        rangeAnchor={rangeAnchor}
+        rangeTrigger={rangeTrigger}
+        onToggleRange={button => { rangeTrigger.current = button; if (rangeButton) closeRangeMenu(); else setRangeButton(button); }}
+        closeRangeMenu={closeRangeMenu}
+        markRange={markRange}
+        clearTimeRange={() => setTimeRange(null)}
+        getPlayheadUs={() => activePlayheadStore.get()}
+        feedback={toolbarFeedback}
+        snappingEnabled={prefs.snappingEnabled}
+        onToggleSnapping={toggleSnapping}
+        mainTrackMagnet={prefs.mainTrackMagnet}
+        linkageEnabled={prefs.linkageEnabled}
+        onTogglePref={toggleTimelinePref}
+        tracks={tracks}
+        view={view}
+        onZoomAnchored={setZoomAnchored}
+      />
+            {/* Body: 冻结标尺（滚动区外，零抖动）+ 滚动区（轨道头列/封面条带/片段区）。
           标尺画布绝对定位覆盖滚动视口顶部（见 .timeline-ruler-pin），主画布仍是第一个 canvas。 */}
       {/* 时间线主体 + 右侧 44px 音频电平表（参照 ProjectView.tsx:4926/4995：
           电平表在时间线右缘独占一列，时间线内容 inset 掉 METERS_W）。
@@ -3180,6 +2679,14 @@ export function TimelinePanel({
           className="timeline-canvas-container"
           data-mode={scrubMode}
           style={{ flex: 1, position: "relative", height: contentHeight }}
+          onDragOver={(event) => allowDrop(event, clips.length)}
+          onDrop={(event) => handleDrop(event, dropIndex ?? clips.length)}
+          // 画布和上方的交互标记共享落区，跨子元素时保留预览。
+          onDragLeave={(event) => {
+            if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) {
+              clearDropPreview();
+            }
+          }}
         >
           {/* T3 参照 Timeline.tsx:2090-2110：分割模式刀线，直写 DOM 防每 move 重渲。 */}
           <div ref={bladeRef} className="tl-blade-line" style={{ display: "none" }} aria-hidden="true" />
@@ -3202,15 +2709,6 @@ export function TimelinePanel({
             onPointerLeave={handleCanvasMouseLeave}
             onDoubleClick={handleCanvasDoubleClick}
             onContextMenu={handleCanvasContextMenu}
-            onDragOver={(event) => { event.preventDefault(); allowDrop(event, clips.length); }}
-            onDrop={(event) => handleDrop(event, dropIndex ?? clips.length)}
-            // relatedTarget 仍在画布内说明只是子区域切换，不清除落区高亮，避免 overlay 抖动。
-            onDragLeave={(event) => {
-              if (!(event.relatedTarget instanceof Node && canvasRef.current?.contains(event.relatedTarget))) {
-                clearDropPreview();
-              }
-            }}
-            onDragEnd={() => clearDropPreview()}
             style={{
               display: "block",
               cursor: "default",

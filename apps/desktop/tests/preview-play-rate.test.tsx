@@ -94,7 +94,7 @@ class FakeGainParam {
 
 class FakeGainNode {
   gain = new FakeGainParam();
-  connect() { /* no-op */ }
+  connect = vi.fn();
   disconnect() { /* no-op */ }
 }
 
@@ -129,7 +129,7 @@ type Rig = {
   buffer: unknown; worklet: unknown; workletBuffer: boolean; workletActive: boolean;
   workletFailed: boolean; source: FakeBufferSource | null; gain: FakeGainNode | null;
   startedAt: number; startOffset: number; speed: number; streaming: boolean;
-  streamGeneration: number; streamFed: Set<number>; gateKey: string;
+  streamGeneration: number; streamFed: Set<number>; streamReleaseSample: number; gateKey: string;
 };
 
 function rigWith(ctx: FakeCtx, overrides: Partial<Rig> = {}): Rig {
@@ -137,7 +137,7 @@ function rigWith(ctx: FakeCtx, overrides: Partial<Rig> = {}): Rig {
     buffer: { length: 48000, numberOfChannels: 2 },
     worklet: null, workletBuffer: false, workletActive: false, workletFailed: true,
     source: null, gain: new FakeGainNode(), startedAt: 0, startOffset: 0, speed: 1,
-    streaming: false, streamGeneration: 0, streamFed: new Set<number>(), gateKey: "",
+    streaming: false, streamGeneration: 0, streamFed: new Set<number>(), streamReleaseSample: 0, gateKey: "",
     ...overrides,
   } as Rig;
 }
@@ -222,6 +222,25 @@ describe("setPlayRate：无操作守卫 / 重锚 / 暂停态存储", () => {
 // ── 3. 音频合速（rig.speed = 段速 × 全局倍速）────────────────────────────
 
 describe("effectiveRigSpeed 与换率重启", () => {
+  it("master analyser 存在时音频 rig 只连接母线，不重复直连 destination", () => {
+    const ctx = new FakeCtx();
+    const gain = new FakeGainNode();
+    const rig = rigWith(ctx, { gain });
+    const session = bareSession();
+    attach(session, ctx, rig, CFG);
+    const analyser = { kind: "master" };
+    const internals = session as unknown as { masterAnalyser: unknown; playing: boolean; syncAudio(tUs: number): void };
+    internals.masterAnalyser = analyser;
+    internals.playing = true;
+
+    internals.syncAudio(0);
+
+    expect(gain.connect).toHaveBeenCalledTimes(1);
+    expect(gain.connect).toHaveBeenCalledWith(analyser);
+    expect(gain.connect).not.toHaveBeenCalledWith(ctx.destination);
+    session.dispose();
+  });
+
   it("裸会话 effectiveRigSpeed：段速 × 全局倍速（1x 时与段速相等）", () => {
     const session = bareSession();
     const internals = session as unknown as { effectiveRigSpeed(segmentSpeed: number): number; playRate: number };
@@ -330,6 +349,47 @@ describe("effectiveRigSpeed 与换率重启", () => {
     expect(source.stop).not.toHaveBeenCalled();
     expect(source.playbackRate.value).toBe(4);
     expect(rig.speed).toBe(4);
+    session.dispose();
+  });
+
+  it("syncAudio 热更新倍率时把旧源位置写回新锚点", () => {
+    const ctx = new FakeCtx();
+    ctx.currentTime = 1;
+    const source = new FakeBufferSource();
+    const rig = rigWith(ctx, { source, startedAt: 0, startOffset: 0, speed: 1 });
+    const session = bareSession();
+    attach(session, ctx, rig, CFG);
+    const internals = internalsOf(session);
+    internals.playing = true;
+    internals.playRate = 2;
+
+    internals.syncAudio(1_000_000);
+
+    expect(rig.startedAt).toBe(1);
+    expect(rig.startOffset).toBe(1);
+    expect(rig.speed).toBe(2);
+    expect(source.playbackRate.value).toBe(2);
+    session.dispose();
+  });
+
+  it("全局 2x：淡变位置乘倍速，自动化斜坡时刻除倍速", () => {
+    const ctx = new FakeCtx();
+    ctx.currentTime = 2;
+    const source = new FakeBufferSource();
+    const rig = rigWith(ctx, { source, startedAt: 0, startOffset: 0, speed: 2 });
+    const session = bareSession();
+    attach(session, ctx, rig, { ...CFG, fadeInUs: 1_000_000 });
+    const internals = internalsOf(session) as SessionInternals & {
+      segmentPositionUs(rig: Rig, segment: Ir["segments"][number]): number;
+    };
+    internals.playing = true;
+    internals.playRate = 2;
+
+    expect(internals.segmentPositionUs(rig, session.ir.segments[0]!)).toBe(4_000_000);
+    rig.startedAt = 2; // 新增益从当前时钟 2s、段内 0s 开始排程
+    internals.syncAudio(0);
+    const ramp = rig.gain!.gain.events.find(event => event.kind === "ramp" && event.value === 1);
+    expect(ramp?.atS).toBe(2.5);
     session.dispose();
   });
 

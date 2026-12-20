@@ -24,18 +24,19 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # windows-latest 的控制台代码页不是 UTF-8（cp437/cp1252），直接 print 中文会
 # UnicodeEncodeError 把一步正常的运行判成红。固定在入口处改 UTF-8。
 for _stream in (sys.stdout, sys.stderr):
-    if hasattr(_stream, "reconfigure"):
-        _stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+    reconfigure = getattr(_stream, "reconfigure", None)
+    if callable(reconfigure):
+        reconfigure(encoding="utf-8", errors="backslashreplace")
 
-# 全量的 unit 目录：范围仅 unit。integration 下 46 个文件会生成 10GB+ 真实媒体
-# 夹具（见 pyproject.toml 的 tmp 策略注释），一律不进管道。
+# 全量的 unit 目录；integration 默认排除生成真实媒体夹具的重型用例。下方仅显式
+# 加入轻量 routes/API 回归，匹配规则也由 skip/收集数守卫验证。
 TEST_ROOTS = [
     "services/core/tests/unit",
 ]
 
-# 额外的规则化目标：路由层回归锁（装配级缺陷只有走真实 HTTP 路由才抓得到，
-# 见 services/core/tests/integration/test_keyframe_routes.py 文件头）。
-# 用规则而不是写死文件名，新增同类 *_routes.py 会自动纳入。
+# 额外的规则化目标：路由层回归锁（装配级缺陷只有走真实 HTTP 路由才抓得到；
+# 真实媒体夹具与其他 integration 测试仍留在默认门外）。用规则而不是写死文件名，
+# 新增同类 *_routes.py 会自动纳入。
 EXTRA_TARGET_GLOBS = [
     "services/core/tests/integration/test_*_routes.py",
 ]
@@ -45,6 +46,7 @@ JUNIT_PATH = REPO_ROOT / ".tmp" / "ci" / "pytest-junit.xml"
 # 避免落到系统 %TEMP% 并跨轮累积 —— 见下方 --basetemp 处的事故记录。
 BASETEMP = REPO_ROOT / ".tmp" / "ci" / "pytest-tmp"
 CHECKER = REPO_ROOT / "tools" / "ci" / "check_pytest_skips.py"
+HYGIENE_CHECK = REPO_ROOT / "tools" / "ci" / "check_repo_hygiene.py"
 
 
 def _targets() -> list[str]:
@@ -89,6 +91,12 @@ def main() -> int:
         print(exc, file=sys.stderr)
         return 1
 
+    print("[pytest-gate] 仓库体积与 manifest 检查")
+    hygiene = subprocess.call([sys.executable, str(HYGIENE_CHECK)])
+    if hygiene != 0:
+        print(f"[pytest-gate] repo hygiene 退出码 {hygiene}", file=sys.stderr)
+        return hygiene
+
     JUNIT_PATH.parent.mkdir(parents=True, exist_ok=True)
 
     rel = [str(Path(t).relative_to(REPO_ROOT).as_posix()) for t in targets]
@@ -119,10 +127,14 @@ def main() -> int:
         f"--junitxml={JUNIT_PATH}",
     ]
     env = os.environ.copy()
-    if env.get("AIVS_PYTEST_GATE_ALLOW_REAL_PROVIDER") != "1" and env.pop("AIVS_RUN_REAL_PROVIDER_TESTS", None):
+    if (
+        env.get("AIVS_PYTEST_GATE_ALLOW_REAL_PROVIDER") != "1"
+        and env.pop("AIVS_RUN_REAL_PROVIDER_TESTS", None)
+    ):
         print(
             "[pytest-gate] 已隔离本机 AIVS_RUN_REAL_PROVIDER_TESTS"
-            "（如需真网关测试请单跑 pytest -m real_provider 或设置 AIVS_PYTEST_GATE_ALLOW_REAL_PROVIDER=1）"
+            "（如需真网关测试请单跑 pytest -m real_provider "
+            "或设置 AIVS_PYTEST_GATE_ALLOW_REAL_PROVIDER=1）"
         )
     print(f"[pytest-gate] run: {' '.join(cmd[1:])}")
     code = subprocess.call(cmd, env=env)

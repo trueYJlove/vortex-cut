@@ -127,7 +127,9 @@ class TestCosineRank:
     def test_dimension_mismatch_is_skipped(self):
         """维度不一致的候选跳过——宁可少返回，也不给不可比的分数。"""
         q = np.array([1.0, 0.0])
-        ranked = cosine_rank(q, [("ok", np.array([1.0, 0.0])), ("bad", np.array([1.0, 0.0, 0.0]))], k=10)
+        ranked = cosine_rank(
+            q, [("ok", np.array([1.0, 0.0])), ("bad", np.array([1.0, 0.0, 0.0]))], k=10
+        )
         assert [r["asset_id"] for r in ranked] == ["ok"]
 
     def test_empty_query_returns_empty(self):

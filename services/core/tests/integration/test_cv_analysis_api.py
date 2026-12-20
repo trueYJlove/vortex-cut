@@ -10,9 +10,12 @@ Core 侧单元测试只断言服务层（int），Desktop 侧 IPC 测试把响�
 """
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from aivs_core.app import create_app
@@ -28,7 +31,7 @@ DESKTOP_REQUIRED_KEYS = {
 
 
 @pytest.fixture()
-def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     monkeypatch.setenv("AIVS_ADMIN_TOKEN", "admin-cv")
     settings = Settings(
         data_dir=tmp_path,
@@ -36,8 +39,10 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
         ffmpeg=Path("missing"),
         ffprobe=Path("missing"),
     )
-    application = TestClient(create_app(settings))
-    with application:
+    app = create_app(settings)
+    # 保留真实入队事务，避免本实例的后台循环在读库断言前领取任务。
+    monkeypatch.setattr(app.state.core.jobs, "start", AsyncMock(return_value=None))
+    with TestClient(app) as application:
         yield application
 
 
@@ -64,6 +69,7 @@ def _seed_asset(client: TestClient, tmp_path: Path, kind: str = "video") -> tupl
         json={"grant_id": grant["grant_id"], "kind": kind},
         headers=_ui(client),
     ).json()
+    assert isinstance(client.app, FastAPI)
     state = client.app.state.core
     with state.db.connection() as db:
         db.execute(
@@ -119,6 +125,7 @@ class TestCvAnalysisEndpoint:
         assert DESKTOP_REQUIRED_KEYS <= set(body)
         # Renderer 可见面不得出现路径字段。
         assert "path" not in response.text
+        assert isinstance(client.app, FastAPI)
         state = client.app.state.core
         with state.db.connection() as db:
             row = db.execute(

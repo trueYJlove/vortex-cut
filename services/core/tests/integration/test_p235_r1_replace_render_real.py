@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import re
 import subprocess
 from pathlib import Path
@@ -46,7 +45,9 @@ def _max_volume_db(path: Path, *, ss: float | None = None, duration: float | Non
     return float("-inf") if raw == "-inf" else float(raw)
 
 
-def _sample_rgb_at(path: Path, t_sec: float, width: int = 320, height: int = 180) -> tuple[int, int, int]:
+def _sample_rgb_at(
+    path: Path, t_sec: float, width: int = 320, height: int = 180
+) -> tuple[int, int, int]:
     result = subprocess.run(
         [
             str(FFMPEG), "-hide_banner", "-v", "error",
@@ -68,13 +69,24 @@ def _setup_project(tmp_path: Path) -> tuple[Database, TimelineService, RenderPla
         db.execute(
             "INSERT INTO projects(id,name,status,canvas_json,root_dir,root_dir_name,"
             "created_at,updated_at,last_opened_at) VALUES (?,?,?,?,?,?,?,?,?)",
-            ("p1", "P235-R1", "active", json_dumps({"width": 320, "height": 180, "fps_num": 30, "fps_den": 1}),
-             str(tmp_path), "tmp", "now", "now", "now"),
+            (
+                "p1",
+                "P235-R1",
+                "active",
+                json_dumps({"width": 320, "height": 180, "fps_num": 30, "fps_den": 1}),
+                str(tmp_path),
+                "tmp",
+                "now",
+                "now",
+                "now",
+            ),
         )
     return database, TimelineService(database), RenderPlanCompiler(database)
 
 
-def _insert_asset(database: Database, asset_id: str, kind: str, path: Path, media_info: dict) -> None:
+def _insert_asset(
+    database: Database, asset_id: str, kind: str, path: Path, media_info: dict
+) -> None:
     with database.connection() as db:
         db.execute(
             "INSERT INTO assets(id,project_id,kind,storage_mode,display_name,fingerprint,"
@@ -92,7 +104,11 @@ def _create_empty_with_video(service: TimelineService, asset_id: str) -> dict:
         "schema_version": 1, "source": {"kind": "empty"},
         "default_layout": "fit", "caption_preset_id": "default-bottom",
     })
-    return _patch(service, state, [{"op": "insert_asset_clip", "asset_id": asset_id, "at_index": 0, "track_id": "V1"}])
+    return _patch(
+        service,
+        state,
+        [{"op": "insert_asset_clip", "asset_id": asset_id, "at_index": 0, "track_id": "V1"}],
+    )
 
 
 def _patch(service: TimelineService, state: dict, operations: list[dict]) -> dict:
@@ -139,24 +155,58 @@ def test_p235_r1_silent_video_replaces_audio_clip_and_renders_valid_silence(tmp_
         "-f", "lavfi", "-i", "color=c=green:s=320x180:r=30:d=2",
         "-c:v", "libopenh264", "-b:v", "1M", "-pix_fmt", "yuv420p", "-an", str(silent_vid),
     )
-    _run_ffmpeg("-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2", str(tone_wav))
+    _run_ffmpeg(
+        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2", str(tone_wav)
+    )
 
     database, service, compiler = _setup_project(tmp_path)
-    _insert_asset(database, "v-silent", "video", silent_vid, {
-        "duration_us": 2_000_000, "video_streams": [{"width": 320, "height": 180}], "audio_streams": [],
-    })
-    _insert_asset(database, "a-tone", "audio", tone_wav, {
-        "duration_us": 2_000_000, "video_streams": [], "audio_streams": [{"codec": "pcm_s16le", "sample_rate": 48000, "channels": 1}],
-    })
+    _insert_asset(
+        database,
+        "v-silent",
+        "video",
+        silent_vid,
+        {
+            "duration_us": 2_000_000,
+            "video_streams": [{"width": 320, "height": 180}],
+            "audio_streams": [],
+        },
+    )
+    _insert_asset(
+        database,
+        "a-tone",
+        "audio",
+        tone_wav,
+        {
+            "duration_us": 2_000_000,
+            "video_streams": [],
+            "audio_streams": [{"codec": "pcm_s16le", "sample_rate": 48000, "channels": 1}],
+        },
+    )
 
     state = _create_empty_with_video(service, "v-silent")
-    state = _patch(service, state, [{"op": "insert_asset_clip", "asset_id": "a-tone", "at_index": 0, "track_id": "A1"}])
-    audio_clip = next(c for c in state["current_revision"]["document"]["clips"] if c["track_id"] == "A1")
+    state = _patch(
+        service,
+        state,
+        [{"op": "insert_asset_clip", "asset_id": "a-tone", "at_index": 0, "track_id": "A1"}],
+    )
+    audio_clip = next(
+        c for c in state["current_revision"]["document"]["clips"] if c["track_id"] == "A1"
+    )
 
-    replaced = _patch(service, state, [
-        {"op": "replace_clip_source", "clip_id": audio_clip["clip_id"], "asset_id": "v-silent"},
-        {"op": "set_audio", "clip_id": audio_clip["clip_id"], "enabled": True, "gain_db": 3.0, "fade_in_us": 200_000},
-    ])
+    replaced = _patch(
+        service,
+        state,
+        [
+            {"op": "replace_clip_source", "clip_id": audio_clip["clip_id"], "asset_id": "v-silent"},
+            {
+                "op": "set_audio",
+                "clip_id": audio_clip["clip_id"],
+                "enabled": True,
+                "gain_db": 3.0,
+                "fade_in_us": 200_000,
+            },
+        ],
+    )
     rev_id = replaced["current_revision"]["timeline_revision_id"]
     path_map = {"v-silent": silent_vid, "a-tone": tone_wav}
     probe_map = {
@@ -167,19 +217,29 @@ def test_p235_r1_silent_video_replaces_audio_clip_and_renders_valid_silence(tmp_
     for mode, name in (("authoritative_preview", "preview.mp4"), ("final_export", "export.mp4")):
         plan = compiler.compile("p1", rev_id, mode)
         inputs_by_id = {item["input_id"]: item for item in plan["inputs"]}
-        seg_paths = [path_map[inputs_by_id[seg["input_id"]]["asset_id"]] for seg in plan["segments"]]
-        seg_probes = [probe_map[inputs_by_id[seg["input_id"]]["asset_id"]] for seg in plan["segments"]]
+        seg_paths = [
+            path_map[inputs_by_id[seg["input_id"]]["asset_id"]] for seg in plan["segments"]
+        ]
+        seg_probes = [
+            probe_map[inputs_by_id[seg["input_id"]]["asset_id"]] for seg in plan["segments"]
+        ]
         out = tmp_path / name
         media = asyncio.run(_render_and_validate(plan, seg_paths, seg_probes, out, tmp_path))
         assert abs(media["duration_us"] - 2_000_000) <= MAX_DURATION_ERROR_US
         assert _max_volume_db(out) <= -90.0
 
     undone = service.undo("p1", rev_id)
-    restored = next(c for c in undone["current_revision"]["document"]["clips"] if c["clip_id"] == audio_clip["clip_id"])
+    restored = next(
+        c
+        for c in undone["current_revision"]["document"]["clips"]
+        if c["clip_id"] == audio_clip["clip_id"]
+    )
     assert restored["asset_id"] == "a-tone"
 
 
-def test_p235_r1_unknown_duration_short_video_eof_pads_to_target_and_slips_past_eof(tmp_path: Path) -> None:
+def test_p235_r1_unknown_duration_short_video_eof_pads_to_target_and_slips_past_eof(
+    tmp_path: Path,
+) -> None:
     target_vid = tmp_path / "target3s.mp4"
     short_vid = tmp_path / "short1s.mp4"
     _run_ffmpeg(
@@ -192,9 +252,17 @@ def test_p235_r1_unknown_duration_short_video_eof_pads_to_target_and_slips_past_
     )
 
     database, service, compiler = _setup_project(tmp_path)
-    _insert_asset(database, "v-target", "video", target_vid, {
-        "duration_us": 3_000_000, "video_streams": [{"width": 320, "height": 180}], "audio_streams": [],
-    })
+    _insert_asset(
+        database,
+        "v-target",
+        "video",
+        target_vid,
+        {
+            "duration_us": 3_000_000,
+            "video_streams": [{"width": 320, "height": 180}],
+            "audio_streams": [],
+        },
+    )
     # Deliberately store unknown duration_us=0 for a physical 1s video file.
     _insert_asset(database, "v-short-unknown", "video", short_vid, {
         "duration_us": 0, "video_streams": [{"width": 320, "height": 180}], "audio_streams": [],
@@ -202,15 +270,25 @@ def test_p235_r1_unknown_duration_short_video_eof_pads_to_target_and_slips_past_
 
     state = _create_empty_with_video(service, "v-target")
     clip = state["current_revision"]["document"]["clips"][0]
-    replaced = _patch(service, state, [{"op": "replace_clip_source", "clip_id": clip["clip_id"], "asset_id": "v-short-unknown"}])
+    replaced = _patch(
+        service,
+        state,
+        [{"op": "replace_clip_source", "clip_id": clip["clip_id"], "asset_id": "v-short-unknown"}],
+    )
     replaced_clip = replaced["current_revision"]["document"]["clips"][0]
     assert (replaced_clip["source_start_us"], replaced_clip["source_end_us"]) == (0, 3_000_000)
     assert (replaced_clip["timeline_start_us"], replaced_clip["timeline_end_us"]) == (0, 3_000_000)
 
     real_probe = asyncio.run(FFprobe(FFPROBE, timeout=30.0).probe(short_vid))
-    unprobed_probe = {"duration_us": 0, "video_streams": [{"width": 320, "height": 180}], "audio_streams": []}
+    unprobed_probe = {
+        "duration_us": 0,
+        "video_streams": [{"width": 320, "height": 180}],
+        "audio_streams": [],
+    }
     for label, seg_probe in (("real_probe", real_probe), ("unknown_probe", unprobed_probe)):
-        plan = compiler.compile("p1", replaced["current_revision"]["timeline_revision_id"], "final_export")
+        plan = compiler.compile(
+            "p1", replaced["current_revision"]["timeline_revision_id"], "final_export"
+        )
         out = tmp_path / f"eof-{label}.mp4"
         media = asyncio.run(_render_and_validate(plan, [short_vid], [seg_probe], out, tmp_path))
         assert abs(media["duration_us"] - 3_000_000) <= MAX_DURATION_ERROR_US
@@ -226,9 +304,13 @@ def test_p235_r1_unknown_duration_short_video_eof_pads_to_target_and_slips_past_
         "source_end_us": 3_000_000,
         "anchor": "start",
     }])
-    slipped_plan = compiler.compile("p1", slipped["current_revision"]["timeline_revision_id"], "final_export")
+    slipped_plan = compiler.compile(
+        "p1", slipped["current_revision"]["timeline_revision_id"], "final_export"
+    )
     slipped_out = tmp_path / "eof-slipped.mp4"
-    slipped_media = asyncio.run(_render_and_validate(slipped_plan, [short_vid], [real_probe], slipped_out, tmp_path))
+    slipped_media = asyncio.run(
+        _render_and_validate(slipped_plan, [short_vid], [real_probe], slipped_out, tmp_path)
+    )
     assert abs(slipped_media["duration_us"] - 1_500_000) <= MAX_DURATION_ERROR_US
     rs, gs, bs = _sample_rgb_at(slipped_out, 0.5)
     assert max(rs, gs, bs) < 25
@@ -243,34 +325,84 @@ def test_p235_r1_unknown_duration_short_audio_eof_pads_silence(tmp_path: Path) -
         "-c:v", "libopenh264", "-b:v", "1M", "-pix_fmt", "yuv420p", "-an", str(vid3s),
     )
     _run_ffmpeg("-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3", str(wav3s))
-    _run_ffmpeg("-f", "lavfi", "-i", "sine=frequency=660:sample_rate=48000:duration=1", str(short_wav))
+    _run_ffmpeg(
+        "-f", "lavfi", "-i", "sine=frequency=660:sample_rate=48000:duration=1", str(short_wav)
+    )
 
     database, service, compiler = _setup_project(tmp_path)
-    _insert_asset(database, "v3", "video", vid3s, {
-        "duration_us": 3_000_000, "video_streams": [{"width": 320, "height": 180}], "audio_streams": [],
-    })
-    _insert_asset(database, "a3", "audio", wav3s, {
-        "duration_us": 3_000_000, "video_streams": [], "audio_streams": [{"codec": "pcm_s16le", "sample_rate": 48000, "channels": 1}],
-    })
+    _insert_asset(
+        database,
+        "v3",
+        "video",
+        vid3s,
+        {
+            "duration_us": 3_000_000,
+            "video_streams": [{"width": 320, "height": 180}],
+            "audio_streams": [],
+        },
+    )
+    _insert_asset(
+        database,
+        "a3",
+        "audio",
+        wav3s,
+        {
+            "duration_us": 3_000_000,
+            "video_streams": [],
+            "audio_streams": [{"codec": "pcm_s16le", "sample_rate": 48000, "channels": 1}],
+        },
+    )
     # Physical 1s audio stored with unknown duration_us=None.
-    _insert_asset(database, "a-short-unknown", "audio", short_wav, {
-        "duration_us": None, "video_streams": [], "audio_streams": [{"codec": "pcm_s16le", "sample_rate": 48000, "channels": 1}],
-    })
+    _insert_asset(
+        database,
+        "a-short-unknown",
+        "audio",
+        short_wav,
+        {
+            "duration_us": None,
+            "video_streams": [],
+            "audio_streams": [{"codec": "pcm_s16le", "sample_rate": 48000, "channels": 1}],
+        },
+    )
 
     state = _create_empty_with_video(service, "v3")
-    state = _patch(service, state, [{"op": "insert_asset_clip", "asset_id": "a3", "at_index": 0, "track_id": "A1"}])
-    audio_clip = next(c for c in state["current_revision"]["document"]["clips"] if c["track_id"] == "A1")
-    replaced = _patch(service, state, [{"op": "replace_clip_source", "clip_id": audio_clip["clip_id"], "asset_id": "a-short-unknown"}])
+    state = _patch(
+        service,
+        state,
+        [{"op": "insert_asset_clip", "asset_id": "a3", "at_index": 0, "track_id": "A1"}],
+    )
+    audio_clip = next(
+        c for c in state["current_revision"]["document"]["clips"] if c["track_id"] == "A1"
+    )
+    replaced = _patch(
+        service,
+        state,
+        [
+            {
+                "op": "replace_clip_source",
+                "clip_id": audio_clip["clip_id"],
+                "asset_id": "a-short-unknown",
+            }
+        ],
+    )
 
-    plan = compiler.compile("p1", replaced["current_revision"]["timeline_revision_id"], "final_export")
+    plan = compiler.compile(
+        "p1", replaced["current_revision"]["timeline_revision_id"], "final_export"
+    )
     inputs_by_id = {item["input_id"]: item for item in plan["inputs"]}
     probes_by_asset = {
         "v3": asyncio.run(FFprobe(FFPROBE, timeout=30.0).probe(vid3s)),
-        "a-short-unknown": asyncio.run(FFprobe(FFPROBE, timeout=30.0).probe(short_wav, require_video=False)),
+        "a-short-unknown": asyncio.run(
+            FFprobe(FFPROBE, timeout=30.0).probe(short_wav, require_video=False)
+        ),
     }
     paths_by_asset = {"v3": vid3s, "a-short-unknown": short_wav}
-    seg_paths = [paths_by_asset[inputs_by_id[seg["input_id"]]["asset_id"]] for seg in plan["segments"]]
-    seg_probes = [probes_by_asset[inputs_by_id[seg["input_id"]]["asset_id"]] for seg in plan["segments"]]
+    seg_paths = [
+        paths_by_asset[inputs_by_id[seg["input_id"]]["asset_id"]] for seg in plan["segments"]
+    ]
+    seg_probes = [
+        probes_by_asset[inputs_by_id[seg["input_id"]]["asset_id"]] for seg in plan["segments"]
+    ]
 
     out = tmp_path / "audio-eof.mp4"
     media = asyncio.run(_render_and_validate(plan, seg_paths, seg_probes, out, tmp_path))

@@ -86,7 +86,9 @@ class TestOldGateBlindSpot:
         这是闸门**表达力的边界**，不是规则的结构性质；
         如实钉住，防止后人把"旧闸门判否"误读成"该规则真的不安全"。
         """
-        old = ps.structural_safety(k1.rule_never_k1 if False else (lambda g, h: [{"k": 1, "sil": 0.5}]))
+        old = ps.structural_safety(
+            k1.rule_never_k1 if False else (lambda g, h: [{"k": 1, "sil": 0.5}])
+        )
         assert old["safe"] is False
         assert all(v is False for v in old["per_k"].values())
 

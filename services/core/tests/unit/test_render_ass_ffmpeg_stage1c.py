@@ -157,24 +157,57 @@ def test_skipping_silent_audio_input_keeps_subsequent_visual_and_black_indices()
     plan = {
         "segments": [
             {
-                "clip_id": "v1", "input_id": "I0", "track_id": "V1", "track_index": 1, "asset_kind": "video",
-                "source_start_us": 0, "source_end_us": 2_000_000,
-                "timeline_start_us": 0, "timeline_end_us": 2_000_000,
-                "layout": "fit", "audio_enabled": False, "gain_db": 0.0,
-                "keyframes": {"position": {"frames": [{"t_us": 0, "x": 0.0, "y": 0.0}, {"t_us": 2_000_000, "x": 0.1, "y": 0.0}]}},
+                "clip_id": "v1",
+                "input_id": "I0",
+                "track_id": "V1",
+                "track_index": 1,
+                "asset_kind": "video",
+                "source_start_us": 0,
+                "source_end_us": 2_000_000,
+                "timeline_start_us": 0,
+                "timeline_end_us": 2_000_000,
+                "layout": "fit",
+                "audio_enabled": False,
+                "gain_db": 0.0,
+                "keyframes": {
+                    "position": {
+                        "frames": [
+                            {"t_us": 0, "x": 0.0, "y": 0.0},
+                            {"t_us": 2_000_000, "x": 0.1, "y": 0.0},
+                        ]
+                    }
+                },
             },
             {
-                "clip_id": "a_silent", "input_id": "I1", "track_id": "A1", "track_index": 2, "asset_kind": "audio",
+                "clip_id": "a_silent",
+                "input_id": "I1",
+                "track_id": "A1",
+                "track_index": 2,
+                "asset_kind": "audio",
                 "source_asset_kind": "video",
-                "source_start_us": 0, "source_end_us": 2_000_000,
-                "timeline_start_us": 0, "timeline_end_us": 2_000_000,
-                "layout": "fit", "audio_enabled": True, "audio_required": False, "has_audio": False, "gain_db": 0.0,
+                "source_start_us": 0,
+                "source_end_us": 2_000_000,
+                "timeline_start_us": 0,
+                "timeline_end_us": 2_000_000,
+                "layout": "fit",
+                "audio_enabled": True,
+                "audio_required": False,
+                "has_audio": False,
+                "gain_db": 0.0,
             },
             {
-                "clip_id": "v2", "input_id": "I2", "track_id": "V2", "track_index": 0, "asset_kind": "video",
-                "source_start_us": 0, "source_end_us": 2_000_000,
-                "timeline_start_us": 0, "timeline_end_us": 2_000_000,
-                "layout": "fit", "audio_enabled": False, "gain_db": 0.0,
+                "clip_id": "v2",
+                "input_id": "I2",
+                "track_id": "V2",
+                "track_index": 0,
+                "asset_kind": "video",
+                "source_start_us": 0,
+                "source_end_us": 2_000_000,
+                "timeline_start_us": 0,
+                "timeline_end_us": 2_000_000,
+                "layout": "fit",
+                "audio_enabled": False,
+                "gain_db": 0.0,
             },
         ],
         "captions": {"items": []},
@@ -186,7 +219,12 @@ def test_skipping_silent_audio_input_keeps_subsequent_visual_and_black_indices()
         {"video_streams": [{"width": 320, "height": 180}], "audio_streams": []},
     ]
     args = build_timeline_args(
-        plan, [Path("main.mp4"), Path("silent4k.mp4"), Path("pip.mp4")], probes, "libopenh264", "out.mp4", captions=False,
+        plan,
+        [Path("main.mp4"), Path("silent4k.mp4"), Path("pip.mp4")],
+        probes,
+        "libopenh264",
+        "out.mp4",
+        captions=False,
     )
     assert "silent4k.mp4" not in args
     assert args.count("-i") == 3  # main.mp4(0), pip.mp4(1), black lavfi(2)
@@ -262,12 +300,18 @@ def test_builder_applies_speed_and_reverse_filters() -> None:
     graph = args[args.index("-filter_complex") + 1]
 
     # 2x：视频 PTS 除以速度；音频链 atempo=2.0。
-    assert "[0:v:0]trim=start=1.000000:end=5.000000,setpts=PTS-STARTPTS,setpts=PTS/2.000000" in graph
+    assert (
+        "[0:v:0]trim=start=1.000000:end=5.000000,setpts=PTS-STARTPTS,setpts=PTS/2.000000" in graph
+    )
     assert "atempo=2.000000" in graph
     # 0.25x：音频未启用 → 静音占位；视频需要两级减速。
-    assert "[1:v:0]trim=start=0.000000:end=4.000000,setpts=PTS-STARTPTS,setpts=PTS/0.250000" in graph
+    assert (
+        "[1:v:0]trim=start=0.000000:end=4.000000,setpts=PTS-STARTPTS,setpts=PTS/0.250000" in graph
+    )
     # 倒放：reverse 在变速 setpts 之前（原速无 setpts）；音频静音占位且不出现 atempo/reverse 混入。
-    assert "trim=start=0.000000:end=3.000000,setpts=PTS-STARTPTS,reverse,setpts=PTS-STARTPTS" in graph
+    assert (
+        "trim=start=0.000000:end=3.000000,setpts=PTS-STARTPTS,reverse,setpts=PTS-STARTPTS" in graph
+    )
     assert graph.count("anullsrc") == 2
     assert "atempo=0." not in graph.replace("atempo=0.500000", "")  # 无反向 0.25 误挂音频
 
@@ -336,7 +380,10 @@ def test_builder_audio_tempo_chain_splits_openfilm_speed_domain() -> None:
     assert "atempo=0.500000,atempo=0.500000" in graph
     assert "atempo=2.000000,atempo=2.000000" in graph
     assert "atempo=0.500000,atempo=0.500000,atempo=0.500000,atempo=0.800000" in graph
-    assert "atempo=2.000000,atempo=2.000000,atempo=2.000000,atempo=2.000000,atempo=2.000000,atempo=2.000000,atempo=1.562500" in graph
+    assert (
+        "atempo=2.000000,atempo=2.000000,atempo=2.000000,atempo=2.000000,atempo=2.000000,atempo=2.000000,atempo=1.562500"
+        in graph
+    )
 
 
 def _two_segment_plan_with_transition() -> dict:
@@ -403,7 +450,11 @@ def test_builder_uses_xfade_chain_with_window_trims_for_transitions() -> None:
 def test_builder_transition_chain_offsets_accumulate() -> None:
     plan = _two_segment_plan_with_transition()
     # 链式：段 0 锚 t1（转场到段 1），段 1 锚 t2（转场到段 2）。
-    plan["segments"][1]["transition_in"] = {"transition_id": "t2", "kind": "dissolve", "duration_us": 1_000_000}
+    plan["segments"][1]["transition_in"] = {
+        "transition_id": "t2",
+        "kind": "dissolve",
+        "duration_us": 1_000_000,
+    }
     third = {
         "clip_id": "third",
         "input_id": "I2",
@@ -456,7 +507,13 @@ def test_lerp_expression_two_frames_and_multi_frame_nesting() -> None:
     # 单段：lt(t,2) 守护 + lerp。
     assert expr == "if(lt(t,2.000000),(1.000000+((t-0.000000)*1.000000/2.000000)),2.000000)"
 
-    multi = {"frames": [{"t_us": 0, "v": 1.0}, {"t_us": 1_000_000, "v": 2.0}, {"t_us": 3_000_000, "v": 0.5}]}
+    multi = {
+        "frames": [
+            {"t_us": 0, "v": 1.0},
+            {"t_us": 1_000_000, "v": 2.0},
+            {"t_us": 3_000_000, "v": 0.5},
+        ]
+    }
     expr3 = _lerp_expression(multi, True)
     assert "if(lt(t,1.000000)" in expr3 and "if(lt(t,3.000000)" in expr3
     # 括号平衡。
@@ -467,21 +524,55 @@ def test_keyframe_animation_filters_generated_and_passthrough() -> None:
     from aivs_core.rendering.ffmpeg import _keyframe_animation_filters
 
     no_kf = {"clip_id": "c"}
-    assert _keyframe_animation_filters(no_kf, "srcchain", "vbase1", "out", 540, 960, -1) == ["srcchain[vbase1]", "[vbase1]null[out]"]
+    assert _keyframe_animation_filters(no_kf, "srcchain", "vbase1", "out", 540, 960, -1) == [
+        "srcchain[vbase1]",
+        "[vbase1]null[out]",
+    ]
 
     segment = {
         "clip_id": "c",
         "keyframes": {
             "scale": {"frames": [{"t_us": 0, "v": 1.0}, {"t_us": 1_000_000, "v": 1.5}]},
-            "position": {"frames": [{"t_us": 0, "x": 0.0, "y": 0.0}, {"t_us": 1_000_000, "x": 0.25, "y": -0.25}]},
+            "position": {
+                "frames": [
+                    {"t_us": 0, "x": 0.0, "y": 0.0},
+                    {"t_us": 1_000_000, "x": 0.25, "y": -0.25},
+                ]
+            },
         },
     }
     result = _keyframe_animation_filters(segment, "srcchain", "vbase1", "out", 540, 960, 2)
     joined = ";".join(result)
     assert "scale=w='iw*max(" in joined and ":eval=frame" in joined
     assert "overlay=x='(W-w)/2+" in joined and "*(W/2)'" in joined
-    assert "[2:v][ks1]overlay=" in joined
+    assert "[2:v][vbase1_ks1]overlay=" in joined
     assert result[-1].endswith("[out]")
+
+
+def test_keyframe_animation_intermediate_labels_are_unique_per_segment() -> None:
+    from aivs_core.rendering.ffmpeg import _keyframe_animation_filters
+
+    keyframes = {
+        "scale": {"frames": [{"t_us": 0, "v": 1.0}, {"t_us": 1_000_000, "v": 1.2}]},
+        "rotate": {"frames": [{"t_us": 0, "v": 0.0}, {"t_us": 1_000_000, "v": 15.0}]},
+        "opacity": {"frames": [{"t_us": 0, "v": 1.0}, {"t_us": 1_000_000, "v": 0.0}]},
+        "position": {
+            "frames": [
+                {"t_us": 0, "x": 0.0, "y": 0.0},
+                {"t_us": 1_000_000, "x": 0.5, "y": -0.5},
+            ],
+        },
+    }
+    clauses = []
+    clauses.extend(_keyframe_animation_filters(
+        {"keyframes": keyframes}, "source_a", "vbase1", "out1", 540, 960, 2,
+    ))
+    clauses.extend(_keyframe_animation_filters(
+        {"keyframes": keyframes}, "source_b", "vbase2", "out2", 540, 960, 3,
+    ))
+    output_labels = [clause.rsplit("[", 1)[1][:-1] for clause in clauses]
+    assert len(output_labels) == len(set(output_labels))
+    assert "vbase1_ks1" in output_labels and "vbase2_ks1" in output_labels
 
 
 def test_builder_embeds_animation_chain_for_keyframed_segment() -> None:
@@ -499,7 +590,7 @@ def test_builder_embeds_animation_chain_for_keyframed_segment() -> None:
         captions=False,
     )
     graph = args[args.index("-filter_complex") + 1]
-    assert "fade=alpha=1:st=0.000000" in graph
+    assert "fade=alpha=1:t=out:st=0.000000:d=1.000000" in graph
     # concat 仍从各段 [vN] 消费（无转场场景）。
     assert "concat=n=2:v=1:a=1" in graph
 
@@ -511,27 +602,65 @@ def test_ass_inline_override_tags_snapshot() -> None:
     bundle, presets, _font = resources.load()
     captions = [
         # 无覆盖：标签前缀为空，正文无前导 {。
-        {"caption_id": "a", "preset_id": "default-bottom", "start_us": 0, "end_us": 1_000_000, "text": "无覆盖正文"},
+        {
+            "caption_id": "a",
+            "preset_id": "default-bottom",
+            "start_us": 0,
+            "end_us": 1_000_000,
+            "text": "无覆盖正文",
+        },
         # 全字段覆盖：fs/c/3c/bord/an/marginv。
-        {"caption_id": "b", "preset_id": "default-bottom", "start_us": 0, "end_us": 1_000_000, "text": "全字段",
-         "style_override": {"font_size": 96, "primary_color": "&H0030FFFF", "outline_color": "&H00000000",
-                            "outline": 6, "alignment": 8, "margin_v": 200}},
+        {
+            "caption_id": "b",
+            "preset_id": "default-bottom",
+            "start_us": 0,
+            "end_us": 1_000_000,
+            "text": "全字段",
+            "style_override": {
+                "font_size": 96,
+                "primary_color": "&H0030FFFF",
+                "outline_color": "&H00000000",
+                "outline": 6,
+                "alignment": 8,
+                "margin_v": 200,
+            },
+        },
         # 自定义坐标：\pos 换算（0.25*1080=270, 0.75*1920=1440），不出现 an。
-        {"caption_id": "c", "preset_id": "default-bottom", "start_us": 0, "end_us": 1_000_000, "text": "自定义坐标",
-         "style_override": {"pos_x": 0.25, "pos_y": 0.75}},
+        {
+            "caption_id": "c",
+            "preset_id": "default-bottom",
+            "start_us": 0,
+            "end_us": 1_000_000,
+            "text": "自定义坐标",
+            "style_override": {"pos_x": 0.25, "pos_y": 0.75},
+        },
         # 特殊字符正文 + 覆盖组合：转义不失效、标签在正文之外。
-        {"caption_id": "d", "preset_id": "default-bottom", "start_us": 0, "end_us": 1_000_000, "text": "{\pos(1,1)}注入",
-         "style_override": {"font_size": 48}},
+        {
+            "caption_id": "d",
+            "preset_id": "default-bottom",
+            "start_us": 0,
+            "end_us": 1_000_000,
+            "text": r"{\pos(1,1)}注入",
+            "style_override": {"font_size": 48},
+        },
     ]
     result = build_ass(captions, bundle, presets)
     lines = result.splitlines()
     dialogue = [line for line in lines if line.startswith("Dialogue:")]
     assert len(dialogue) == 4
     assert "无覆盖正文" in dialogue[0] and not dialogue[0].split(",,")[-1].startswith("{\\")
-    assert r"\fs96" in dialogue[1] and r"\c&H30FFFF&" in dialogue[1] and r"\3c&H000000&" in dialogue[1] and r"\bord6" in dialogue[1] and r"\an8" in dialogue[1] and r"\marginv200" in dialogue[1]
-    assert "\pos(270,1440)" in dialogue[2] and "\an" not in dialogue[2].split(",,")[-1]
+    fields = dialogue[1].split(",", 9)
+    assert (
+        r"\fs96" in dialogue[1]
+        and r"\c&H30FFFF&" in dialogue[1]
+        and r"\3c&H000000&" in dialogue[1]
+        and r"\bord6" in dialogue[1]
+        and r"\an8" in dialogue[1]
+    )
+    assert fields[7] == "200" and r"\marginv" not in dialogue[1]
+    assert r"\pos(270,1440)" in dialogue[2] and r"\an" not in dialogue[2].split(",,")[-1]
     # 注入正文被转义：原始 {\pos(1,1)} 不出现在 Dialogue 正文（只允许我们的覆盖标签）。
-    assert "{\pos(1,1)}注入" not in dialogue[3]
+    assert r"{\pos(1,1)}注入" not in dialogue[3]
     assert "注入" in dialogue[3]
     # 预设 Style 行仍按预设生成（不受覆盖影响）。
     assert any("Style: default-bottom" in line for line in lines)
@@ -739,6 +868,26 @@ def test_rendered_duration_all_visual_tracks_and_same_track_borrow() -> None:
     assert _rendered_duration_us([v1, v2]) == 11_700_000
 
 
+def test_rendered_duration_keeps_base_track_adjacency_across_overlay() -> None:
+    from aivs_core.rendering.service import _rendered_duration_us
+
+    first = {
+        "clip_id": "base-a", "track_id": "V1", "asset_kind": "video",
+        "timeline_start_us": 0, "timeline_end_us": 5_000_000,
+        "transition_in": {"transition_id": "t", "kind": "fade", "duration_us": 500_000},
+    }
+    overlay = {
+        "clip_id": "pip", "track_id": "V2", "asset_kind": "video",
+        "timeline_start_us": 2_000_000, "timeline_end_us": 3_000_000,
+    }
+    second = {
+        "clip_id": "base-b", "track_id": "V1", "asset_kind": "video",
+        "timeline_start_us": 5_000_000, "timeline_end_us": 8_000_000,
+    }
+
+    assert _rendered_duration_us([first, overlay, second]) == 7_500_000
+
+
 def test_builder_composes_pip_overlay_for_track_v2() -> None:
     """P1 画中画：V1 之上新增 V2 覆盖段，应生成 overlay 时间窗叠加且继承 transform。"""
     plan = {
@@ -863,7 +1012,18 @@ def test_builder_composes_pip_content_fit_box() -> None:
     }
     probes = [
         {"audio_streams": [{}]},
-        {"audio_streams": [], "video_streams": [{"index": 0, "codec": "h264", "width": 1920, "height": 1080, "sample_aspect_ratio": "1:1"}]},
+        {
+            "audio_streams": [],
+            "video_streams": [
+                {
+                    "index": 0,
+                    "codec": "h264",
+                    "width": 1920,
+                    "height": 1080,
+                    "sample_aspect_ratio": "1:1",
+                }
+            ],
+        },
     ]
     args = build_timeline_args(plan, [Path("main.mp4"), Path("pip.mp4")], probes,
                                "libopenh264", "out.mp4", captions=False)
@@ -881,16 +1041,39 @@ def test_builder_composes_mask_alpha_for_track_v2(tmp_path: Path) -> None:
     恒等）。"""
     plan = {
         "segments": [
-            {"clip_id": "main", "track_id": "V1", "asset_kind": "video",
-             "source_start_us": 0, "source_end_us": 3_000_000,
-             "timeline_start_us": 0, "timeline_end_us": 3_000_000,
-             "layout": "fit", "audio_enabled": False, "gain_db": 0.0},
-            {"clip_id": "pip", "track_id": "V2", "asset_kind": "video",
-             "source_start_us": 0, "source_end_us": 1_000_000,
-             "timeline_start_us": 500_000, "timeline_end_us": 1_500_000,
-             "layout": "fit", "audio_enabled": False, "gain_db": 0.0,
-             "transform": {"x": 0.5, "y": 0.5, "scale": 0.5},
-             "mask": {"kind": "ellipse", "x": 0.5, "y": 0.5, "width": 0.6, "height": 0.8, "feather": 0.05}},
+            {
+                "clip_id": "main",
+                "track_id": "V1",
+                "asset_kind": "video",
+                "source_start_us": 0,
+                "source_end_us": 3_000_000,
+                "timeline_start_us": 0,
+                "timeline_end_us": 3_000_000,
+                "layout": "fit",
+                "audio_enabled": False,
+                "gain_db": 0.0,
+            },
+            {
+                "clip_id": "pip",
+                "track_id": "V2",
+                "asset_kind": "video",
+                "source_start_us": 0,
+                "source_end_us": 1_000_000,
+                "timeline_start_us": 500_000,
+                "timeline_end_us": 1_500_000,
+                "layout": "fit",
+                "audio_enabled": False,
+                "gain_db": 0.0,
+                "transform": {"x": 0.5, "y": 0.5, "scale": 0.5},
+                "mask": {
+                    "kind": "ellipse",
+                    "x": 0.5,
+                    "y": 0.5,
+                    "width": 0.6,
+                    "height": 0.8,
+                    "feather": 0.05,
+                },
+            },
         ],
         "captions": {"items": []},
         "output": {"width": 540, "height": 960},
@@ -946,7 +1129,14 @@ def test_builder_composes_chroma_keying_for_track_v2(tmp_path: Path) -> None:
     assert "[MAINPIP][pip1a]overlay=" in graph
 
     # 蒙版 + 抠像组合：a 表达式 = mask × key（0..255 域乘积 /255）。
-    plan["segments"][1]["mask"] = {"kind": "ellipse", "x": 0.5, "y": 0.5, "width": 0.6, "height": 0.6, "feather": 0.0}
+    plan["segments"][1]["mask"] = {
+        "kind": "ellipse",
+        "x": 0.5,
+        "y": 0.5,
+        "width": 0.6,
+        "height": 0.6,
+        "feather": 0.0,
+    }
     args2 = build_timeline_args(plan, ["main.mp4", "pip.mp4"],
                                 [{"audio_streams": [{}]}, {"audio_streams": [{}]}],
                                 "libopenh264", "out.mp4", captions=False)
@@ -1181,7 +1371,9 @@ def test_bubble_derived_style_deduplicated() -> None:
     resources = CaptionResources(Path("resources/fonts"))
     bundle, presets, _ = resources.load()
     caption = _fx_caption({"border_style": 3, "back_color": "&H80202040"})
-    result = build_ass([caption, {**caption, "start_us": 1_000_000, "end_us": 2_000_000}], bundle, presets)
+    result = build_ass(
+        [caption, {**caption, "start_us": 1_000_000, "end_us": 2_000_000}], bundle, presets
+    )
     assert result.count("Style: default-bottom__bs3__80202040,") == 1
 
 
@@ -1202,12 +1394,14 @@ def test_fx_preset_tag_sequences() -> None:
 
 
 def test_fx_with_position_keeps_order() -> None:
-    """fx + 自定义坐标共存:\pos 在前(自定义坐标),fx 序列其后。"""
+    r"""fx + 自定义坐标共存:\pos 在前(自定义坐标),fx 序列其后。"""
     resources = CaptionResources(Path("resources/fonts"))
     bundle, presets, _ = resources.load()
     caption = _fx_caption({"fx_preset": "gold-gradient", "pos_x": 0.5, "pos_y": 0.2})
     result = build_ass([caption], bundle, presets)
-    line = next(l for l in result.splitlines() if l.startswith("Dialogue:") and "样式字幕" in l)
+    line = next(
+        row for row in result.splitlines() if row.startswith("Dialogue:") and "样式字幕" in row
+    )
     pos_at = line.index(r"\pos(")
     fx_at = line.index(r"\c&H20C0FF&")
     assert pos_at < fx_at
@@ -1346,8 +1540,15 @@ def test_p231_multi_track_without_track_index_uses_v1_base_and_tail_black() -> N
         "captions": {"items": []},
         "output": {"width": 320, "height": 180, "fps_num": 30, "fps_den": 1},
     }
-    probes = [{"video_streams": [{"width": 320, "height": 180, "sample_aspect_ratio": "1:1"}], "audio_streams": []}] * 2
-    args = build_timeline_args(plan, [Path("a.mp4"), Path("b.mp4")], probes, "libopenh264", "out.mp4", captions=False)
+    probes = [
+        {
+            "video_streams": [{"width": 320, "height": 180, "sample_aspect_ratio": "1:1"}],
+            "audio_streams": [],
+        }
+    ] * 2
+    args = build_timeline_args(
+        plan, [Path("a.mp4"), Path("b.mp4")], probes, "libopenh264", "out.mp4", captions=False
+    )
     graph = args[args.index("-filter_complex") + 1]
     assert "concat=n=1:v=1:a=1" in graph
     assert "concat=n=2:v=1:a=1" not in graph
@@ -1357,29 +1558,61 @@ def test_p231_multi_track_without_track_index_uses_v1_base_and_tail_black() -> N
 
 
 def test_p231_base_segment_with_mask_or_transform_renders_once_via_overlay() -> None:
-    """P231 修复 3：基底轨带 mask 或有 video_streams 的 transform 时基底槽出黑帧，仅在 overlay 单绘一次。"""
+    """P231 修复 3：基底轨带 mask 或有 video_streams 的 transform 时基底槽出黑帧，仅在
+    overlay 单绘一次。
+    """
     plan = {
         "segments": [
             {
-                "clip_id": "v1", "input_id": "I0", "track_id": "V1", "track_index": 1, "asset_kind": "video",
-                "source_start_us": 0, "source_end_us": 2_000_000,
-                "timeline_start_us": 0, "timeline_end_us": 2_000_000,
-                "layout": "fit", "audio_enabled": False, "gain_db": 0.0,
+                "clip_id": "v1",
+                "input_id": "I0",
+                "track_id": "V1",
+                "track_index": 1,
+                "asset_kind": "video",
+                "source_start_us": 0,
+                "source_end_us": 2_000_000,
+                "timeline_start_us": 0,
+                "timeline_end_us": 2_000_000,
+                "layout": "fit",
+                "audio_enabled": False,
+                "gain_db": 0.0,
                 "transform": {"x": 0.35, "y": 0.5, "scale": 0.6, "opacity": 0.7},
-                "mask": {"kind": "rect", "x": 0.5, "y": 0.5, "width": 0.6, "height": 0.6, "feather": 0.0},
+                "mask": {
+                    "kind": "rect",
+                    "x": 0.5,
+                    "y": 0.5,
+                    "width": 0.6,
+                    "height": 0.6,
+                    "feather": 0.0,
+                },
             },
             {
-                "clip_id": "v2", "input_id": "I1", "track_id": "V2", "track_index": 0, "asset_kind": "video",
-                "source_start_us": 0, "source_end_us": 2_000_000,
-                "timeline_start_us": 0, "timeline_end_us": 2_000_000,
-                "layout": "fit", "audio_enabled": False, "gain_db": 0.0,
+                "clip_id": "v2",
+                "input_id": "I1",
+                "track_id": "V2",
+                "track_index": 0,
+                "asset_kind": "video",
+                "source_start_us": 0,
+                "source_end_us": 2_000_000,
+                "timeline_start_us": 0,
+                "timeline_end_us": 2_000_000,
+                "layout": "fit",
+                "audio_enabled": False,
+                "gain_db": 0.0,
             },
         ],
         "captions": {"items": []},
         "output": {"width": 320, "height": 180, "fps_num": 30, "fps_den": 1},
     }
-    probes = [{"video_streams": [{"width": 320, "height": 180, "sample_aspect_ratio": "1:1"}], "audio_streams": []}] * 2
-    args = build_timeline_args(plan, [Path("a.mp4"), Path("b.mp4")], probes, "libopenh264", "out.mp4", captions=False)
+    probes = [
+        {
+            "video_streams": [{"width": 320, "height": 180, "sample_aspect_ratio": "1:1"}],
+            "audio_streams": [],
+        }
+    ] * 2
+    args = build_timeline_args(
+        plan, [Path("a.mp4"), Path("b.mp4")], probes, "libopenh264", "out.mp4", captions=False
+    )
     graph = args[args.index("-filter_complex") + 1]
     assert graph.count("[0:v:0]") == 1
     assert "color=c=black:s=320x180:r=30:d=2.000000,setsar=1,fps=30,format=yuv420p[v0]" in graph
@@ -1391,19 +1624,40 @@ def test_p231_pip_overlay_chain_supports_opacity_and_keyframes() -> None:
     plan = {
         "segments": [
             {
-                "clip_id": "v1", "input_id": "I0", "track_id": "V1", "track_index": 1, "asset_kind": "video",
-                "source_start_us": 0, "source_end_us": 2_000_000,
-                "timeline_start_us": 0, "timeline_end_us": 2_000_000,
-                "layout": "fit", "audio_enabled": False, "gain_db": 0.0,
+                "clip_id": "v1",
+                "input_id": "I0",
+                "track_id": "V1",
+                "track_index": 1,
+                "asset_kind": "video",
+                "source_start_us": 0,
+                "source_end_us": 2_000_000,
+                "timeline_start_us": 0,
+                "timeline_end_us": 2_000_000,
+                "layout": "fit",
+                "audio_enabled": False,
+                "gain_db": 0.0,
             },
             {
-                "clip_id": "v2", "input_id": "I1", "track_id": "V2", "track_index": 0, "asset_kind": "video",
-                "source_start_us": 0, "source_end_us": 1_500_000,
-                "timeline_start_us": 500_000, "timeline_end_us": 2_000_000,
-                "layout": "fit", "audio_enabled": False, "gain_db": 0.0,
+                "clip_id": "v2",
+                "input_id": "I1",
+                "track_id": "V2",
+                "track_index": 0,
+                "asset_kind": "video",
+                "source_start_us": 0,
+                "source_end_us": 1_500_000,
+                "timeline_start_us": 500_000,
+                "timeline_end_us": 2_000_000,
+                "layout": "fit",
+                "audio_enabled": False,
+                "gain_db": 0.0,
                 "transform": {"x": 0.5, "y": 0.5, "scale": 0.5, "opacity": 0.6},
                 "keyframes": {
-                    "position": {"frames": [{"t_us": 0, "x": -0.2, "y": 0.0}, {"t_us": 1_500_000, "x": 0.2, "y": 0.0}]},
+                    "position": {
+                        "frames": [
+                            {"t_us": 0, "x": -0.2, "y": 0.0},
+                            {"t_us": 1_500_000, "x": 0.2, "y": 0.0},
+                        ]
+                    },
                     "rotate": {"frames": [{"t_us": 0, "v": 0.0}, {"t_us": 1_500_000, "v": 15.0}]},
                     "opacity": {"frames": [{"t_us": 0, "v": 0.0}, {"t_us": 1_000_000, "v": 1.0}]},
                 },
@@ -1412,11 +1666,18 @@ def test_p231_pip_overlay_chain_supports_opacity_and_keyframes() -> None:
         "captions": {"items": []},
         "output": {"width": 320, "height": 180, "fps_num": 30, "fps_den": 1},
     }
-    probes = [{"video_streams": [{"width": 320, "height": 180, "sample_aspect_ratio": "1:1"}], "audio_streams": []}] * 2
-    args = build_timeline_args(plan, [Path("a.mp4"), Path("b.mp4")], probes, "libopenh264", "out.mp4", captions=False)
+    probes = [
+        {
+            "video_streams": [{"width": 320, "height": 180, "sample_aspect_ratio": "1:1"}],
+            "audio_streams": [],
+        }
+    ] * 2
+    args = build_timeline_args(
+        plan, [Path("a.mp4"), Path("b.mp4")], probes, "libopenh264", "out.mp4", captions=False
+    )
     graph = args[args.index("-filter_complex") + 1]
     assert "colorchannelmixer=aa=0.600000[pip1op]" in graph
-    assert "fade=alpha=1:st=0.000000:d=1.000000[pip1kop]" in graph
+    assert "fade=alpha=1:t=in:st=0.000000:d=1.000000[pip1kop]" in graph
     assert "*PI/180':fillcolor=black@0:ow=iw:oh=ih" in graph
     assert "(t-0.500000)" in graph
 
@@ -1426,54 +1687,122 @@ def test_p231_pip_overlay_chain_supports_opacity_and_keyframes() -> None:
     [0, 1_000_000],
 )
 def test_p235_r1_unknown_or_short_duration_pads_video_eof_to_black(probe_duration_us: int) -> None:
-    """P235-R1：未知时长（duration_us=0）或真实提前 EOF（duration_us < source_end_us）走 tpad 黑底保长。"""
+    """P235-R1：未知时长（duration_us=0）或真实提前 EOF（duration_us < source_end_us）走
+    tpad 黑底保长。
+    """
     plan = {
-        "inputs": [{"input_id": "I0", "asset_id": "v1", "asset_kind": "video", "duration_us": 0, "has_audio": False}],
-        "segments": [{
-            "clip_id": "v1", "input_id": "I0", "track_id": "V1", "track_index": 0, "asset_kind": "video",
-            "source_start_us": 0, "source_end_us": 3_000_000,
-            "timeline_start_us": 0, "timeline_end_us": 3_000_000,
-            "layout": "fit", "audio_enabled": False, "gain_db": 0.0,
-        }],
+        "inputs": [
+            {
+                "input_id": "I0",
+                "asset_id": "v1",
+                "asset_kind": "video",
+                "duration_us": 0,
+                "has_audio": False,
+            }
+        ],
+        "segments": [
+            {
+                "clip_id": "v1",
+                "input_id": "I0",
+                "track_id": "V1",
+                "track_index": 0,
+                "asset_kind": "video",
+                "source_start_us": 0,
+                "source_end_us": 3_000_000,
+                "timeline_start_us": 0,
+                "timeline_end_us": 3_000_000,
+                "layout": "fit",
+                "audio_enabled": False,
+                "gain_db": 0.0,
+            }
+        ],
         "captions": {"items": []},
         "output": {"width": 320, "height": 180, "fps_num": 30, "fps_den": 1},
     }
-    probes = [{"duration_us": probe_duration_us, "video_streams": [{"width": 320, "height": 180}], "audio_streams": []}]
-    args = build_timeline_args(plan, [Path("short.mp4")], probes, "libopenh264", "out.mp4", captions=False)
+    probes = [
+        {
+            "duration_us": probe_duration_us,
+            "video_streams": [{"width": 320, "height": 180}],
+            "audio_streams": [],
+        }
+    ]
+    args = build_timeline_args(
+        plan, [Path("short.mp4")], probes, "libopenh264", "out.mp4", captions=False
+    )
     graph = args[args.index("-filter_complex") + 1]
-    assert "tpad=stop_mode=add:stop_duration=3.000000:color=black,trim=duration=3.000000,setpts=PTS-STARTPTS" in graph
+    assert (
+        "tpad=stop_mode=add:stop_duration=3.000000:color=black,trim=duration=3.000000,setpts=PTS-STARTPTS"
+        in graph
+    )
 
 
 def test_p235_r1_source_starting_past_eof_uses_black_and_silence() -> None:
-    """P235-R1：source_start_us >= probe.duration_us 时避免空 trim/atrim 失败，直接输出黑场与静音。"""
+    """P235-R1：source_start_us >= probe.duration_us 时避免空 trim/atrim 失败，
+    直接输出黑场与静音。
+    """
     plan = {
-        "inputs": [{"input_id": "I0", "asset_id": "v1", "asset_kind": "video", "duration_us": 0, "has_audio": True}],
+        "inputs": [
+            {
+                "input_id": "I0",
+                "asset_id": "v1",
+                "asset_kind": "video",
+                "duration_us": 0,
+                "has_audio": True,
+            }
+        ],
         "segments": [
             {
-                "clip_id": "v1", "input_id": "I0", "track_id": "V1", "track_index": 0, "asset_kind": "video",
-                "source_start_us": 1_500_000, "source_end_us": 3_000_000,
-                "timeline_start_us": 0, "timeline_end_us": 1_500_000,
-                "layout": "fit", "audio_enabled": True, "gain_db": 0.0,
+                "clip_id": "v1",
+                "input_id": "I0",
+                "track_id": "V1",
+                "track_index": 0,
+                "asset_kind": "video",
+                "source_start_us": 1_500_000,
+                "source_end_us": 3_000_000,
+                "timeline_start_us": 0,
+                "timeline_end_us": 1_500_000,
+                "layout": "fit",
+                "audio_enabled": True,
+                "gain_db": 0.0,
             },
             {
-                "clip_id": "a1", "input_id": "I0", "track_id": "A1", "track_index": 1, "asset_kind": "audio",
+                "clip_id": "a1",
+                "input_id": "I0",
+                "track_id": "A1",
+                "track_index": 1,
+                "asset_kind": "audio",
                 "source_asset_kind": "audio",
-                "source_start_us": 1_500_000, "source_end_us": 3_000_000,
-                "timeline_start_us": 0, "timeline_end_us": 1_500_000,
-                "layout": "fit", "audio_enabled": True, "audio_required": True, "has_audio": True, "gain_db": 0.0,
+                "source_start_us": 1_500_000,
+                "source_end_us": 3_000_000,
+                "timeline_start_us": 0,
+                "timeline_end_us": 1_500_000,
+                "layout": "fit",
+                "audio_enabled": True,
+                "audio_required": True,
+                "has_audio": True,
+                "gain_db": 0.0,
             },
         ],
         "captions": {"items": []},
         "output": {"width": 320, "height": 180, "fps_num": 30, "fps_den": 1},
     }
     probes = [
-        {"duration_us": 1_000_000, "video_streams": [{"width": 320, "height": 180}], "audio_streams": [{}]},
+        {
+            "duration_us": 1_000_000,
+            "video_streams": [{"width": 320, "height": 180}],
+            "audio_streams": [{}],
+        },
         {"duration_us": 1_000_000, "video_streams": [], "audio_streams": [{}]},
     ]
-    args = build_timeline_args(plan, [Path("v.mp4"), Path("a.wav")], probes, "libopenh264", "out.mp4", captions=False)
+    args = build_timeline_args(
+        plan, [Path("v.mp4"), Path("a.wav")], probes, "libopenh264", "out.mp4", captions=False
+    )
     graph = args[args.index("-filter_complex") + 1]
     assert "color=c=black:s=320x180:r=30:d=1.500000" in graph
     assert "[0:v:0]" not in graph
     assert "[0:a:0]" not in graph
     assert "[1:a:0]" not in graph
-    assert "anullsrc=channel_layout=stereo:sample_rate=48000,atrim=duration=1.500000,asetpts=PTS-STARTPTS[a1s0]" in graph
+    assert (
+        "anullsrc=channel_layout=stereo:sample_rate=48000,atrim=duration=1.500000,asetpts=PTS-STARTPTS[a1s0]"
+        in graph
+    )

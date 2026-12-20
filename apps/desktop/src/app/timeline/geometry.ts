@@ -108,12 +108,37 @@ export function xToTime(x: number, view: TimelineViewState): number {
   return Math.max(0, ((x + view.scrollX - view.headerWidth) / view.pixelsPerSecond) * 1_000_000);
 }
 
-/** Snap timeline positions to the nearest project frame using its rational frame rate. */
+function fpsRatio(fpsNum: number, fpsDen: number): { numerator: bigint; denominator: bigint } {
+  const safeNum = Number.isSafeInteger(fpsNum) && fpsNum > 0 ? fpsNum : 30;
+  const safeDen = Number.isSafeInteger(fpsDen) && fpsDen > 0 ? fpsDen : 1;
+  return { numerator: BigInt(safeNum), denominator: BigInt(safeDen) };
+}
+
+function roundPositiveRatio(numerator: bigint, denominator: bigint): bigint {
+  return (numerator + denominator / 2n) / denominator;
+}
+
+/** Round an integer microsecond timestamp to the nearest frame in a rational fps grid. */
 export function snapTimeToFrame(timeUs: number, fpsNum: number, fpsDen: number): number {
-  const numerator = Number.isFinite(fpsNum) && fpsNum > 0 ? fpsNum : 30;
-  const denominator = Number.isFinite(fpsDen) && fpsDen > 0 ? fpsDen : 1;
-  const frame = Math.max(0, Math.round((Math.max(0, timeUs) * numerator) / (1_000_000 * denominator)));
-  return Math.round((frame * 1_000_000 * denominator) / numerator);
+  return timeUsForFrame(frameForTimeUs(timeUs, fpsNum, fpsDen), fpsNum, fpsDen);
+}
+
+export function frameForTimeUs(timeUs: number, fpsNum: number, fpsDen: number): number {
+  const { numerator, denominator } = fpsRatio(fpsNum, fpsDen);
+  const safeTimeUs = BigInt(Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.round(Number.isFinite(timeUs) ? timeUs : 0))));
+  return Number(roundPositiveRatio(safeTimeUs * numerator, 1_000_000n * denominator));
+}
+
+export function timeUsForFrame(frame: number, fpsNum: number, fpsDen: number): number {
+  const { numerator, denominator } = fpsRatio(fpsNum, fpsDen);
+  const safeFrame = BigInt(Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.round(Number.isFinite(frame) ? frame : 0))));
+  return Number(roundPositiveRatio(safeFrame * 1_000_000n * denominator, numerator));
+}
+
+/** Step from the nearest frame and convert back to integer microseconds without drift. */
+export function stepTimeByFrames(timeUs: number, frameDelta: number, fpsNum: number, fpsDen: number): number {
+  const currentFrame = frameForTimeUs(timeUs, fpsNum, fpsDen);
+  return timeUsForFrame(Math.max(0, currentFrame + Math.round(frameDelta)), fpsNum, fpsDen);
 }
 
 /** 一条轨道的像素布局（自上而下，顺序 = document.tracks 数组顺序）。 */

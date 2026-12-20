@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sqlite3
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -10,6 +11,7 @@ from urllib.parse import unquote, urlparse
 
 from .background_work import AssetChangedError, hashed_fingerprint
 from .database import Database, json_dumps, json_loads, sha256_file, utc_now
+from .errors import DomainError
 from .ids import new_id
 
 PROJECT_STATUSES = {"active", "archived", "missing"}
@@ -23,19 +25,37 @@ SUPPORTED_EXTENSIONS = {
 }
 
 
-class DomainError(ValueError):
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
-        self.code = code
-        self.message = message
-
-
 def modified_iso(path: Path) -> str:
     return (
         datetime.fromtimestamp(path.stat().st_mtime, UTC)
         .isoformat(timespec="milliseconds")
         .replace("+00:00", "Z")
     )
+
+
+def _change_stamp(path: Path) -> tuple[int, int, int] | None:
+    """文件身份和内容变更时间。Windows st_ctime 是创建时间，不能用于失效。"""
+    try:
+        with path.open("rb") as source:
+            info = os.fstat(source.fileno())
+            changed = info.st_ctime_ns
+            if os.name == "nt":
+                import ctypes
+                import msvcrt
+
+                # FILE_BASIC_INFO: Creation/LastAccess/LastWrite/ChangeTime + attributes.
+                basic = (ctypes.c_int64 * 5)()
+                handle = ctypes.c_void_p(msvcrt.get_osfhandle(source.fileno()))
+                if not ctypes.windll.kernel32.GetFileInformationByHandleEx(
+                    handle, 0, ctypes.byref(basic), ctypes.sizeof(basic)
+                ):
+                    return None
+                changed = basic[3]
+            if not changed or not info.st_ino:
+                return None
+            return info.st_dev, info.st_ino, changed
+    except OSError:
+        return None
 
 
 class ProjectAssetService:
@@ -56,6 +76,12 @@ class ProjectAssetService:
         self.purge_asset_clips = purge_asset_clips
         self.transcript_revalidate = transcript_revalidate
         self.detach_keyframe_previews = detach_keyframe_previews
+        self._pcm_verified: dict[
+            str, tuple[tuple[str, str, int, int], tuple[int, int, int]]
+        ] = {}
+        self._resolving: dict[
+            tuple[str, tuple[str, str, int, int]], asyncio.Task[dict[str, str]]
+        ] = {}
 
     _DEFAULT_CANVAS = {"width": 1080, "height": 1920, "fps_num": 30, "fps_den": 1}
 
@@ -77,7 +103,9 @@ class ProjectAssetService:
             fps_den = int(canvas.get("fps_den", 1))
         except (TypeError, ValueError):
             raise DomainError("PROJECT_CANVAS_INVALID", "画布帧率无效") from None
-        if not (64 <= width <= 7680 and width % 2 == 0 and 64 <= height <= 7680 and height % 2 == 0):
+        if not (
+            64 <= width <= 7680 and width % 2 == 0 and 64 <= height <= 7680 and height % 2 == 0
+        ):
             raise DomainError("PROJECT_CANVAS_INVALID", "画布宽高需为 64..7680 的偶数")
         fps = fps_num / fps_den if fps_den > 0 else 0
         if fps_den <= 0 or not (1 <= fps <= 120):
@@ -117,6 +145,55 @@ class ProjectAssetService:
         with self.db.connection() as db:
             row = db.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
         return _project_dto(row) if row else None
+
+    def create_media_input(
+        self,
+        *,
+        path: str,
+        display_name: str,
+        size_bytes: int,
+        modified_at: str,
+        probe: dict[str, Any],
+    ) -> str:
+        media_id = new_id()
+        with self.db.connection() as db:
+            db.execute(
+                "INSERT INTO media_inputs "
+                "(id,path,display_name,size_bytes,modified_at,probe_json,created_at) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (
+                    media_id,
+                    path,
+                    display_name,
+                    size_bytes,
+                    modified_at,
+                    json_dumps(probe),
+                    utc_now(),
+                ),
+            )
+        return media_id
+
+    def get_media_input(self, media_id: str) -> dict[str, Any] | None:
+        with self.db.connection() as db:
+            row = db.execute("SELECT * FROM media_inputs WHERE id=?", (media_id,)).fetchone()
+        return dict(row) if row else None
+
+    def project_id_for_media(
+        self, uri: str, preferred_project_id: str | None = None
+    ) -> str | None:
+        query = (
+            "SELECT assets.project_id "
+            "FROM assets JOIN asset_locations ON asset_locations.asset_id=assets.id "
+            "WHERE asset_locations.uri=?"
+        )
+        values: list[Any] = [uri]
+        if preferred_project_id is not None:
+            query += " AND assets.project_id=?"
+            values.append(preferred_project_id)
+        query += " ORDER BY assets.updated_at DESC, assets.id DESC LIMIT 1"
+        with self.db.connection() as db:
+            row = db.execute(query, values).fetchone()
+        return str(row[0]) if row else None
 
     def list_projects(
         self, status: str | None = None, limit: int = 50, cursor: str | None = None
@@ -229,30 +306,61 @@ class ProjectAssetService:
         asset_id = f"asset_{new_id()}"
         now = utc_now()
         modified_at = modified_iso(path)
-        with self.db.connection() as db:
-            db.execute(
-                "INSERT INTO assets (id,project_id,kind,storage_mode,display_name,fingerprint,"
-                "size_bytes,modified_at,availability,media_info_json,created_at,updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    asset_id,
-                    project_id,
-                    kind,
-                    "external",
-                    path.name,
-                    fingerprint,
-                    path.stat().st_size,
-                    modified_at,
-                    availability,
-                    json_dumps(media_info) if media_info is not None else None,
-                    now,
-                    now,
-                ),
-            )
-            db.execute(
-                "INSERT INTO asset_locations(asset_id,uri,last_verified_at) VALUES (?,?,?)",
-                (asset_id, path.as_uri(), now),
-            )
+        try:
+            with self.db.connection() as db:
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    latest_project = db.execute(
+                        "SELECT status FROM projects WHERE id=?", (project_id,)
+                    ).fetchone()
+                    if latest_project is None:
+                        raise DomainError("PROJECT_NOT_FOUND", "项目不存在")
+                    if latest_project["status"] == "archived":
+                        raise DomainError("PROJECT_ARCHIVED", "项目已归档，无法导入素材")
+                    duplicate = db.execute(
+                        "SELECT 1 FROM assets WHERE project_id=? AND fingerprint=?",
+                        (project_id, fingerprint),
+                    ).fetchone()
+                    if duplicate:
+                        raise DomainError("ASSET_DUPLICATE", "素材已存在于项目中")
+                    db.execute(
+                        "INSERT INTO assets (id,project_id,kind,storage_mode,display_name,"
+                        "fingerprint,"
+                        "size_bytes,modified_at,availability,media_info_json,created_at,"
+                        "updated_at) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            asset_id,
+                            project_id,
+                            kind,
+                            "external",
+                            path.name,
+                            fingerprint,
+                            path.stat().st_size,
+                            modified_at,
+                            availability,
+                            json_dumps(media_info) if media_info is not None else None,
+                            now,
+                            now,
+                        ),
+                    )
+                    db.execute(
+                        "INSERT INTO asset_locations(asset_id,uri,last_verified_at) VALUES (?,?,?)",
+                        (asset_id, path.as_uri(), now),
+                    )
+                    db.execute("COMMIT")
+                except Exception:
+                    db.execute("ROLLBACK")
+                    raise
+        except sqlite3.IntegrityError as exc:
+            with self.db.connection() as db:
+                duplicate = db.execute(
+                    "SELECT 1 FROM assets WHERE project_id=? AND fingerprint=?",
+                    (project_id, fingerprint),
+                ).fetchone()
+            if duplicate:
+                raise DomainError("ASSET_DUPLICATE", "素材已存在于项目中") from exc
+            raise
         return self.get_asset(asset_id)  # type: ignore[return-value]
 
     def insert_generated_image_in_transaction(
@@ -364,8 +472,9 @@ class ProjectAssetService:
         时间线 Clip 以 document_json 形式存于 timeline_revisions（无外键）：
         - remove_timeline_clips=False：任一 Revision 仍引用该素材时拒绝删除
           （ASSET_IN_USE），提示先从时间线移除相关片段；
-        - remove_timeline_clips=True：级联删除所有 Revision/草稿中的相关片段
-          （字幕、转场一并清理），随后删除素材行，返回清理计数。
+        - remove_timeline_clips=True：保留历史 Revision 不变，为受影响项目追加
+          清理 Revision，并清理草稿中的相关片段（字幕、转场一并清理），随后删除素材行。
+          撤销/重做若会恢复已删除素材的引用会被拒绝。
 
         transcripts 表对 assets 无级联外键，删除前先手工清理转录数据；
         其余从表（asset_locations 等）由 ON DELETE CASCADE 处理。
@@ -392,15 +501,19 @@ class ProjectAssetService:
                 "素材被机位组引用，请先删除相关机位组后再删除素材",
             )
         with self.db.connection() as db:
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             try:
                 used = db.execute(
                     """
-                    SELECT COUNT(*) AS n
-                    FROM timeline_revisions tr, json_each(tr.document_json, '$.clips')
-                    WHERE json_extract(json_each.value, '$.asset_id') = ?
+                    SELECT
+                      (SELECT COUNT(*) FROM timeline_revisions tr,
+                        json_each(tr.document_json, '$.clips')
+                        WHERE json_extract(json_each.value, '$.asset_id') = ?) +
+                      (SELECT COUNT(*) FROM timeline_drafts td,
+                        json_each(td.document_json, '$.clips')
+                        WHERE json_extract(json_each.value, '$.asset_id') = ?) AS n
                     """,
-                    (asset_id,),
+                    (asset_id, asset_id),
                 ).fetchone()
                 clip_count = used["n"] if used else 0
                 if clip_count and not remove_timeline_clips:
@@ -414,7 +527,8 @@ class ProjectAssetService:
                 # transcripts/segments/words 无级联外键，先手工清理。
                 db.execute(
                     "DELETE FROM transcript_words WHERE segment_id IN ("
-                    "SELECT s.id FROM transcript_segments s JOIN transcripts t ON t.id=s.transcript_id WHERE t.asset_id=?)",
+                    "SELECT s.id FROM transcript_segments s JOIN transcripts t ON "
+                    "t.id=s.transcript_id WHERE t.asset_id=?)",
                     (asset_id,),
                 )
                 db.execute(
@@ -446,7 +560,8 @@ class ProjectAssetService:
                 # 清理范围的判据只有一条：**该作业的结果实体是否已被本函数删除**。
                 # 是 ⇒ 结果都没了，留作业行只会让素材永远删不掉（jobs.asset_id 是
                 # NO ACTION），最终变成「素材在、结果没了、两边都不可用」的死局。
-                # - proxy / waveform / filmstrip / semantic_index -> derived_media_cache_refs 随素材清理
+                # - proxy / waveform / filmstrip / semantic_index ->
+                # derived_media_cache_refs 随素材清理
                 # - transcription                     -> transcripts 已清
                 # - cv_analysis                       -> cv_analyses / cv_samples 已清
                 # - beat_analysis                     -> beat_grids 已清
@@ -509,6 +624,8 @@ class ProjectAssetService:
         try:
             row = self._require_asset_row(asset_id)
         except DomainError:
+            return None
+        if row["availability"] != "available":
             return None
         location = self._location(asset_id)
         if not location:
@@ -591,7 +708,45 @@ class ProjectAssetService:
         校验），但整体在线程池执行。同步版本在事件循环上做全文件 SHA-256，
         大素材/多素材投影时会把 accept 队列堵死（F04 100 素材复测实测：
         manifest 投影期间后续请求被 ECONNREFUSED）。"""
-        return await asyncio.to_thread(self.resolve_asset_path, asset_id)
+        identity = self.asset_cache_identity(asset_id)
+        if identity is None:
+            return await asyncio.to_thread(self.resolve_asset_path, asset_id)
+        key = (asset_id, identity)
+        # 同一文件同时被波形、代理、缩略条及 IR 请求时只读一次。绝不跨轮复用。
+        task = self._resolving.get(key)
+        if task is None or task.done():
+            task = asyncio.create_task(asyncio.to_thread(self.resolve_asset_path, asset_id))
+            self._resolving[key] = task
+
+            def discard(done: asyncio.Task[dict[str, str]]) -> None:
+                if self._resolving.get(key) is done:
+                    del self._resolving[key]
+                if not done.cancelled():
+                    done.exception()  # 所有等待者取消时也回收异常
+
+            task.add_done_callback(discard)
+        result = await asyncio.shield(task)
+        if self.asset_cache_identity(asset_id) != identity:
+            raise DomainError("ASSET_CHANGED", "校验期间素材已变化")
+        return dict(result)
+
+    async def resolve_pcm_source(self, asset_id: str) -> str:
+        """只为连续的 2s PCM 请求复用同一文件的完整校验，导出与其它入口不复用。"""
+        identity = self.asset_cache_identity(asset_id)
+        if identity is None:
+            return (await self.resolve_asset_path_async(asset_id))["path"]
+        path = Path(identity[1])
+        stamp = _change_stamp(path)
+        if stamp is not None and self._pcm_verified.get(asset_id) == (identity, stamp):
+            return str(path.resolve(strict=True))
+        result = await self.resolve_asset_path_async(asset_id)
+        if stamp is not None:
+            if _change_stamp(path) != stamp or self.asset_cache_identity(asset_id) != identity:
+                raise DomainError("ASSET_CHANGED", "音频校验期间素材已变化")
+            if len(self._pcm_verified) >= 32:
+                self._pcm_verified.pop(next(iter(self._pcm_verified)))
+            self._pcm_verified[asset_id] = (identity, stamp)
+        return result["path"]
 
     async def relocate_asset(self, asset_id: str, grant: dict[str, Any]) -> dict[str, Any]:
         row = self._require_asset_row(asset_id)

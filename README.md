@@ -54,6 +54,8 @@ pnpm dev
 pnpm lint
 pnpm typecheck
 pnpm test
+pnpm lint:python
+pnpm typecheck:python
 pnpm test:python
 pnpm build
 pnpm run ci
@@ -65,6 +67,8 @@ pnpm package:win
 pnpm package:verify
 pnpm package:verify:real
 ```
+
+> `pnpm test:python` 会先检查仓库体积与 manifest，再运行 Core 单测、轻量 `test_*_routes.py` 回归和 skip 数守卫。`pnpm run ci` 也会执行 `pnpm lint:python` 与 `pnpm typecheck:python`。
 
 > 执行 CI 聚合检查必须写 `pnpm run ci`（或 `pnpm run ci:release`），不能写 `pnpm ci`（`ci` 为 pnpm 内置保留字）。`package:verify:real` 是需要受控本地模型和媒体夹具的真实 Windows 包验证入口；仅在明确准备好隔离环境后执行。它不是日常开发测试，也不应在未经授权时调用真实 Provider。
 

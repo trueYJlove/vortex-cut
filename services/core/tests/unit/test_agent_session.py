@@ -13,8 +13,8 @@ from aivs_core.agent_session import (
     AgentSessionService,
     _structured_failure,
 )
-from aivs_core.database import MIGRATIONS, Database, json_dumps
-from aivs_core.planning import ProviderRepository, sha256
+from aivs_core.database import MIGRATIONS, Database
+from aivs_core.planning import ProviderRepository
 from aivs_core.projects import DomainError
 from aivs_core.providers import ProviderSecretVault, StructuredTextResult
 from aivs_core.timeline import TimelineService
@@ -453,11 +453,13 @@ def test_v20_schema_tables_and_triggers(tmp_path: Path) -> None:
             "INSERT INTO agent_session_egress_previews(id,project_id,provider_config_id,"
             "base_revision_id,base_document_sha256,provider_snapshot_json,"
             "provider_config_sha256,payload_sha256,stats_json,expires_at,created_at) "
-            "VALUES ('pv','p1','pc',?,'sha256:d','{}','sha256:s','sha256:x','{}','2999-01-01T00:00:00Z','now')",
+            "VALUES ('pv','p1','pc',?,'sha256:d','{}','sha256:s','sha256:x','{}',"
+            "'2999-01-01T00:00:00Z','now')",
             (revision_id,),
         )
         conn.execute(
-            "INSERT INTO agent_session_egress_consents(id,egress_preview_id,payload_sha256,created_at) "
+            "INSERT INTO agent_session_egress_consents(id,egress_preview_id,payload_sha256,"
+            "created_at) "
             "VALUES ('c1','pv','sha256:x','now')"
         )
         conn.execute(

@@ -5,8 +5,6 @@
 """
 from __future__ import annotations
 
-import pytest
-
 from aivs_core.signal_fusion import (
     BEAT_HIT_TOLERANCE_US,
     FUSION_WEIGHTS,
@@ -114,8 +112,12 @@ class TestFuseScores:
     def test_F2_missing_source_still_works_and_recorded(self):
         """F2：缺源可运行，且 contributions 里能看到实际参与的源。"""
         cands = [
-            {'key': 'a', 'start_us': 0, 'parts': {'transcript': {'match': 1.0, 'confidence': 1.0}}},
-            {'key': 'b', 'start_us': 1000, 'parts': {'transcript': {'match': 0.0, 'confidence': 0.0}}},
+            {"key": "a", "start_us": 0, "parts": {"transcript": {"match": 1.0, "confidence": 1.0}}},
+            {
+                "key": "b",
+                "start_us": 1000,
+                "parts": {"transcript": {"match": 0.0, "confidence": 0.0}},
+            },
         ]
         out = fuse_scores(cands, ('transcript', 'cv', 'beat'))
         assert len(out) == 2

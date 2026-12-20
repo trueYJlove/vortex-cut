@@ -1,3 +1,4 @@
+import { timelineStateFixture } from "./fixtures/desktop-api-factory.js";
 import { describe, expect, it, vi } from "vitest";
 import { registerPlanningProviderIpc, rendererSafe } from "../electron/main/ipc/planning-provider-ipc.js";
 import { issueCandidateClipMedia as realCandidateClipMedia } from "../electron/main/candidate-media.js";
@@ -8,7 +9,7 @@ const hash = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 function setup() {
   const handlers = new Map<string, Handler>();
   const fetchWithUi = vi.fn(async (path: string): Promise<unknown> => {
-    if (path.endsWith("/timeline")) return { project_id: "project_1", current_revision: { timeline_revision_id: "revision_1" }, path: "C:\\hidden", token: "hidden" };
+    if (path.endsWith("/timeline")) return { ...timelineStateFixture, path: "C:\\hidden", token: "hidden" };
     if (path === "/api/v1/recipes") return { items: [{ recipe_id: "recipe_1", name: "Recipe", secret: "hidden" }] };
     return { provider_config_id: "provider_1", secret: "hidden", raw_response: "hidden" };
   });
@@ -125,7 +126,7 @@ describe("Stage2A Main IPC 安全编排", () => {
     expect(issueCandidateClipMedia).toHaveBeenCalledTimes(2);
     const adopted = await handlers.get("planning:adopt")!({}, { project_id: "project_1", candidate_plan_id: "candidate_1", adoption: { schema_version: 1, candidate_document_sha256: hash, base_revision_id: null } });
     expect(fetchWithUi.mock.calls.slice(-2).map(call => call[0])).toEqual(["/api/v1/projects/project_1/candidate-plans/candidate_1/adopt", "/api/v1/projects/project_1/timeline"]);
-    expect(adopted).toEqual({ project_id: "project_1", current_revision: { timeline_revision_id: "revision_1" } });
+    expect(adopted).toEqual(timelineStateFixture);
   });
 
   it("递归裁剪 Core 响应中的敏感键", () => {

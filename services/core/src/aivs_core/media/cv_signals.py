@@ -21,17 +21,19 @@ from __future__ import annotations
 import asyncio
 import math
 import time
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import numpy as np
 
 from ..database import Database, json_dumps, json_loads, utc_now
 from ..ids import new_id
+from .process import process_group_kwargs, terminate_process_tree
 
 # 算法常量（改值 = algorithm_version 递增，新行不与旧条目互撞）
 # v3（ADR-0005 阶段 2）：采样策略由二值回退改为预算约束下的连续密度。
-CV_ALGORITHM_VERSION = 3
+CV_ALGORITHM_VERSION = 4
 THUMB_WIDTH = 64
 THUMB_HEIGHT = 36
 # 采样密度下限：GOP 超长素材的关键帧间隔兜底（秒）——select 表达式在
@@ -488,7 +490,12 @@ class FaceDetector:
         """一帧人脸检测（输入任意尺寸 HxWx3 RGB；返回过阈分数列表）。"""
         blob = _letterbox_640(frame_rgb)
         outputs = self._session.run(None, {self._input_name: blob})
-        return _decode_yunet_detections(outputs)
+        tensors: list[np.ndarray] = []
+        for output in outputs:
+            if not isinstance(output, np.ndarray):
+                raise ValueError("YuNet output must be a dense array")
+            tensors.append(output)
+        return _decode_yunet_detections(tensors)
 
 
 def _letterbox_640(frame_rgb: np.ndarray) -> np.ndarray:
@@ -571,12 +578,32 @@ def _nms(
     return keep
 
 
+async def _iter_raw_frames(stdout: Any, frame_bytes: int) -> AsyncIterator[bytes]:
+    """将任意 stdout 分块拼接成完整 rawvideo 帧，拒绝不完整尾帧。"""
+    remainder = bytearray()
+    while True:
+        chunk = await stdout.read(frame_bytes * 16)
+        if not chunk:
+            break
+        remainder.extend(chunk)
+        complete_size = len(remainder) - (len(remainder) % frame_bytes)
+        if complete_size == 0:
+            continue
+        complete = bytes(remainder[:complete_size])
+        del remainder[:complete_size]
+        for offset in range(0, complete_size, frame_bytes):
+            yield complete[offset:offset + frame_bytes]
+    if remainder:
+        raise CvAnalysisError("CV_FRAME_ALIGNMENT", "FFmpeg rawvideo 输出包含不完整帧")
+
+
 async def analyze_faces(
     ffmpeg: Path,
     input_path: Path,
     cancel_event: asyncio.Event,
     detector: FaceDetector,
     *, skip_frame: bool = False,
+    with_timestamps: bool = False,
 ) -> dict[int, tuple[int, float]]:
     """人脸通道：同 select 表达式的 RGB 采样遍历 + 逐帧推理。
 
@@ -613,42 +640,50 @@ async def analyze_faces(
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        creationflags=getattr(asyncio.subprocess, "CREATE_NO_WINDOW", 0),
+        **process_group_kwargs(),
     )
     assert process.stderr is not None
     stderr_task = asyncio.create_task(process.stderr.read())
     frame_bytes = transport_width * transport_height * 3
     faces: dict[int, tuple[int, float]] = {}
     index = 0
+    cancelled = False
     try:
         assert process.stdout is not None
         loop = asyncio.get_running_loop()
-        while True:
-            chunk = await process.stdout.read(frame_bytes * 16)
-            if not chunk:
+        async for raw_frame in _iter_raw_frames(process.stdout, frame_bytes):
+            if cancel_event.is_set():
+                cancelled = True
+                await terminate_process_tree(process)
                 break
-            offset = 0
-            while offset + frame_bytes <= len(chunk):
-                frame = (
-                    np.frombuffer(
-                        chunk, dtype=np.uint8, count=frame_bytes, offset=offset
-                    )
-                    .reshape(transport_height, transport_width, 3)
-                )
-                scores = await loop.run_in_executor(None, detector.detect, frame)
-                if scores:
-                    faces[index] = (len(scores), max(scores))
-                offset += frame_bytes
-                index += 1
-        await process.wait()
+            frame = np.frombuffer(raw_frame, dtype=np.uint8).reshape(
+                transport_height, transport_width, 3
+            )
+            scores = await loop.run_in_executor(None, detector.detect, frame)
+            if scores:
+                faces[index] = (len(scores), max(scores))
+            index += 1
+        if not cancelled:
+            await process.wait()
         stderr = (await stderr_task).decode("utf-8", errors="replace")[-262144:]
+    except BaseException:
+        if process.returncode is None:
+            await terminate_process_tree(process)
+        raise
     finally:
         if not stderr_task.done():
             stderr_task.cancel()
-    if cancel_event.is_set():
+    if cancelled or cancel_event.is_set():
         raise CvAnalysisError("JOB_CANCELLED", "任务已取消")
     if process.returncode != 0:
         raise CvAnalysisError("CV_FFMPEG_FAILED", "人脸采样解码失败: " + stderr[-300:])
+    if with_timestamps:
+        timestamps = _parse_showinfo(stderr)
+        return {
+            timestamps[frame_index]: result
+            for frame_index, result in faces.items()
+            if frame_index < len(timestamps)
+        }
     return faces
 
 
@@ -658,7 +693,7 @@ async def analyze_faces(
 async def analyze_video(
     ffmpeg: Path,
     input_path: Path,
-    cancel_event: asyncio.Event,
+    cancel_event: asyncio.Event | _CombinedCancel,
     *,
     skip_frame: bool = False,
     sample_interval_s: float = MIN_SAMPLE_INTERVAL,
@@ -693,7 +728,7 @@ async def analyze_video(
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        creationflags=getattr(asyncio.subprocess, "CREATE_NO_WINDOW", 0),
+        **process_group_kwargs(),
     )
     assert process.stderr is not None
     stderr_task = asyncio.create_task(process.stderr.read())
@@ -704,25 +739,16 @@ async def analyze_video(
     progress_state: dict[str, int] = {"bucket": -1}
     try:
         assert process.stdout is not None
-        while True:
-            chunk = await process.stdout.read(frame_bytes * 16)
-            if not chunk:
-                break
-            # 帧对齐切块（read 可能跨帧边界返回任意长度）
-            offset = 0
-            while offset + frame_bytes <= len(chunk):
-                frame = (
-                    np.frombuffer(
-                        chunk, dtype=np.uint8, count=frame_bytes, offset=offset
-                    )
-                    .reshape(THUMB_HEIGHT, THUMB_WIDTH)
-                    .astype(np.float32)
-                    / 255.0
-                )
-                signals = frame_signals(frame, previous)
-                samples.append(signals)
-                previous = frame
-                offset += frame_bytes
+        async for raw_frame in _iter_raw_frames(process.stdout, frame_bytes):
+            frame = (
+                np.frombuffer(raw_frame, dtype=np.uint8)
+                .reshape(THUMB_HEIGHT, THUMB_WIDTH)
+                .astype(np.float32)
+                / 255.0
+            )
+            signals = frame_signals(frame, previous)
+            samples.append(signals)
+            previous = frame
             # 细粒度进度：整百分点变化才回调（DB UPDATE 节流）；仅等间隔
             # 采样路径有期望样本数可算真实比例。
             if progress and expected_samples and samples:
@@ -730,15 +756,18 @@ async def analyze_video(
                 if bucket != progress_state["bucket"]:
                     progress_state["bucket"] = bucket
                     progress(bucket / 100)
-            # 每块读完即查取消（Event.is_set 开销可忽略；阶段 2 deadline 依赖及时中止）。
+            # 每帧读完即查取消（Event.is_set 开销可忽略；阶段 2 deadline 依赖及时中止）。
             if cancel_event.is_set():
                 cancelled = True
-                process.kill()
-                await process.wait()
+                await terminate_process_tree(process)
                 break
         if not cancelled:
             await process.wait()
         stderr = (await stderr_task).decode("utf-8", errors="replace")[-262144:]
+    except BaseException:
+        if process.returncode is None:
+            await terminate_process_tree(process)
+        raise
     finally:
         if not stderr_task.done():
             stderr_task.cancel()
@@ -790,14 +819,33 @@ async def analyze_audio_energy(
         # 逐窗口 RMS 由 ametadata=print:file=- 写 stdout（stderr 只留错误）。
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        creationflags=getattr(asyncio.subprocess, "CREATE_NO_WINDOW", 0),
+        **process_group_kwargs(),
     )
     assert process.stdout is not None and process.stderr is not None
     stdout_task = asyncio.create_task(process.stdout.read())
     stderr_task = asyncio.create_task(process.stderr.read())
-    await process.wait()
-    stdout = (await stdout_task).decode("utf-8", errors="replace")
-    stderr = (await stderr_task).decode("utf-8", errors="replace")[-262144:]
+    wait_task = asyncio.create_task(process.wait())
+    try:
+        while not wait_task.done():
+            if cancel_event.is_set():
+                await terminate_process_tree(process)
+                break
+            await asyncio.wait({wait_task}, timeout=0.05)
+        await wait_task
+        stdout_raw, stderr_raw = await asyncio.gather(stdout_task, stderr_task)
+    except BaseException:
+        if process.returncode is None:
+            try:
+                await asyncio.shield(terminate_process_tree(process))
+            except Exception:
+                pass
+        for task in (stdout_task, stderr_task, wait_task):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(stdout_task, stderr_task, wait_task, return_exceptions=True)
+        raise
+    stdout = stdout_raw.decode("utf-8", errors="replace")
+    stderr = stderr_raw.decode("utf-8", errors="replace")[-262144:]
     if cancel_event.is_set():
         raise CvAnalysisError("JOB_CANCELLED", "任务已取消")
     if process.returncode != 0:
@@ -894,7 +942,7 @@ class CvSignalService:
         if budget_per_minute_s is not None:
             payload["budget_per_minute_s"] = clamp_budget_per_minute_s(budget_per_minute_s)
         with self.db.connection() as db:
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             try:
                 db.execute(
                     "INSERT INTO jobs (id,project_id,asset_id,kind,type,status,stage,"
@@ -1116,7 +1164,8 @@ class CvSignalService:
                     )
                     faces = await analyze_faces(
                         self.ffmpeg, input_path, cancel_event, detector,
-                        skip_frame=True,
+                        skip_frame=strategy not in {"full", "budget_capped_full"},
+                        with_timestamps=True,
                     )
                 except CvAnalysisError:
                     raise
@@ -1125,9 +1174,10 @@ class CvSignalService:
                     face_partial = True
             _progress(0.95)
             face_merged = 0
-            for index, sample in enumerate(samples):
-                if index in faces:
-                    sample["face_count"], sample["face_score"] = faces[index]
+            for sample in samples:
+                timestamp_us = int(sample["timestamp_us"])
+                if timestamp_us in faces:
+                    sample["face_count"], sample["face_score"] = faces[timestamp_us]
                     face_merged += 1
             finished = utc_now()
             # ADR-0005 阶段 1：记录实际达成的采样密度（诚实降级）。
@@ -1135,11 +1185,12 @@ class CvSignalService:
             density = density_status_of(achieved_gap_us, CV_SAMPLE_GAP_FALLBACK_US)
             wall_clock_ms = int((time.perf_counter() - started) * 1000)
             with self.db.connection() as db:
-                db.execute("BEGIN")
+                db.execute("BEGIN IMMEDIATE")
                 try:
                     db.executemany(
                         "INSERT INTO cv_samples(id,analysis_id,sample_index,timestamp_us,"
-                        "scene_cut,motion_energy,sharpness,brightness,audio_energy,face_count,face_score) "
+                        "scene_cut,motion_energy,sharpness,brightness,audio_energy,face_count,"
+                        "face_score) "
                         "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                         [
                             (

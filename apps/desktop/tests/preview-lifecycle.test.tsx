@@ -90,6 +90,22 @@ describe("A01 worker 创建失败清理", () => {
     expect(activeWorkers()).toBe(0);
   });
 
+  it("解码期间 abort：清理客户端 pending 并通知 worker 取消目标", async () => {
+    installWorkers();
+    const instance = await DecodeWorker.create("aivideo://media/one");
+    const worker = ScriptedWorker.instances[0]!;
+    const controller = new AbortController();
+    const pending = instance.decode(5, 30, controller.signal);
+    await vi.waitFor(() => expect(worker.messages.some(message => message.type === "decode")).toBe(true));
+
+    controller.abort();
+
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(worker.messages).toContainEqual({ type: "cancel", id: 0 });
+    expect((instance as unknown as { pending: Map<number, unknown> }).pending.size).toBe(0);
+    instance.terminate();
+  });
+
   it("compositor initError：客户端自清理后抛错", async () => {
     class InitErrorWorker extends ScriptedWorker {
       postMessage(message: any) {
@@ -122,6 +138,20 @@ describe("A01 worker 创建失败清理", () => {
     expect(() => worker.reply({ type: "frame", id: 999, frame })).not.toThrow();
   });
 
+  it("运行时 worker error 带 id:null 时立即拒绝 pending 并清空队列", async () => {
+    installWorkers();
+    const instance = await DecodeWorker.create("aivideo://media/one");
+    const worker = ScriptedWorker.instances[0]!;
+    const pending = instance.decode(5, 30);
+    await vi.waitFor(() => expect(worker.messages.some(message => message.type === "decode")).toBe(true));
+
+    worker.reply({ type: "error", id: null, message: "fatal worker error" });
+
+    await expect(pending).rejects.toThrow("fatal worker error");
+    expect((instance as unknown as { pending: Map<number, unknown> }).pending.size).toBe(0);
+    expect(worker.terminated).toBe(true);
+  });
+
   it("B12 回归锁：init/decode 消息不得包含函数值（postMessage 无法克隆闭包）；续票走消息往返", async () => {
     installWorkers();
     let refreshCount = 0;
@@ -143,6 +173,53 @@ describe("A01 worker 创建失败清理", () => {
     const response = worker.messages.find(message => message.type === "ticket-refresh-response");
     expect(response).toMatchObject({ type: "ticket-refresh-response", id: 7, refreshUrl: "aivideo://media/two" });
     instance.terminate();
+  });
+});
+
+describe("Win1 late upload ring ledger", () => {
+  it("records the physical ring slot after an admitted upload completes in an older seek epoch", async () => {
+    const session = new (PreviewSession as unknown as new (ir: Ir) => PreviewSession)(freshIr());
+    let finishDecode!: (frame: { close?: () => void; release: () => void }) => void;
+    const decodeResult = new Promise<{ close?: () => void; release: () => void }>(resolve => {
+      finishDecode = resolve;
+    });
+    const worker = { backend: "webcodecs", decode: vi.fn(() => decodeResult) };
+    const rig = {
+      worker,
+      decoderRecreate: undefined,
+      chainGeneration: 1,
+      ringSeq: 0,
+      uploadTail: Promise.resolve(),
+      ring: [null, null, null],
+      fed: -1,
+      timeoutStrikes: 0,
+      inFlight: new Set<number>(),
+    };
+    const uploadDecoded = vi.fn().mockResolvedValue(undefined);
+    const compositor = { uploadDecoded, terminate: vi.fn() };
+    const internals = session as unknown as {
+      uploadRing(rig: unknown, inputId: string, srcN: number): Promise<void>;
+      compositor: typeof compositor | null;
+      seekEpoch: number;
+      latestTarget: number;
+      dragMode: boolean;
+    };
+    internals.compositor = compositor;
+    internals.seekEpoch = 0;
+    internals.latestTarget = 12;
+    internals.dragMode = false;
+
+    const upload = internals.uploadRing(rig, "in_1", 10);
+    await vi.waitFor(() => expect(worker.decode).toHaveBeenCalledWith(10, session.ir.canvas.fps, expect.any(AbortSignal)));
+    internals.seekEpoch = 1;
+    finishDecode({ release: vi.fn() });
+    await upload;
+
+    expect(uploadDecoded).toHaveBeenCalledWith("in_1", 0, 10, expect.any(Object));
+    expect(rig.ring[0]).toMatchObject({ srcN: 10 });
+    expect(rig.fed).toBe(-1); // Old epochs update their physical slot, not the live cursor.
+    expect(session.skippedUploads).toBe(1);
+    session.dispose();
   });
 });
 
@@ -203,6 +280,59 @@ describe("A01 PreviewSession.create 资源栈", () => {
     expect(releases.length).toBeGreaterThanOrEqual(1);
     const inputIds = releases.map(m => m.inputId);
     expect(inputIds).toContain("in_1");
+  });
+
+  it("rAF 长时间停发时播放仍推进，恢复后单路驱动，暂停时双路回收", async () => {
+    stubOffscreenCanvas();
+    const session = await PreviewSession.create(document.createElement("div"), freshIr(), TICKETS);
+    vi.useFakeTimers();
+    const request = vi.fn((_cb: FrameRequestCallback) => 42);
+    const cancel = vi.fn();
+    vi.stubGlobal("requestAnimationFrame", request);
+    vi.stubGlobal("cancelAnimationFrame", cancel);
+    const pump = vi.spyOn(session as unknown as { pump(n: number): void }, "pump")
+      .mockImplementation(() => {});
+    try {
+      session.play();
+      await vi.advanceTimersByTimeAsync(50);
+      expect(pump).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(80);
+      expect(pump.mock.calls.some(([target]) => target > 0)).toBe(true);
+      const frame = () => request.mock.calls.at(-1)![0](performance.now());
+      frame();
+      await vi.advanceTimersByTimeAsync(16);
+      frame();
+      const resumed = pump.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(30);
+      expect(pump).toHaveBeenCalledTimes(resumed);
+      frame();
+      expect(pump).toHaveBeenCalledTimes(resumed + 1);
+      session.pause();
+      expect(cancel).toHaveBeenCalledWith(42);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(pump).toHaveBeenCalledTimes(resumed + 1);
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it("原片跨过票据有效期只续签，不触发素材重扫", async () => {
+    stubOffscreenCanvas();
+    const assetMediaTicket = vi.fn().mockResolvedValue({ media_url: "aivideo://media/renewed" });
+    const refreshAsset = vi.fn();
+    window.desktop = { assetMediaTicket, refreshAsset } as never;
+    const session = await PreviewSession.create(document.createElement("div"), freshIr(), TICKETS);
+    try {
+      const decode = ScriptedWorker.instances[1]!;
+      decode.reply({ type: "ticket-refresh-request", id: 99 });
+      await vi.waitFor(() => expect(decode.messages).toContainEqual(expect.objectContaining({
+        type: "ticket-refresh-response", id: 99, refreshUrl: "aivideo://media/renewed",
+      })));
+      expect(assetMediaTicket).toHaveBeenCalledWith("asset_video");
+      expect(refreshAsset).not.toHaveBeenCalled();
+    } finally {
+      session.dispose();
+    }
   });
 
   it("B13 Range 缓存预算：档位值传入 decode worker init（conservative = 64MiB）", async () => {
@@ -404,6 +534,20 @@ describe("A01 SyntheticPreview 组件生命周期", () => {
       expect(ScriptedWorker.instances.length).toBe(initial.length);
     });
     expect(props.onFallback).not.toHaveBeenCalled();
+  });
+
+  it("GPU 上下文丢失时显示降级原因并回退交互预览", async () => {
+    stubDesktop(fixturePreviewIr());
+    const props = baseProps();
+    render(<SyntheticPreview {...props} />);
+    await waitFor(() => expect(activeWorkers()).toBe(2));
+
+    ScriptedWorker.instances[0]!.reply({ type: "contextLost" });
+
+    await waitFor(() => expect(props.onFallback).toHaveBeenCalledWith(
+      "GPU 上下文已丢失，已切换到交互预览",
+      "PREVIEW_GPU_CONTEXT_LOST",
+    ));
   });
 
   it("切换项目：旧会话立即销毁（terminated 计数 ≥ 旧会话全部 worker）", async () => {

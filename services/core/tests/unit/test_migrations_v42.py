@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from aivs_core.database import Database, V42_SQL
+from aivs_core.database import V42_SQL, Database
 
 # 迁移必须覆盖到的 13 张表：删 Provider 时靠它们把指针置空。
 EXPECTED_TABLES = [
@@ -96,7 +96,8 @@ def test_v42_preserves_rows_and_triggers(tmp_path: Path) -> None:
         # 逐表插最小行，确认列对齐没有错位（SELECT * 搬迁最易错位的地方）
         conn.execute(
             "INSERT INTO projects(id,name,status,canvas_json,root_dir,root_dir_name,"
-            "created_at,updated_at,last_opened_at) VALUES ('p1','p','active','{}','r','r','n','n','n')"
+            "created_at,updated_at,last_opened_at) VALUES ('p1','p','active','{}','r','r','n',"
+            "'n','n')"
         )
         conn.execute(
             "INSERT INTO provider_configs(id,kind,display_name,base_url,model,enabled,"
@@ -135,7 +136,8 @@ def test_v42_preserves_rows_and_triggers(tmp_path: Path) -> None:
         # 抽查一张带触发器的表：改它必须被拒（证明触发的是真实规则，不是空壳）
         conn.execute(
             "INSERT INTO projects(id,name,status,canvas_json,root_dir,root_dir_name,"
-            "created_at,updated_at,last_opened_at) VALUES ('p2','p2','active','{}','r','r','n','n','n')"
+            "created_at,updated_at,last_opened_at) VALUES ('p2','p2','active','{}','r','r','n',"
+            "'n','n')"
         )
         conn.execute(
             "INSERT INTO recipe_snapshots(id,recipe_id,document_json,document_sha256,created_at)"
@@ -145,7 +147,8 @@ def test_v42_preserves_rows_and_triggers(tmp_path: Path) -> None:
             "INSERT INTO egress_previews(id,project_id,provider_config_id,brief_snapshot_json,"
             "brief_sha256,recipe_snapshot_id,provider_snapshot_json,provider_config_sha256,"
             "transcript_refs_json,segment_whitelist_json,payload_sha256,payload_json,stats_json,"
-            "expires_at,created_at) VALUES ('e1','p2','pc1','{}','s','rs1','{}','s','[]','[]','s','{}','{}','x','n')",
+            "expires_at,created_at) VALUES ('e1','p2','pc1','{}','s','rs1','{}','s','[]','[]',"
+            "'s','{}','{}','x','n')",
         )
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute("UPDATE egress_previews SET payload_sha256='tampered' WHERE id='e1'")
@@ -157,7 +160,8 @@ def test_v42_delete_nullifies_pointer_but_keeps_audit_row(tmp_path: Path) -> Non
     with db.connection() as conn:
         conn.execute(
             "INSERT INTO projects(id,name,status,canvas_json,root_dir,root_dir_name,"
-            "created_at,updated_at,last_opened_at) VALUES ('p1','p','active','{}','r','r','n','n','n')"
+            "created_at,updated_at,last_opened_at) VALUES ('p1','p','active','{}','r','r','n',"
+            "'n','n')"
         )
         conn.execute(
             "INSERT INTO provider_configs(id,kind,display_name,base_url,model,enabled,"

@@ -1,3 +1,4 @@
+import { timelineStateForRenderer } from "./timeline-ipc.js";
 import {
   parseTimelineDiff,
   parseTimelinePatchEgressPreview,
@@ -5,7 +6,6 @@ import {
   parseTimelinePatchGenerationCreateResponse,
   parseTimelinePatchProposal,
   parseTimelinePatchCapabilityTestResponse,
-  parseTimelineState,
   parseAgentSessionEgressPreview,
   parseAgentSessionCreateResponse,
   parseAgentSession,
@@ -30,6 +30,7 @@ import {
   parseKeyframeGenerationStatus,
   parseAssetFrameTagsSummary
 } from "@aivideo/contracts";
+import { rendererSafe } from "./shared.js";
 
 type RequestInitLike = { method?: string; body?: string };
 type IpcHandle = (channel: string, listener: (_event: unknown, input?: unknown) => Promise<unknown> | unknown) => void;
@@ -42,18 +43,8 @@ export interface AiEditingAnalysisIpcDependencies {
 const API_PREFIX = "/api/v1";
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const SHA256 = /^sha256:[a-f0-9]{64}$/;
-const rendererSensitiveKeys = new Set([
-  "path", "uri", "root_dir", "database", "database_path", "admin_token", "ui_token", "token", "authorization",
-  "installed_path", "install_dir", "source_file", "model_path", "model_dir", "runtime_dir", "ready_file",
-  "api_key", "secret", "prompt", "raw_response", "instruction", "payload", "http_body", "request_body", "system_message"
-]);
-
 export function stage2bRendererSafe(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(stage2bRendererSafe);
-  if (!value || typeof value !== "object") return value;
-  const result: Record<string, unknown> = {};
-  for (const [key, item] of Object.entries(value)) if (!rendererSensitiveKeys.has(key.toLowerCase())) result[key] = stage2bRendererSafe(item);
-  return result;
+  return rendererSafe(value);
 }
 
 /**
@@ -62,14 +53,7 @@ export function stage2bRendererSafe(value: unknown): unknown {
  * 裁剪，provider 响应正文（error_json 展开后的 message 等）不受豁免。
  */
 export function stage2bRendererSafeAllowInstruction(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(stage2bRendererSafeAllowInstruction);
-  if (!value || typeof value !== "object") return value;
-  const result: Record<string, unknown> = {};
-  for (const [key, item] of Object.entries(value)) {
-    const lowered = key.toLowerCase();
-    if (lowered === "instruction" || !rendererSensitiveKeys.has(lowered)) result[key] = stage2bRendererSafeAllowInstruction(item);
-  }
-  return result;
+  return rendererSafe(value, { allowKeys: ["instruction"] });
 }
 
 function record(value: unknown, keys: readonly string[], name: string): Record<string, unknown> {
@@ -144,7 +128,7 @@ export function registerAiEditingAnalysisIpc(deps: AiEditingAnalysisIpcDependenc
   deps.handle("planning-patch:proposal-get", async (_event, proposalId) => parseTimelinePatchProposal(stage2bRendererSafe(await fetchSafe(`${API_PREFIX}/timeline-patch-proposals/${id(proposalId, "timeline_patch_proposal_id")}`))));
   deps.handle("planning-patch:proposal-apply", async (_event, input) => {
     const value = record(input, ["project_id", "proposal_id", "base_revision_id", "proposed_document_sha256"], "timeline patch proposal apply");
-    return parseTimelineState(stage2bRendererSafe(await fetchSafe(`${API_PREFIX}/projects/${id(value.project_id, "project_id")}/timeline-patch-proposals/${id(value.proposal_id, "timeline_patch_proposal_id")}/apply`, { method: "POST", body: JSON.stringify({ base_revision_id: id(value.base_revision_id, "base_revision_id"), proposed_document_sha256: sha256(value.proposed_document_sha256, "proposed_document_sha256") }) })));
+    return timelineStateForRenderer(await fetchSafe(`${API_PREFIX}/projects/${id(value.project_id, "project_id")}/timeline-patch-proposals/${id(value.proposal_id, "timeline_patch_proposal_id")}/apply`, { method: "POST", body: JSON.stringify({ base_revision_id: id(value.base_revision_id, "base_revision_id"), proposed_document_sha256: sha256(value.proposed_document_sha256, "proposed_document_sha256") }) }));
   });
   deps.handle("captions-provider:test-capability", async (_event, providerId) => {
     return stage2bRendererSafe(await fetchSafe(`${API_PREFIX}/providers/${id(providerId, "provider_config_id")}/captions-provider-capability-test`, { method: "POST" }));
@@ -164,7 +148,7 @@ export function registerAiEditingAnalysisIpc(deps: AiEditingAnalysisIpcDependenc
   });
   deps.handle("captions-provider:proposal-apply", async (_event, input) => {
     const value = record(input, ["project_id", "proposal_id", "base_revision_id", "proposed_document_sha256"], "captions provider proposal apply");
-    return parseTimelineState(stage2bRendererSafe(await fetchSafe(`${API_PREFIX}/projects/${id(value.project_id, "project_id")}/captions-provider-proposals/${id(value.proposal_id, "captions_provider_proposal_id")}/apply`, { method: "POST", body: JSON.stringify({ base_revision_id: id(value.base_revision_id, "base_revision_id"), proposed_document_sha256: sha256(value.proposed_document_sha256, "proposed_document_sha256") }) })));
+    return timelineStateForRenderer(await fetchSafe(`${API_PREFIX}/projects/${id(value.project_id, "project_id")}/captions-provider-proposals/${id(value.proposal_id, "captions_provider_proposal_id")}/apply`, { method: "POST", body: JSON.stringify({ base_revision_id: id(value.base_revision_id, "base_revision_id"), proposed_document_sha256: sha256(value.proposed_document_sha256, "proposed_document_sha256") }) }));
   });
   deps.handle("captions-provider:proposal-get", async (_event, input) => {
     const value = record(input, ["project_id", "proposal_id"], "captions provider proposal get");
@@ -445,9 +429,9 @@ export function registerAiEditingAnalysisIpc(deps: AiEditingAnalysisIpcDependenc
   });
   deps.handle("editing-grammar:proposal-apply", async (_event, input) => {
     const value = record(input, ["project_id", "proposal_id", "base_revision_id", "proposed_document_sha256"], "editing grammar proposal apply");
-    return parseTimelineState(stage2bRendererSafe(await fetchSafe(`${API_PREFIX}/projects/${id(value.project_id, "project_id")}/editing-grammar/proposals/${id(value.proposal_id, "proposal_id")}/apply`, {
+    return timelineStateForRenderer(await fetchSafe(`${API_PREFIX}/projects/${id(value.project_id, "project_id")}/editing-grammar/proposals/${id(value.proposal_id, "proposal_id")}/apply`, {
       method: "POST",
       body: JSON.stringify({ base_revision_id: id(value.base_revision_id, "base_revision_id"), proposed_document_sha256: sha256(value.proposed_document_sha256, "proposed_document_sha256") })
-    })));
+    }));
   });
 }

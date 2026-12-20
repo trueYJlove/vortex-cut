@@ -124,6 +124,7 @@ function makeContext(overrides: Partial<CommandRuntimeContext> = {}): CommandRun
     playheadStore,
     clipboardClips: [],
     setClipboardClips: vi.fn(),
+    restoreTimelineDraft: vi.fn(() => true),
     areClipboardAssetsInsertable: () => true,
     undoRedoInFlightRef: { current: false },
     acceptState: vi.fn(),
@@ -146,6 +147,11 @@ function makeContext(overrides: Partial<CommandRuntimeContext> = {}): CommandRun
       command: "export.create",
       data: { jobId: "job_exp_1", exportRecordId: "exp_1" },
     }),
+    createExportBatch: vi.fn().mockResolvedValue({
+      ok: true,
+      command: "export.createBatch",
+      data: { batch: { export_batch_id: "batch_1" }, jobs: [] },
+    }),
     openRenderPanel: vi.fn(),
     openAi: vi.fn().mockResolvedValue(undefined),
     openPatch: vi.fn().mockResolvedValue(undefined),
@@ -153,6 +159,7 @@ function makeContext(overrides: Partial<CommandRuntimeContext> = {}): CommandRun
     refreshProjects: vi.fn().mockResolvedValue(undefined),
     resetLayout: vi.fn(),
     openShortcuts: vi.fn(),
+    openTimelineLoudness: vi.fn(),
     openRevisionCompare: vi.fn().mockResolvedValue(undefined),
     openShotRequirements: vi.fn(),
     openGeneration: vi.fn(),
@@ -185,7 +192,27 @@ describe("Editor Command Layer", () => {
           timeline_revision_id: "rev_2" as never,
         },
       })),
+      saveTimelineDraft: vi.fn().mockResolvedValue(undefined),
+      deleteTimelineDraft: vi.fn().mockResolvedValue(undefined),
+      applyTimelinePatchProposal: vi.fn().mockResolvedValue(makeTimelineState()),
     };
+  });
+
+  it("全片统一响度只打开规划面板，需要当前项目的正式时间线", async () => {
+    const ctx = makeContext({ selectedClips: [] });
+    const dispatcher = createEditorCommandDispatcher(() => ctx);
+    expect(await dispatcher.dispatch("tools.loudness")).toEqual({
+      ok: true, command: "tools.loudness", data: { triggered: true },
+    });
+    expect(ctx.openTimelineLoudness).toHaveBeenCalledOnce();
+    expect(window.desktop.patchTimeline).not.toHaveBeenCalled();
+    ctx.working = { ...ctx.working! };
+    expect(dispatcher.disabledReason("tools.loudness")).toContain("草稿");
+    ctx.timeline = undefined;
+    expect((await dispatcher.dispatch("tools.loudness")).ok).toBe(false);
+    expect(ctx.openTimelineLoudness).toHaveBeenCalledOnce();
+    const empty = makeContext({ timeline: makeTimelineState({ clips: [] }) });
+    expect(createEditorCommandDispatcher(() => empty).disabledReason("tools.loudness")).toContain("片段");
   });
 
   it("exposes unique IDs, valid JSON schemas, and MCP tool descriptors", () => {
@@ -403,6 +430,34 @@ describe("Editor Command Layer", () => {
       command: "timeline.paste",
       data: { count: 1, atIndex: 1, revisionId: "rev_2" },
     });
+    expect(window.desktop.patchTimeline).toHaveBeenLastCalledWith(expect.objectContaining({
+      patch: expect.objectContaining({
+        operations: [expect.objectContaining({ op: "insert_asset_clip", layout: "fit" })],
+      }),
+    }));
+
+    const imageContext = makeContext({
+      clipboardClips: [{
+        asset_id: "asset_image" as TimelineClip["asset_id"],
+        asset_kind: "image",
+        duration_us: 2_500_000,
+        source_start_us: null,
+        source_end_us: null,
+        speed_milli: 1000,
+        reverse_playback: false,
+        layout: "blurred_background",
+      }],
+    });
+    await createEditorCommandDispatcher(() => imageContext).dispatch("timeline.paste", { timeUs: 0 });
+    expect(window.desktop.patchTimeline).toHaveBeenLastCalledWith(expect.objectContaining({
+      patch: expect.objectContaining({
+        operations: [expect.objectContaining({
+          op: "insert_asset_clip",
+          duration_us: 2_500_000,
+          layout: "blurred_background",
+        })],
+      }),
+    }));
 
     // empty clipboard paste disabled
     clipboard.length = 0;
@@ -419,6 +474,11 @@ describe("Editor Command Layer", () => {
     const linkedCutRes = await linkedDispatcher.dispatch("timeline.cut", {});
     expect(linkedCutRes.ok).toBe(false);
     if (!linkedCutRes.ok) expect(linkedCutRes.code).toBe("LINKED_CLIP_UNSUPPORTED");
+
+    const captionOnlyCtx = makeContext({ selectedClips: [], selectedCaption: makeCaption() });
+    const captionOnlyCut = await createEditorCommandDispatcher(() => captionOnlyCtx).dispatch("timeline.cut", {});
+    expect(captionOnlyCut.ok).toBe(false);
+    if (!captionOnlyCut.ok) expect(captionOnlyCut.code).not.toBe("CLIP_LOCKED");
 
     // standard delete + ripple delete
     const delRes = await dispatcher.dispatch<{ deletedCount: number; mode: string; revisionId?: string }>("timeline.delete", { mode: "standard" });
@@ -500,6 +560,30 @@ describe("Editor Command Layer", () => {
     expect(expRes.ok).toBe(true);
     expect(ctx.createExport).toHaveBeenCalledWith({ destinationGrantId: "grant_1", quality: "high" });
 
+    const batchRes = await dispatcher.dispatch("export.createBatch", {
+      timelineRevisionId: "rev_1",
+      directoryGrantId: "directory_1",
+      items: [{ renditionSnapshotId: "rendition_1", previewArtifactId: "preview_1", encoderMode: "software" }],
+    });
+    expect(batchRes.ok).toBe(true);
+    expect(ctx.createExportBatch).toHaveBeenCalledWith(expect.objectContaining({
+      timelineRevisionId: "rev_1",
+      directoryGrantId: "directory_1",
+    }));
+    for (const frameRate of [23.976, 48]) {
+      const invalidExport = await dispatcher.dispatch("export.create", { frameRate });
+      expect(invalidExport.ok).toBe(false);
+      if (!invalidExport.ok) expect(invalidExport.code).toBe("INVALID_PAYLOAD");
+    }
+
+    const invalidBatch = await dispatcher.dispatch("export.createBatch", {
+      timelineRevisionId: "rev_1",
+      directoryGrantId: "directory_1",
+      items: [{ renditionSnapshotId: "rendition_1", previewArtifactId: "preview_1", unexpected: true }],
+    });
+    expect(invalidBatch.ok).toBe(false);
+    if (!invalidBatch.ok) expect(invalidBatch.code).toBe("INVALID_PAYLOAD");
+
     const blockedCtx = makeContext({ renderDisabledReason: "空时间线不可导出" });
     const blockedDispatcher = createEditorCommandDispatcher(() => blockedCtx);
     const blockedExp = await blockedDispatcher.dispatch("export.create", {});
@@ -509,6 +593,55 @@ describe("Editor Command Layer", () => {
       code: "COMMAND_DISABLED",
       message: "空时间线不可导出",
     });
+
+    ctx.generatePreview = vi.fn().mockRejectedValueOnce(new Error("provider failure"));
+    const thrown = await dispatcher.dispatch("preview.generate", {});
+    expect(thrown.ok).toBe(false);
+    if (!thrown.ok) expect(thrown.code).toBe("EXECUTION_FAILED");
+  });
+
+  it("routes draft save, restore, discard, and AI proposal apply through commands", async () => {
+    const state = makeTimelineState({}, {
+      draft: {
+        project_id: "project_1" as never,
+        base_revision_id: "rev_1" as never,
+        document: makeTimelineState().current_revision.document,
+        updated_at: now,
+        conflict: false,
+      },
+    });
+    const ctx = makeContext({ timeline: state, working: state.draft!.document });
+    const dispatcher = createEditorCommandDispatcher(() => ctx);
+
+    const saved = await dispatcher.dispatch("timeline.saveDraft", {
+      baseRevisionId: "rev_1",
+      document: state.draft!.document,
+    });
+    expect(saved).toEqual({ ok: true, command: "timeline.saveDraft", data: { saved: true } });
+    expect(window.desktop.saveTimelineDraft).toHaveBeenCalledWith(expect.objectContaining({
+      project_id: "project_1",
+      draft: expect.objectContaining({ base_revision_id: "rev_1" }),
+    }));
+
+    const restored = await dispatcher.dispatch("timeline.restoreDraft", {});
+    expect(restored).toEqual({ ok: true, command: "timeline.restoreDraft", data: { restored: true } });
+    expect(ctx.restoreTimelineDraft).toHaveBeenCalledOnce();
+
+    const discarded = await dispatcher.dispatch("timeline.discardDraft", {});
+    expect(discarded).toEqual({ ok: true, command: "timeline.discardDraft", data: { discarded: true } });
+    expect(window.desktop.deleteTimelineDraft).toHaveBeenCalledWith("project_1");
+    expect(ctx.clearPendingDraft).toHaveBeenCalled();
+
+    const applied = await dispatcher.dispatch("timeline.applyProposal", {
+      proposalId: "proposal_1",
+      baseRevisionId: "rev_1",
+      proposedDocumentSha256: "a".repeat(64),
+    });
+    expect(applied.ok).toBe(true);
+    expect(window.desktop.applyTimelinePatchProposal).toHaveBeenCalledWith(expect.objectContaining({
+      proposal_id: "proposal_1",
+      base_revision_id: "rev_1",
+    }));
   });
 
   it("allows explicit clipIds/timeUs/captionId payloads when UI selection is empty while preserving UI disabledReason", async () => {
@@ -606,6 +739,7 @@ describe("Editor Command Layer", () => {
       clipboardClips: [{
         asset_id: clip.asset_id,
         asset_kind: "video",
+        duration_us: 6_000_000,
         source_start_us: 0,
         source_end_us: 6_000_000,
         speed_milli: 1000,

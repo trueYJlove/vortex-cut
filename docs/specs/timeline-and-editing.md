@@ -133,6 +133,8 @@ A1  音频轨（audio）                   ┘
 
 ### 5.2 W1.1 剪辑语法层骨架（`editing_grammar`）
 
+工具菜单和命令面板通过 `tools.loudness` 打开全片响度预设。仅允许具有音频或视频片段的正式版本。规划器 `unify_loudness` 以 −16 LUFS 为目标，省略 `clip_ids` 以覆盖全片。预览列出各片段目标增益，空操作禁止生成提案。只有显式采纳且基线匹配时才能写入新版本。
+
 - `services/core/src/aivs_core/editing_grammar/`：
   - `protocol.py`：纯函数 `Planner` 协议 `plan(document, params, context) -> PlanResult`。
   - `registry.py`：统一规划器注册表与工具描述目录（`GET .../editing-grammar/planners`）。
@@ -166,6 +168,10 @@ A1  音频轨（audio）                   ┘
 ---
 
 ## 6. 媒体替换、统一时长上下界与未知边界（P235-R1 / R2）
+
+画布与交互叠层共享素材落区，按画布坐标计算落点。跨子元素保留预览，暂时离开落区只隐藏预览，重新进入时按指针位置重算。放下、取消或拖动结束时清除本次拖动的素材 ID 快照。
+
+`dragover` 阶段只检查类型和元数据。内部素材载荷受保护或为空时，可使用本次拖动的 ID 快照。无关文本和非法载荷不得回退到快照。系统文件按文件元数据预览，放下时同步捕获文件对象，替换须经确认。
 
 - **统一微秒时长边界（`100ms` – `Number.MAX_SAFE_INTEGER` µs）**：Core、`packages/contracts`（`isTimelineClip`、`insert_asset_clip`、`trim_clip`、`set_clip_source_window`、`set_image_duration`）与 Desktop `PropertyPanels.tsx` 统一采用 `100ms`（`100_000` µs）下限与 `Number.MAX_SAFE_INTEGER`（`9_007_199_254_740_991` µs）整数安全上限；移除图片与 Clip 原 `30s` 上限限制（注：`shot_requirement` 分镜拼装专用契约仍保留其独立 30s 业务约束）。
 - **无音轨视频替换音频目标（`replace_clip_source`）**：音频轨接收 `audio` 或任意 `video` 素材（不要求存在源音轨）；无音轨视频仍保留音频 Clip 语义（`asset_kind="audio"`、`audio.enabled=true`，允许 `set_audio` 调节增益/淡变与 `trim_clip` / `set_speed` / `undo`），`RenderPlanCompiler` 与终态校验器放行，`FFmpeg` 直接跳过无效 `-i` 并以 `anullsrc` 产出等长静音；Desktop `TimelineCanvas` 对 `has_audio === false` 跳过波形请求并显示空带，`PreviewSession` 跳过音频 Rig 创建及 PCM 分块流式请求（详见 [`preview-and-rendering.md`](preview-and-rendering.md#43-流需求隔离与-audio-only-零视觉解码护栏p235-r2)）。

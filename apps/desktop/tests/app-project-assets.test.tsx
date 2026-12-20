@@ -79,7 +79,7 @@ describe("Stage 1A/1B 项目与素材生命周期", () => {
     await expectSwitcherName("演示项目");
     const freshProjectCalls = vi.mocked(freshApi.listProjects).mock.calls.length;
     resolveRuntime(); await act(async () => { await Promise.resolve(); });
-    await waitFor(() => expect(vi.mocked(freshApi.listProjects).mock.calls.length).toBe(freshProjectCalls));
+    expect(vi.mocked(freshApi.listProjects).mock.calls.length).toBe(freshProjectCalls);
     expect(staleApi.listProjects).toHaveBeenCalledTimes(1);
   });
 

@@ -19,8 +19,8 @@ import { arrayFrameSource, windowPrefetchStarts, type FrameSource } from "./fram
  *   命令列表**（fill=模糊垫底 / draw / captions）——worker 无时间轴语义；
  * - seek（暂停态）仍走并行解码后合成，同样经环形/影子槽位 ack，并同步链游标。 */
 import type { CompositorWorkerClient } from "./compositor-worker.js";
-import type { DrawCommand, FrameResidency } from "./compositor-worker.worker.js";
-import { inputNeedsAudio, inputNeedsVideo, inputNeedsVisual, type Ir, type IrContent, type IrFrame, type IrLayer, type IrOverlay } from "./ir.js";
+import type { FrameResidency } from "./compositor-worker.worker.js";
+import { inputNeedsAudio, inputNeedsVideo, inputNeedsVisual, type Ir, type IrContent, type IrFrame } from "./ir.js";
 import type { PreviewSourceResolver } from "./source-resolver.js";
 import type { PreviewSourceDescription } from "@aivideo/contracts";
 import { PREVIEW_IR_V2_MAX_WINDOW_FRAMES, PCM_CHUNK_SAMPLE_RATE } from "@aivideo/contracts";
@@ -31,13 +31,18 @@ import type { DecodeResidencyInfo } from "./decode-worker.js";
 import type { DecodedFrame, MediaDecoder, MediaDecoderFactory, MediaDecoderFactoryInput } from "./media-decoder.js";
 import { MediaDecoderFactoryImpl, probeDecodeCapability } from "./decode-capability.js";
 import { VARISPEED_WORKLET_NAME, createVarispeedWorkletUrl } from "./varispeed-worklet.js";
-import { planGainAutomation, resolveAudioFade, type AudioFadeSpan } from "./audio-fade.js";
 import { mediaRateIsPlayable } from "./media-rate.js";
+import { PipGeometryStore } from "./pip-geometry-store.js";
+import { BufferingMonitor } from "./buffering-monitor.js";
+import { PlaybackClock, clampPlayRate, playAudioTargetUs, playTickTarget } from "./playback-clock.js";
+export { clampPlayRate, playAudioTargetUs, playTickTarget };
+import { AudioPlaybackController, makeAudioRig } from "./audio-playback-controller.js";
+import { buildComposeCommands } from "./compose-command-builder.js";
+import { DecodePipelineManager, mainNeeds, overlayNeeds } from "./decode-pipeline-manager.js";
+import type { InputRig } from "./decode-pipeline-manager.js";
+import type { AudioRig, SegmentAudioConfig } from "./audio-playback-controller.js";
+export type { SegmentAudioConfig } from "./audio-playback-controller.js";
 
-/** 片段音频配置（编辑态：App 从时间线文档透传）。
- *  fadeInUs/fadeOutUs = 段内淡入/淡出时长（微秒，可选；0/缺省 = 不淡）——
- *  与导出侧 afade 同口径，语义见 audio-fade.ts。 */
-export interface SegmentAudioConfig { enabled: boolean; gainDb: number; fadeInUs?: number; fadeOutUs?: number }
 
 /** 判断合成器采样时是否需交换 UV 轴（P206/P212：原片 display_* 与 coded 宽高互换时交换；代理已烘焙方向，无需交换）。 */
 export function needsTextureAxisSwap(
@@ -52,39 +57,6 @@ export function needsTextureAxisSwap(
     && geom.width !== geom.height;
 }
 
-/** 片段音频装备：worklet = 变速不变调（OLA 时域拉伸，M3-2.2 验收"声音变了"
- *  对齐项——交互预览 HTMLMediaElement preservesPitch 默认 true，合成预览
- *  playbackRate 直调变调）；legacy = playbackRate 直调（AudioWorklet 不可用
- *  时的回退，变调）。两路径共用 startedAt/startOffset/speed 位置模型：
- *  position = startOffset + 墙钟增量×speed（worklet 输出域消耗速率相同）。
- *  speed = 段速 × 全局播放倍速（effectiveRigSpeed）——音源域消耗速率；
- *  时间轴域的推进由 tick 目标承担（playAudioTargetUs 已按 playRate 缩放）。 */
-interface AudioRig {
-  /** 解码完成的整段音频（worklet 路径 transfer 后置 null 释放主线程内存）。 */
-  buffer: AudioBuffer | null;
-  /** 懒创建的变速不变调节点（buffer 所有权随后迁入音频线程；失败回退 legacy）。 */
-  worklet: AudioWorkletNode | null;
-  /** 音频对 worklet 就绪（workletBuffer 或 !workletFailed&&buffer = 可出声）。 */
-  workletBuffer: boolean;
-  /** worklet 路径播放中（stopAudioSource 按此分支）。 */
-  workletActive: boolean;
-  /** worklet 节点创建/传输失败 → 本会话内该片段固定 legacy。 */
-  workletFailed: boolean;
-  source: AudioBufferSourceNode | null;
-  gain: GainNode | null;
-  startedAt: number;
-  startOffset: number;
-  speed: number;
-  /** B15 流式模式：长素材走分块 PCM（rig 的 worklet 配置为 stream）。 */
-  streaming: boolean;
-  /** 流式已 configure 的世代（seek 递增；喂块按世代隔离）。 */
-  streamGeneration: number;
-  /** 流式已喂入 worklet 的块（start_sample 集合，避免重复 append）。 */
-  streamFed: Set<number>;
-  /** 已调度的淡变/增益标识（配置不变则不重排 GainNode 自动化，免得每 tick
-   *  cancel+重排；见 scheduleAudioGain）。 */
-  gateKey: string;
-}
 
 /** **30fps 实时预算 = 33.3ms/帧**（1000/30）。来源：合成预览按 30fps 播放，
  *  一帧的时间只够分给解码这么多——超过它，这一帧就赶不上播放时钟（掉帧/卡顿）。
@@ -182,76 +154,10 @@ export interface PreviewSessionMetrics {
   fit_scale: number;
 }
 
-interface RingSlot { srcN: number }
 
-interface InputRig {
-  kind: "video" | "image";
-  /** H1/H3：MediaDecoder（webcodecs=DecodeWorker 包装；ffmpeg=decodeFrames 回调）。 */
-  worker: MediaDecoder | null;
-  /** 超时后降级重试：preferBackend=ffmpeg 的创建参数快照。 */
-  decoderRetry?: { ticket: string; codec?: string; width: number; height: number; cacheCapBytes: number; refreshTicket: () => Promise<string>; decodeFrames?: MediaDecoderFactoryInput["decodeFrames"] };
-  /** 连续超时类失败计数（成功解码清零；≥2 才降级 FFmpeg——见 maybeFallBackToFfmpeg）。 */
-  timeoutStrikes?: number;
-  /** 当前是否落在 FFmpeg 降级路径（用于按冷却期**回退到 WebCodecs 快路径**，
-   *  避免一次瞬时抖把整个输入永久钉死在 ~180ms/帧的 IPC 软解上）。 */
-  preferFfmpeg?: boolean;
-  /** 是否因硬件/能力确定性原因锁定在 FFmpeg（首建即选 ffmpeg 或运行时 DECODE_FRAME_FORMAT_NULL），
-   *  锁定后禁止经 FFMPEG_RETRY_COOLDOWN_MS 冷却回切到 WebCodecs。 */
-  ffmpegLocked?: boolean;
-  /** 进入 FFmpeg 路径的时刻（冷却期计时起点）。 */
-  ffmpegSince?: number;
-  /** 播放/seek 共用的环形簿记：槽位按 ringSeq 轮转，srcN=-1 表示空。 */
-  ring: Array<RingSlot | null>;
-  ringSeq: number;
-  /** 顺序解码链游标：已向 worker 请求的最大 src_n（seek 上传后同步）。
-   *  仅作诊断与「是否已冷启过」判定；请求选择不再依赖它（见 pump）。 */
-  fed: number;
-  /** 在途链请求：src_n → 入队时的 chainGeneration。**必须按 src_n 记账而不是
-   *  只计数**：同一输入在同素材多片段场景下会被反复要求同一批展示需求，只有
-   *  计数时无法判断「这一帧已经在途」，于是对同一 src_n 重复入队（L12 实锤：
-   *  单帧最多被请求 37 次），把 worker 串行队列堵满、拖慢真正需要的帧。
-   *  带世代是为了让**被 seek/重建作废**的旧任务收尾时不会误删同 src_n 的新
-   *  在途标记（否则会重新引入一次重复请求）。 */
-  inFlight: Map<number, number>;
-  /** 转场共享输入第二帧槽位（影子槽，ack 后置值）。 */
-  shadowUploaded: number;
-  /** 影子槽在途请求 src_n。 */
-  shadowInFlight: number | null;
-  /** 同一输入的上传串行尾（ack 顺序保证槽位标记不被乱序覆盖）。 */
-  uploadTail: Promise<void>;
-  /** 剪辑跳转/解码器重建世代；使旧片段的在途任务失效。 */
-  chainGeneration: number;
-  decoderRecreate?: Promise<void>;
-}
 
-/** 主轨（段或转场左右）所需的 (输入, 源帧, 是否影子槽)。 */
-function mainNeeds(frame: IrFrame): Array<[string, number, boolean]> {
-  // P231：layers 优先（全段盒子，含首段）；缺省回退 main 链（旧 IR）。
-  if (frame.layers !== undefined) {
-    return frame.layers.map(layer => [layer.input_id, layer.src_n, false] as [string, number, boolean]);
-  }
-  const main = frame.main;
-  if (main.kind === "segment") return [[main.input_id, main.src_n, false]];
-  if (main.kind !== "transition") return []; // black
-  const shared = main.left.input_id === main.right.input_id;
-  return [
-    [main.left.input_id, main.left.src_n, shared],
-    [main.right.input_id, main.right.src_n, false],
-  ];
-}
 
-/** overlay 所需的 (输入, 源帧)。 */
-function overlayNeeds(frame: IrFrame): Array<[string, number]> {
-  // P231：layers 优先（全段盒子）；缺省回退 overlays 兼容层（旧 IR）。
-  if (frame.layers !== undefined) {
-    return frame.layers.map(layer => [layer.input_id, layer.src_n] as [string, number]);
-  }
-  return frame.overlays.map(overlay => [overlay.input_id, overlay.src_n] as [string, number]);
-}
 
-function shiftedRect(rect: IrContent, shift: { dx: number; dy: number }): IrContent {
-  return { x: rect.x + shift.dx, y: rect.y + shift.dy, w: rect.w, h: rect.h };
-}
 
 /** 分位数（最近秩，**不复制不改写入参**）。与 metrics() 内的同名计算同口径：
  *  取 floor(q * n) 处的样本。按需代理判定与指标条必须用同一个 p95 定义，
@@ -262,37 +168,9 @@ function percentile(sortedOrNot: readonly number[], q: number): number {
   return sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))]!;
 }
 
-/** A02：音频 rig 工厂（create 与 syncAudio 入段共用同一形状）。 */
-function makeAudioRig(speed: number): AudioRig {
-  return {
-    buffer: null, worklet: null, workletBuffer: false, workletActive: false,
-    workletFailed: false, source: null, gain: null, startedAt: 0, startOffset: 0, speed,
-    streaming: false, streamGeneration: 0, streamFed: new Set<number>(), gateKey: "",
-  };
-}
 
-/** 全局播放倍速单独限制在 [0.25, 4]；片段段速遵循 OpenFilm 的 [0.1, 100]。
- *  非数值归 1（常速）——倍速控件可能传 undefined/NaN 强转值，兜底不许炸时钟。 */
-export function clampPlayRate(rate: number): number {
-  if (!Number.isFinite(rate)) return 1;
-  return Math.min(4, Math.max(0.25, rate));
-}
 
-/** 播放 tick 的墙钟目标帧（纯函数）：anchorFrame 起按 fps × playRate 帧/秒推进。
- *  playRate = 1 时与旧式 `Math.floor(anchorFrame + wallDelta / (1000 / fps))`
- *  逐位同式（fps × 1 精确等于 fps，除法无浮点扰动——常速零漂移红线）。 */
-export function playTickTarget(anchorFrame: number, wallDeltaMs: number, fps: number, playRate: number): number {
-  const frameDur = 1000 / (fps * playRate);
-  return Math.floor(anchorFrame + wallDeltaMs / frameDur);
-}
 
-/** 播放 tick 的音频墙钟目标 µs（纯函数）：视频锚点换算 µs + 墙钟增量 × playRate。
- *  音频图跟随同一份缩放时钟；段速仍由音源自身消耗（effectiveRigSpeed），
- *  expected = 段速 ×（缩放时间轴经过量）——两侧对墙钟的推进速率恒一致。
- *  playRate = 1 时与旧式逐位同式（×1 精确）。 */
-export function playAudioTargetUs(anchorFrame: number, wallDeltaMs: number, fps: number, playRate: number): number {
-  return Math.round(anchorFrame * (1e6 / fps) + wallDeltaMs * playRate * 1000);
-}
 
 /** B15 流式阈值：素材时长 ≥30 秒走分块 PCM（A02 整段模式保留为小素材
  *  回退——计划"30 秒且预计 PCM ≤32MiB"；48k 双声道 30 秒 ≈ 11MiB 在限内）。 */
@@ -308,6 +186,8 @@ export function assertHardwareRenderer(adapter: string): { hardware: boolean; so
 
 export class PreviewSession {
   private container: HTMLElement | null = null;
+  private pipGeometry!: PipGeometryStore;
+  private buffering!: BufferingMonitor;
   /** P203：显示环境是否支持 HDR（构造时求值一次——显示器能力在会话内不变）。
    *  `matchMedia` 在非浏览器环境（单测 jsdom）可能缺失，故做存在性保护并默认 false
    *  （保守：宁可当「不支持」提示用户，也不要假装支持后静默堵死）。 */
@@ -321,19 +201,25 @@ export class PreviewSession {
   })();
   private canvasEl: HTMLCanvasElement | null = null;
   private compositor: CompositorWorkerClient | null = null;
-  private readonly rigs = new Map<string, InputRig>();
+  private readonly decodePipeline = new DecodePipelineManager();
+  private get rigs(): Map<string, InputRig> { return this.decodePipeline.rigs; }
   /** Input usage is per input_id because one asset can be used as both picture and sound. */
   private readonly decodeUsageByInput = new Map<string, MutableInputDecodeUsageCounters>();
   private rafId = 0;
+  private playbackTimer: ReturnType<typeof setTimeout> | null = null;
   private playing = false;
+  private readonly playbackClock = new PlaybackClock();
   /** B13-R：上次驻留取样墙钟（1Hz 限流）。 */
   private lastResidencySampleAt = 0;
   /** 全局播放倍速（倍速菜单驱动，clampPlayRate 夹取 0.25–4，1 = 常速）。只能经
    *  setPlayRate 改：播放态先把时钟锚定回「当前帧 × 当前墙钟」再换率（已播时间
    *  不被新速率重算）；暂停态仅存储，下次 play() 的锚点直接按新速率推进。 */
-  private playRate = 1;
-  private anchorWall = 0;
-  private anchorFrame = 0;
+  private get playRate(): number { return this.playbackClock.playRate; }
+  private set playRate(rate: number) { this.playbackClock.setStoredRate(rate); }
+  private get anchorFrame(): number { return this.playbackClock.frameAnchor; }
+  private set anchorFrame(frame: number) { this.playbackClock.setFrameAnchor(frame); }
+  private get anchorWall(): number { return this.playbackClock.wallAnchor; }
+  private set anchorWall(wall: number) { this.playbackClock.setWallAnchor(wall); }
   private currentFrame = 0;
   private latestTarget = 0;
   /** 拖拽快速档上一次目标帧（Win3 方向判定用；非拖拽态无语义）。 */
@@ -434,42 +320,12 @@ export class PreviewSession {
   /** 音频漂移硬校正阈值（秒）：WebAudio 自身不漂，只有时钟重锚才触达。 */
   private static readonly AUDIO_REANCHOR_S = 0.08;
   /** 播放中改增益/淡变的过渡时长：足够听不出台阶，又短到滑块拖动像"实时"。 */
-  private static readonly AUDIO_GAIN_SETTLE_S = 0.02;
   /** A02 音频预热窗口（微秒）：播放态预取未来 2s 内入窗段；暂停态为 0。 */
   private static readonly AUDIO_WARMUP_US = 2_000_000;
   /** 自然播放到片尾时回调（UI 复位播放按钮；会话已内部 pause）。 */
   onEnded: (() => void) | null = null;
-  /** P196：缓冲状态通道（**边沿触发**）——目标帧持续未就绪超过
-   *  BUFFERING_NOTICE_MS 才回调一次 true，恢复时立即回调一次 false。
-   *  判定挂在既有 compose/seek 路径上，不新增轮询；未订阅（null）的会话
-   *  行为与引入前逐字节一致：全路径 `?.` 调用，本字段不参与任何分支。 */
+  /** P196：缓冲状态通道（边沿触发），由 BufferingMonitor 控制延迟与回调。 */
   onBuffering: ((buffering: boolean) => void) | null = null;
-  /** 缓冲提示延迟（用户裁决 2026-10-24）：一次快速 seek 的取窗 ~50ms、
-   *  拖动/连点风暴里缺帧成串出现——立即提示会让指示条持续闪烁（比没有更差）。
-   *  只有连续缺帧超过该时长才算"用户真的在等画面"。 */
-  private static readonly BUFFERING_NOTICE_MS = 300;
-  /** 延迟计时中的 timer（null = 未在计时）；恢复/销毁都必须清掉。 */
-  private bufferingTimer: ReturnType<typeof setTimeout> | null = null;
-  /** true = 已向订阅方报告过"缓冲中"（恢复时必须补一次 false，且不重复报）。 */
-  private bufferingShown = false;
-  /** 本次卡顿的判定帧（-1 = 无）。恢复只认**这一帧**的窗口是否到位：
-   *  各路径送来的 target 会前后抖动（tick 目标、seek 索引、重锚回跳），拿
-   *  "最近一次传入的 target" 判定会出现"3xx 窗内的旧帧就绪 → 误报恢复 →
-   *  计时重来"，300ms 永远攒不满。锁定帧号后判定单调，语义也更直白：
-   *  画面要动的下一帧到了，卡顿才算结束。 */
-  private bufferingFrame = -1;
-  /** P196：暂停态上传兜底采样的周期。300ms 门槛只可能被"上一次采样到门槛
-   *  到点"之间这段空白推迟，故周期取门槛的 2/5（提示落在 300~420ms 之间）；
-   *  再密就只是给每一笔上传多付采样开销，并不会让用户更早看到提示。 */
-  private static readonly UPLOAD_SAMPLE_MS = 120;
-  /** 兜底采样 timer（null = 未运行）。只在有在途上传时存在：见
-   *  startBufferingSampleTimer 的收摊条件。 */
-  private bufferingSampleTimer: ReturnType<typeof setInterval> | null = null;
-  /** 在途上传笔数（**全部调用方**：pump、链预热、剧本 seek 直发、影子槽）。
-   *  必须自己记账而不能只看 rig.inFlight：seekToFrame 的直发上传**不经过**
-   *  pump 的在途登记，只看那张表会把 seek 起的一笔上传误判成"无在途"，
-   *  timer 在第一次采样后立刻收摊——正是"暂停态卡死永远无声"的原形态。 */
-  private uploadDepth = 0;
 
   /** 视口适配（等比 contain）：IR 画布 → 后备缓冲（会话侧权威，resize 下发 worker）。 */
   private fitX = 0;
@@ -557,6 +413,15 @@ export class PreviewSession {
     // C20 第二阶段：frames 可由调用方注入（v2 窗口帧源）；缺省 = v1 全量数组
     this.frames = frames ?? arrayFrameSource(ir);
     this.externalFrames = frames !== undefined;
+    this.pipGeometry = new PipGeometryStore(() => this.ir, () => this.frames, () => this.recomposeSoon());
+    this.buffering = new BufferingMonitor({
+      isDisposed: () => this.disposed,
+      getHandler: () => this.onBuffering,
+      getFrameCount: () => this.frames.frameCount,
+      getLatestTarget: () => this.latestTarget,
+      targetIsBuffering: target => this.targetBuffering(target),
+      hasExternalUploadInFlight: () => [...this.rigs.values()].some(rig => rig.inFlight.size > 0 || rig.shadowInFlight !== null),
+    });
   }
 
   /** DEFECT-4K60-SESSION-HANG：装配总期限。15s 握手只覆盖 worker init→ready
@@ -694,6 +559,7 @@ export class PreviewSession {
       captionOverrideStyles: ir.caption_override_styles ?? {},
       forceCopyTo: session.forceCopyTo,
     }, signal);
+    session.canvasEl = client.canvas;
     if (session.disposed || signal?.aborted) { client.terminate(); throwIfAborted(signal); throw new Error("session disposed"); }
     session.compositor = client;
     client.perfSession = session.perfId;
@@ -730,10 +596,13 @@ export class PreviewSession {
         if (session.disposed) { bitmap.close(); throw new DOMException("Session disposed", "AbortError"); }
         client.uploadImage(input.input_id, bitmap);
       } else {
-        // B12：媒体票据续票回调（5min TTL 到期时 Range 源受控刷新——
-        // refreshAsset 重发同资产新票据；失败由会话错误路径处理）。
+        // Range 续票保持解码源不变。refreshAsset 会重扫整份文件并更新素材状态。
         const refreshTicket = (assetId: string) => async (): Promise<string> => {
-          const refreshed = await window.desktop.refreshAsset(assetId);
+          if (videoSource?.description.mode === "proxy") {
+            if (!sourceResolver) throw new Error("proxy resolver unavailable");
+            return sourceResolver.renewProxy(assetId, videoSource.description);
+          }
+          const refreshed = await window.desktop.assetMediaTicket(assetId);
           if (!refreshed?.media_url) throw new Error("ticket refresh failed");
           return refreshed.media_url;
         };
@@ -866,7 +735,7 @@ export class PreviewSession {
     // B13：输入池注册（视频输入；后续 tick 驱动活跃/idle/压力降级）
     session.poolTier = resourceTier ?? null;
     session.poolRegister(ir);
-    session.rebuildPipOverlayIndex(); // A04：手势路径免全帧扫描
+    session.pipGeometry.rebuild(); // A04：手势路径免全帧扫描
     // B13-R R3：解码驻留平台预警（经验律预测，超档位预算一次性提示；
     // 见 resource-budget.predictResidencyBytes——不阻断，仅告知量级预期）。
     if (resourceTier) {
@@ -890,6 +759,22 @@ export class PreviewSession {
   }
 
   private readonly contextLostResolvers: Array<() => void> = [];
+
+  /** 订阅 GPU 上下文丢失。回调只表示真实丢失；dispose 会移除未触发的订阅。 */
+  subscribeContextLost(listener: () => void): () => void {
+    let subscribed = true;
+    const resolver = () => {
+      if (subscribed) listener();
+      subscribed = false;
+    };
+    this.contextLostResolvers.push(resolver);
+    return () => {
+      if (!subscribed) return;
+      subscribed = false;
+      const index = this.contextLostResolvers.indexOf(resolver);
+      if (index >= 0) this.contextLostResolvers.splice(index, 1);
+    };
+  }
 
   /** 字幕字体（transfer 到 worker 的 FontFaceSet；worker 侧字体就绪后强制重绘字幕层）。
    *  多字体：fonts 数组逐个注册（family 名 = 真实族名，与 ASS \fn / Canvas 取名
@@ -932,13 +817,7 @@ export class PreviewSession {
    *  速率推进。同率调用是无操作（不重锚：重锚会清 lastAdvanceWall 并重排音频
    *  自动化，常速下菜单每秒重复一次调用就会引入抖动）。 */
   setPlayRate(rate: number): void {
-    const next = clampPlayRate(rate);
-    if (next === this.playRate) return;
-    if (this.playing) {
-      this.anchorFrame = this.currentFrame;
-      this.anchorWall = performance.now();
-    }
-    this.playRate = next;
+    if (!this.playbackClock.setRate(rate, this.playing, this.currentFrame, performance.now())) return;
     this.reapplyAudioRigSpeeds();
   }
 
@@ -980,13 +859,7 @@ export class PreviewSession {
 
   /** 当前帧画中画几何（IR 画布坐标）——合成画布手势层消费。 */
   pipBoxes(): Array<{ clipId: string; x: number; y: number; w: number; h: number }> {
-    const frame = this.frames.getFrame(Math.min(this.currentFrame, this.frames.frameCount - 1));
-    if (!frame) return [];
-    // P231：layers 优先（全段盒子）；缺省回退 overlays 兼容层。
-    if (frame.layers !== undefined) {
-      return frame.layers.map(layer => ({ clipId: layer.clip_id, x: layer.box.x, y: layer.box.y, w: layer.box.w, h: layer.box.h }));
-    }
-    return frame.overlays.map(overlay => ({ clipId: overlay.clip_id, ...overlay.box }));
+    return this.pipGeometry.boxes(this.currentFrame);
   }
 
   /** IR 画布坐标 → 合成画布 CSS 坐标的映射（contain + 后备缓冲换算）。 */
@@ -1022,10 +895,17 @@ export class PreviewSession {
     this.externalFrames = nextFrames !== undefined;
     // B13：换表输入集合不变（sig 已校验）——池注册保持；时间窗重置活跃
     this.inputLastActive.forEach((_at, inputId) => this.inputLastActive.set(inputId, performance.now()));
+    const oldAudioCacheBindingGeneration = this.audioCacheBindingGeneration;
     this.audioCacheBindingGeneration += 1;
     for (const [clipId, rig] of [...this.audioRigs]) {
       const next = nextIr.segments.find(segment => segment.clip_id === clipId);
       if (!next) { // clip 已删除：停声、断开、清理 rig
+        const previous = oldSegs.get(clipId);
+        const input = previous && nextIr.inputs.find(item => item.input_id === previous.input_id);
+        if (input && this.audioCtx) {
+          const key = `${input.asset_id}|${oldAudioCacheBindingGeneration}|${this.audioCtx.sampleRate}`;
+          this.audioCache?.release(key, clipId);
+        }
         this.stopAudioSource(rig);
         try { rig.worklet?.disconnect(); } catch { /* 已断开 */ }
         this.audioRigs.delete(clipId);
@@ -1048,7 +928,7 @@ export class PreviewSession {
       }
     }
     this.resetChains();
-    this.rebuildPipOverlayIndex(); // A04：换表后原子重建索引（不保留旧帧引用）
+    this.pipGeometry.rebuild(); // A04：换表后原子重建索引（不保留旧帧引用）
     // GAP-RATIO-SWAP：换比例（如 1:1 → 16:9）时 canvas 尺寸随 IR 变化，而
     // backing/fit 仍是旧画布的适配系数（ResizeObserver 只看容器 CSS 尺寸，
     // 比例切换时容器尺寸不变 → 无人重算）→ 画面按旧系数拉伸。canvas 变更
@@ -1063,99 +943,34 @@ export class PreviewSession {
     return true;
   }
 
-  /** A04 clipId→overlay 引用表（create/replaceIr 后重建；手势路径免全帧扫描）。
-   *  一次遍历 O(总 overlay)；手势期每 move 只遍历该 clip 的 overlay 列表。
-   *  v2 窗口帧源下"总 overlay"以已就绪帧为准（全帧表不在 Renderer）——
-   *  ensureRange 装配新窗口后由 markFramesAvailable 增量并入。 */
-  /** P231：layers 与 overlays 需按各自原始对象引用索引，拖拽补丁才生效。 */
-  private pipOverlayIndex: Map<string, Array<IrOverlay | IrLayer>> = new Map();
-  /** pip 索引已覆盖的最大帧号（v2 增量构建游标；v1 全量后与 frameCount-1 相等）。 */
-  private pipIndexCoveredUpTo = -1;
   /** v2 外部帧源标记（replaceIr 时决定帧源重建责任方）。 */
   private externalFrames = false;
-
-  private rebuildPipOverlayIndex(): void {
-    const index = new Map<string, Array<IrOverlay | IrLayer>>();
-    for (let n = 0; n < this.frames.frameCount; n++) {
-      const frame = this.frames.getFrame(n);
-      if (!frame) continue;
-      // P231：直接保留 frame.layers 原始对象引用；setPipGeometry 改的就是
-      // compose() 读取的同一对象，拖拽画面当场跟随（副本会让画面停在旧位置）。
-      const entries: Array<IrOverlay | IrLayer> = (frame.layers !== undefined)
-        ? frame.layers
-        : frame.overlays;
-      for (const overlay of entries) {
-        let list = index.get(overlay.clip_id);
-        if (!list) { list = []; index.set(overlay.clip_id, list); }
-        list.push(overlay);
-      }
-    }
-    this.pipOverlayIndex = index;
-    // v2 窗口帧源：只覆盖当前已就绪帧（游标 = 最后一个连续可取帧）；
-    // v1 全量：覆盖整表。两种模式共用"游标后增量并入"语义。
-    let covered = -1;
-    while (covered + 1 < this.frames.frameCount && this.frames.getFrame(covered + 1)) covered += 1;
-    this.pipIndexCoveredUpTo = covered;
-  }
-
-  /** C20 v2：窗口装配完成后增量并入 pip 索引（只扫新就绪帧区间，免全帧重扫）。 */
-  private extendPipOverlayIndex(fromFrame: number, toFrameExclusive: number): void {
-    if (!this.externalFrames && toFrameExclusive - 1 <= this.pipIndexCoveredUpTo) return;
-    for (let n = Math.max(this.pipIndexCoveredUpTo + 1, fromFrame); n < toFrameExclusive; n++) {
-      const frame = this.frames.getFrame(n);
-      if (!frame) continue;
-      // P231：与 rebuild 同口径——layers 原对象引用，空数组仍视为 v6。
-      const entries: Array<IrOverlay | IrLayer> = (frame.layers !== undefined)
-        ? frame.layers
-        : frame.overlays;
-      for (const overlay of entries) {
-        let list = this.pipOverlayIndex.get(overlay.clip_id);
-        if (!list) { list = []; this.pipOverlayIndex.set(overlay.clip_id, list); }
-        list.push(overlay);
-      }
-      this.pipIndexCoveredUpTo = Math.max(this.pipIndexCoveredUpTo, n);
-    }
-  }
 
   /** 画中画中心点就地补丁：直改 IR 帧几何并重呈现（免会话重建，拖拽实时跟随）。
    *  静态 transform 作用于片段全区间——范围内所有含该 overlay 的帧一并更新。 */
   setPipCenter(clipId: string, x: number, y: number): void {
-    const overlay = this.pipOverlayIndex.get(clipId)?.[0];
-    if (!overlay) return;
-    const w = this.ir.canvas.width;
-    const h = this.ir.canvas.height;
-    this.setPipBox(clipId, x * w, y * h, overlay.box.w, overlay.box.h);
+    this.pipGeometry.setCenter(clipId, x, y);
   }
 
   /** 画中画几何就地补丁（缩放手势）：中心点 + 尺寸均为画布像素，作用于片段
    *  全区间帧。move 手势可复用（仅改中心、尺寸取当前值）。 */
   setPipBox(clipId: string, cx: number, cy: number, w: number, h: number): void {
-    for (const overlay of this.pipOverlayIndex.get(clipId) ?? []) {
-      overlay.box = { x: cx - w / 2, y: cy - h / 2, w, h };
-    }
-    this.recomposeSoon();
+    this.pipGeometry.setBox(clipId, cx, cy, w, h);
   }
 
   /** 画中画旋转就地补丁（旋转手势）：度数作用于片段全区间帧。 */
   setPipRotation(clipId: string, deg: number): void {
-    for (const overlay of this.pipOverlayIndex.get(clipId) ?? []) {
-      overlay.rotation_deg = deg;
-    }
-    this.recomposeSoon();
+    this.pipGeometry.setRotation(clipId, deg);
   }
 
   /** A04 手势几何合并补丁：一次调用同时更新中心/尺寸/旋转（move+rotate 手势
    *  不再分别走 setPipBox + setPipRotation 两次遍历与两次重呈现调度）。 */
   setPipGeometry(clipId: string, geometry: { cx: number; cy: number; w: number; h: number; rotation?: number }): void {
-    const overlays = this.pipOverlayIndex.get(clipId);
-    if (!overlays?.length) return;
-    const { cx, cy, w, h, rotation } = geometry;
-    for (const overlay of overlays) {
-      overlay.box = { x: cx - w / 2, y: cy - h / 2, w, h };
-      if (rotation !== undefined) overlay.rotation_deg = rotation;
-    }
-    this.recomposeSoon();
+    this.pipGeometry.setGeometry(clipId, geometry);
   }
+
+  /** Rebuild the PiP geometry index after an IR/frame-source replacement. */
+  private rebuildPipOverlayIndex(): void { this.pipGeometry.rebuild(); }
 
   /** 诊断快照：各输入解码链游标/在途/环形内容 + 最近解码回执（m3p5 探针）。 */
   chainState(): Record<string, unknown> {
@@ -1228,9 +1043,6 @@ export class PreviewSession {
           const old = rig.worker;
           rig.worker = null;
           void old.dispose();
-          if (rig.decoderRetry && this.decoderFactory && !rig.decoderRecreate) {
-            rig.decoderRecreate = this.recreateDecoder(rig);
-          }
         }
         void this.compositor?.releaseInput(inputId, entry.generation)
           .then(() => pool.release(inputId, entry.generation))
@@ -1268,6 +1080,7 @@ export class PreviewSession {
    *  落定槽位。 */
   private resetChains(): void {
     for (const [, rig] of this.rigs) {
+      (rig.worker as (MediaDecoder & { cancelPending?: () => void }) | null)?.cancelPending?.();
       rig.chainGeneration += 1;
       rig.fed = -1;
       rig.inFlight.clear();
@@ -1431,12 +1244,12 @@ export class PreviewSession {
       if (!this.disposed) this.lastError = `解码器重建失败: ${error instanceof Error ? error.message : String(error)}`;
     } finally {
       rig.decoderRecreate = undefined;
-      if (!this.disposed && this.playing) this.pump(this.latestTarget);
     }
   }
 
   /** Route one frame request and preserve per-input backend evidence. */
   private async decodeInput(rig: InputRig, inputId: string, frameN: number): Promise<DecodedFrame> {
+    if (this.disposed) throw new DOMException("Preview session disposed", "AbortError");
     const worker = rig.worker;
     if (!worker) throw new Error(`no worker for input ${inputId}`);
     const usage = this.decodeUsageByInput.get(inputId);
@@ -1444,13 +1257,22 @@ export class PreviewSession {
       usage.decode_requests += 1;
       if (worker.backend === "ffmpeg") usage.ffmpeg_decode_requests += 1;
     }
-    const decoded = await worker.decode(frameN, this.ir.canvas.fps);
+    const decoded = await worker.decode(frameN, this.ir.canvas.fps, this.lifetime.signal);
     if (usage && worker.backend === "ffmpeg") usage.ffmpeg_frames_returned += 1;
     return decoded;
   }
 
   private uploadRing(rig: InputRig, inputId: string, srcN: number): Promise<void> {
-    if (!rig.worker || rig.decoderRecreate) return Promise.reject(new Error(`no worker for input`));
+    if (this.disposed) return Promise.resolve();
+    if (rig.decoderRecreate) return rig.decoderRecreate.then(() => this.uploadRing(rig, inputId, srcN));
+    if (!rig.worker) {
+      if (!rig.decoderRetry || !this.decoderFactory) return Promise.reject(new Error(`no worker for input`));
+      const recreate = this.recreateDecoder(rig);
+      rig.decoderRecreate = recreate;
+      return recreate.then(() => rig.worker
+        ? this.uploadRing(rig, inputId, srcN)
+        : Promise.reject(new Error(`no worker for input`)));
+    }
     this.beginUpload(); // P196：一笔上传开始 = 采样 timer 起（落定时收）
     const slotIndex = rig.ringSeq % this.ringDepth;
     rig.ringSeq += 1;
@@ -1511,7 +1333,7 @@ export class PreviewSession {
       //  快速拖动是空间上相邻的 seek 风暴，被作废的那次解码大概率正是下一个
       //  seek 要的帧。入环即重armed ±1 零解码快径，拖动中环从"永不填上"变
       //  "边拖边填"。上传语义不变（uploadDecoded 幂等，槽位覆盖即可）。
-      if (epoch !== this.seekEpoch || generation !== rig.chainGeneration) {
+      if (this.disposed || epoch !== this.seekEpoch || generation !== rig.chainGeneration) {
         // Win1 修订（实测 538ms 尾刺）：拖拽风暴中**不**收留过期解码——收留会让
         // 上传与下一个 seek 的解码抢 GPU/上传通道，尾部 p99 反超基线近 13 倍。
         // 收留仅在非拖拽态生效（refine 落定后的过期解码仍可入环）。
@@ -1521,12 +1343,16 @@ export class PreviewSession {
       }
       const uploadStart = performance.now();
       await this.compositor!.uploadDecoded(inputId, slotIndex, srcN, decoded);
-      if (this.disposed || epoch !== this.seekEpoch || generation !== rig.chainGeneration) return;
+      if (this.disposed || generation !== rig.chainGeneration) return;
+      // The compositor has overwritten this physical slot even when a newer seek
+      // arrived while upload was in flight. Keep the ring ledger aligned with the
+      // GPU contents before deciding whether this epoch may advance live cursors.
+      const slot = rig.ring[slotIndex] ??= { srcN: -1 };
+      slot.srcN = srcN;
+      if (epoch !== this.seekEpoch) { this.skippedUploads += 1; return; }
       this.uploadTimes.push(performance.now() - uploadStart);
       editorPerf.record("upload", performance.now() - uploadStart, this.perfId, perfRequest, epoch, srcN, perfInput);
       if (this.uploadTimes.length > 600) this.uploadTimes.splice(0, this.uploadTimes.length - 600);
-      const slot = rig.ring[slotIndex] ??= { srcN: -1 };
-      slot.srcN = srcN; // worker 上传 ack 后才可被合成/就绪判定看见
       rig.fed = srcN; // 与 worker 热态游标同步（回退 seek/冷启后 worker 游标亦回退）
     };
     const run = rig.uploadTail.then(task, task);
@@ -1536,6 +1362,7 @@ export class PreviewSession {
 
   /** 影子槽上传（转场共享输入第二帧；单槽，同样 ack 后就绪）。过期作废同上。 */
   private uploadShadow(rig: InputRig, inputId: string, srcN: number): Promise<void> {
+    if (this.disposed) return Promise.resolve();
     if (!rig.worker) return Promise.reject(new Error(`no worker for input`));
     this.beginUpload(); // P196：影子槽在途同样算"还在路上"
     const epoch = this.seekEpoch;
@@ -1553,7 +1380,7 @@ export class PreviewSession {
         this.recordDecodeTime(inputId, decodeMs);
         editorPerf.record("decode", decodeMs, this.perfId, perfRequest, epoch, srcN, perfInput);
         if (this.decodeTimes.length > 600) this.decodeTimes.splice(0, this.decodeTimes.length - 600);
-        if (epoch !== this.seekEpoch || generation !== rig.chainGeneration) { decoded.release(); return; }
+        if (this.disposed || epoch !== this.seekEpoch || generation !== rig.chainGeneration) { decoded.release(); return; }
         await this.compositor!.uploadShadowDecoded(inputId, srcN, decoded);
         if (this.disposed || epoch !== this.seekEpoch || generation !== rig.chainGeneration) return;
         rig.shadowUploaded = srcN;
@@ -1588,50 +1415,16 @@ export class PreviewSession {
       };
     }));
   }
+  private ringSlotIndex(rig: InputRig, srcN: number): number { return this.decodePipeline.ringSlotIndex(rig, srcN); }
 
-  /** 环形簿记中查找已就绪槽位的索引（-1 = 未就绪）。 */
-  private ringSlotIndex(rig: InputRig, srcN: number): number {
-    for (let index = 0; index < rig.ring.length; index++) {
-      if (rig.ring[index]?.srcN === srcN) return index;
-    }
-    return -1;
-  }
+  private textureReady(inputId: string, srcN: number, shadow: boolean): boolean { return this.decodePipeline.textureReady(inputId, srcN, shadow); }
 
-  /** 纹理就绪判定：ring 槽位 / 影子槽 / 静图。**「这一帧能不能画」只在这里
-   *  定义一次**——frameReady（门槛）与 compose 的 sourceOf（取槽位）都走它。
-   *  两处各写一份同样的条件必然漂移，而漂移的代价是：门槛说"能画"、compose
-   *  说"没纹理"→ 静默跳过绘制，用户看到画面定格却没有任何解释（P196 前半
-   *  只堵了帧源层，纹理层正是这条漂移留下的缝）。 */
-  private textureReady(inputId: string, srcN: number, shadow: boolean): boolean {
-    const rig = this.rigs.get(inputId);
-    if (!rig) return false;
-    if (rig.kind === "image") return true;
-    return shadow ? rig.shadowUploaded === srcN : this.ringSlotIndex(rig, srcN) >= 0;
-  }
+  private sourceOf(inputId: string, srcN: number, shadow: boolean) { return this.decodePipeline.sourceOf(inputId, srcN, shadow); }
 
-  /** 纹理来源解析：未就绪返回 null（调用方跳过绘制）。 */
-  private sourceOf(inputId: string, srcN: number, shadow: boolean): DrawCommand | null {
-    if (!this.textureReady(inputId, srcN, shadow)) return null;
-    const rig = this.rigs.get(inputId);
-    if (rig?.kind === "image") return { op: "draw", inputId, image: true };
-    if (shadow) return { op: "draw", inputId, shadow: true };
-    return { op: "draw", inputId, slot: this.ringSlotIndex(rig!, srcN) };
-  }
+  private mainReady(frame: IrFrame): boolean { return this.decodePipeline.mainReady(frame); }
 
-  /** 拖拽快速档就绪门槛：只要主轨（PiP overlay 拖动中不阻塞合成，Win2）。
-   *  与 frameReady 同构但只收 mainNeeds——sourceOf 对缺纹理 overlay 返回 null
-   *  跳过绘制，画面不完整但不冻结。 */
-  private mainReady(frame: IrFrame): boolean {
-    return mainNeeds(frame).every(([inputId, srcN, shadow]) => this.textureReady(inputId, srcN, shadow));
-  }
+  private frameReady(frame: IrFrame): boolean { return this.decodePipeline.frameReady(frame); }
 
-  /** 目标帧全部输入是否就绪（环形槽/影子槽/静图）——注意它只回答"纹理在不在"，
-   *  不回答"帧在不在"：帧源层的缺帧由 targetBuffering 单独判定。 */
-  private frameReady(frame: IrFrame): boolean {
-    const needs: Array<[string, number, boolean]> = [...mainNeeds(frame)];
-    for (const [inputId, srcN] of overlayNeeds(frame)) needs.push([inputId, srcN, false]);
-    return needs.every(([inputId, srcN, shadow]) => this.textureReady(inputId, srcN, shadow));
-  }
 
   /** P196：目标帧是否「真正在缓冲」。**两种"没东西可画"，都归到这里**——
    *  否则其中一半的定格在 UI 上永远无声：
@@ -1650,122 +1443,15 @@ export class PreviewSession {
     if (!this.frameReady(frame)) return true; // 纹理层未就绪（同帧源的"帧不在"同款症状）
     return this.frames.isBuffering ? this.frames.isBuffering(n) : false;
   }
+  private observeBuffering(target: number): void { this.buffering.observe(target); }
 
-  /** P196：缓冲观测（边沿触发 + 延迟确认）。调用点全是既有路径（seek 落定 /
-   *  播放 tick / 重新合成），因此不引入新的轮询或 rAF。
-   *
-   *  为什么三条路径都要调用：停留帧不再经过合成时若得不到判定，300ms 的
-   *  timer 就永远等不到"恢复"结论（提示必须能自己消失）；反过来漏掉
-   *  "开始时"的判定会让计时起点凭空晚 300ms。
-   *
-   *  抗风暴：连续缺帧期间只保留**一个** timer、只报一次 true——拖动/连点
-   *  风暴里每次 seek 都会进来，但不会叠加回调。 */
-  private observeBuffering(target: number): void {
-    const handler = this.onBuffering;
-    if (!handler) {
-      // 未订阅（也是订阅后又取消的收尾）：不留 timer、不留状态，
-      // 否则下次订阅会因 bufferingShown 仍为 true 而永远静默。
-      if (this.bufferingTimer) { clearTimeout(this.bufferingTimer); this.bufferingTimer = null; }
-      this.bufferingShown = false;
-      this.bufferingFrame = -1;
-      return;
-    }
-    if (this.bufferingTimer || this.bufferingShown) {
-      // 卡顿进行中：只问"锁定的那一帧到了没"，不受传入 target 抖动影响。
-      if (this.targetBuffering(this.bufferingFrame)) return; // 仍在缓冲：不叠加回调
-      // 恢复：立即生效（用户裁决"恢复立刻消失"，不设迟滞）
-      if (this.bufferingTimer) { clearTimeout(this.bufferingTimer); this.bufferingTimer = null; }
-      this.bufferingFrame = -1;
-      if (this.bufferingShown) {
-        this.bufferingShown = false;
-        handler(false);
-      }
-      // 恢复后直接返回：**不要**在这里用传入的 target 再判一次。播放 tick 的
-      // target 每拍前进，它的纹理此刻常常刚被请求、还没上传完——拿它判会让
-      // 判定一直留在"缓冲中"，普通播放里指示条反而不灭。这正是"恢复只认锁定
-      // 帧"这条设计的用途。
-      return;
-    }
-    if (!this.targetBuffering(target)) return; // 就绪：无事发生
-    this.bufferingFrame = Math.max(0, Math.min(target, this.frames.frameCount - 1));
-    // 起点不立即回调：短于阈值的缺帧在此被静默丢弃（抗闪烁的全部意义）。
-    this.bufferingTimer = setTimeout(() => {
-      this.bufferingTimer = null;
-      if (this.disposed || this.bufferingShown) return;
-      this.bufferingShown = true;
-      this.onBuffering?.(true);
-    }, PreviewSession.BUFFERING_NOTICE_MS);
-  }
 
-  /** P196：**在途上传期间的兜底采样**。这是"暂停 + 无人操作 + 上传卡死"
-   *  这条路径上唯一还能出声的东西。
-   *
-   *  为什么必须存在：现有三处采样（seek 落定 / recomposeSoon / 播放 tick）全是
-   *  **事件驱动**的——暂停态静止时一个都不发生。若此时有一笔上传卡死（解码器
-   *  不返回 / GL 上传不 ack），画面停在上一帧、onBuffering 永远收不到判定，
-   *  用户看到的是无声冻结。播放态由 tick 每帧采样兜住，暂停态没有。
-   *
-   *  为什么"只在有在途上传时跑"：暂停态卡住的唯一物理原因就是还有东西在路上。
-   *  已经没有任何在途上传时，没有任何东西"还可能到"，帧/纹理此刻是什么就永远
-   *  是什么——再采样也只会得到同一个结论，于是没有任何可等待的对象，也就没有
-   *  出提示的理由（真出了提示也永远不会消失）。零在途 = 零 timer、零工作量，
-   *  不给空转的会话挂一个常驻心跳。
-   *
-   *  复用 observeBuffering：300ms 去抖、锁定帧判定、边沿触发全部不变——这里
-   *  只负责"在对的时候给一次采样"，判定逻辑一份都不复制。 */
-  private startBufferingSampleTimer(): void {
-    if (this.bufferingSampleTimer || this.disposed) return;
-    // 未订阅：无从出声，采样纯属空转。
-    if (!this.onBuffering) return;
-    this.bufferingSampleTimer = setInterval(() => {
-      if (this.disposed) { this.stopBufferingSampleTimer(); return; }
-      // 顺序不可交换：**先采样、后判排空**。排空那一拍正好是"卡顿刚解除"的
-      // 时刻（纹理刚进槽），先判排空就会跳过这次恢复判定，已点亮的提示从此
-      // 没人收回。多跑一拍（≤120ms）换"提示一定灭得掉"。
-      this.observeBuffering(this.latestTarget);
-      // 收摊：已经没有任何上传在路上。判据是"在途簿记为空"而**不是**
-      // uploadTail——uploadTail 是串行队列的尾 promise，排空后仍是一个已决
-      // 的 promise（恒非 null），拿它判定会让 timer 永远停不下来。
-      if (!this.anyUploadInFlight()) this.stopBufferingSampleTimer();
-    }, PreviewSession.UPLOAD_SAMPLE_MS);
-  }
 
-  private stopBufferingSampleTimer(): void {
-    if (!this.bufferingSampleTimer) return;
-    clearInterval(this.bufferingSampleTimer);
-    this.bufferingSampleTimer = null;
-  }
 
-  /** 是否还有任何上传在路上。两路信号缺一不可：
-   *  - uploadDepth：uploadRing/uploadShadow 自己记的笔数，**涵盖 seek 直发**
-   *    （那条路径不登记 rig.inFlight）；
-   *  - rig.inFlight / shadowInFlight：pump 的在途登记，覆盖"已登记但 upload
-   *    尚未走进入口"的瞬间，也让判据与既有簿记保持一致。 */
-  private anyUploadInFlight(): boolean {
-    if (this.uploadDepth > 0) return true;
-    for (const [, rig] of this.rigs) {
-      if (rig.inFlight.size > 0 || rig.shadowInFlight !== null) return true;
-    }
-    return false;
-  }
+  private beginUpload(): void { this.buffering.beginUpload(); }
 
-  /** 一笔上传进入在途（随之开启兜底采样，已在跑则无操作）。 */
-  private beginUpload(): void {
-    this.uploadDepth += 1;
-    this.startBufferingSampleTimer();
-  }
+  private endUploadWhenSettled(run: Promise<void>): Promise<void> { return this.buffering.endUploadWhenSettled(run); }
 
-  /** 一笔上传落定（成功/失败/作废同待遇）：只退出在途记账。
-   *  **不在这里停 timer**：让定时器自己下一拍先采样、再判排空（见
-   *  startBufferingSampleTimer）。这个顺序是有意为之——排空那一瞬间往往正是
-   *  卡顿解除的时刻（纹理刚进槽），若在排空时抢先收摊，这次"恢复"就再没人
-   *  判定，已点亮的指示条会永久挂着（把无声冻结换成永久误报）。代价只是
-   *  多跑一拍（≤120ms）。 */
-  private endUploadWhenSettled(run: Promise<void>): Promise<void> {
-    return run.finally(() => {
-      this.uploadDepth = Math.max(0, this.uploadDepth - 1);
-    });
-  }
 
   /** P33 起播追赶：在 (from, to] 中找「洞后第一个就绪帧」。洞 = 某帧的展示
    *  需求不在环内（已被预读淘汰、且 pump 游标单调不回补——永不可展示）。
@@ -1799,7 +1485,7 @@ export class PreviewSession {
     // 预取范围 = 目标窗 + 下一窗（计划次序 4"当前窗口必需、下一窗口预取"）。
     const ensure = this.frames.ensureRange?.(Math.max(0, target - PreviewSession.BACKSCAN),
       Math.min(target + this.ringDepth, this.frames.frameCount - 1) + 1, this.lifetime.signal);
-    if (ensure) void ensure.then(() => this.extendPipOverlayIndex(0, this.frames.frameCount));
+    if (ensure) void ensure.then(() => this.pipGeometry.extend(0, this.frames.frameCount));
     const from = Math.max(0, this.currentFrame, target - PreviewSession.BACKSCAN);
     // B13：LEAD 联动环深（环深收 5 时 LEAD=2——写深不覆盖未展示槽位）
     const lead = Math.min(PreviewSession.LEAD, this.ringDepth - 3);
@@ -1957,6 +1643,7 @@ export class PreviewSession {
 
   private noteDecodeError(inputId: string, srcN: number, error: unknown): void {
     if (this.disposed) return;
+    if (/DECODE_CANCELLED/.test(error instanceof Error ? error.message : String(error))) return;
     this.lastError = `解码失败 ${inputId}#${srcN}: ${error instanceof Error ? error.message : String(error)}`;
   }
 
@@ -2004,7 +1691,7 @@ export class PreviewSession {
       // 单声道：一份频道数据，worklet 侧双输出复用同引用（只读）。
       node.port.postMessage({ type: "set-buffer", channels }, channels.map(data => data.buffer));
       node.connect(rig.gain ??= this.audioCtx.createGain());
-      if (this.masterAnalyser) { rig.gain.connect(this.masterAnalyser); rig.gain.connect(this.audioCtx.destination); } else { rig.gain.connect(this.audioCtx.destination); }
+      this.connectGainToOutput(rig.gain);
       rig.worklet = node;
       rig.workletBuffer = true;
       rig.buffer = null; // PCM 已迁入 worklet（slice 副本 transfer），释放主线程持有
@@ -2015,6 +1702,8 @@ export class PreviewSession {
       return false;
     }
   }
+  private connectGainToOutput(gain: GainNode): void { AudioPlaybackController.connectGain(gain, this.audioCtx, this.masterAnalyser); }
+
 
   // ---- B15：流式音频（长素材分块 PCM → worklet stream 模式） ----
 
@@ -2056,7 +1745,7 @@ export class PreviewSession {
         // drained：段末/EOF——syncAudio 出段停声已覆盖，无需额外动作
       };
       node.connect(rig.gain ??= this.audioCtx.createGain());
-      if (this.masterAnalyser) { rig.gain.connect(this.masterAnalyser); rig.gain.connect(this.audioCtx.destination); } else { rig.gain.connect(this.audioCtx.destination); }
+      this.connectGainToOutput(rig.gain);
       rig.worklet = node;
       rig.streaming = true;
       rig.workletBuffer = true; // 流式 rig：worklet 就绪（buffer 语义复用出声判定）
@@ -2095,6 +1784,21 @@ export class PreviewSession {
       );
       rig.streamFed.add(startSample);
       this.pcmChunkCache?.pin(assetId, rig.streamGeneration, startSample);
+    }
+    if (positionSample - rig.streamReleaseSample >= PCM_CHUNK_SAMPLES) {
+      // worklet 依据自己的 OLA 回读窗保留最近必要帧；此通知只让它丢弃更旧块。
+      // 缓存 pin 至少多留出 loader 的 2s 后视窗，避免缓存提前驱逐仍可重喂的块。
+      rig.worklet.port.postMessage({ type: "release-before", sample: positionSample });
+      const retainSamples = Math.ceil(2 * this.audioCtx.sampleRate * Math.max(1, rig.speed));
+      const releaseThrough = positionSample - retainSamples;
+      for (const startSample of rig.streamFed) {
+        const chunk = this.pcmChunkCache?.readyChunk(assetId, rig.streamGeneration, startSample);
+        const endSample = startSample + (chunk?.validSamples ?? PCM_CHUNK_SAMPLES);
+        if (endSample > releaseThrough) continue;
+        loader.releaseBefore(assetId, rig.streamGeneration, startSample);
+        rig.streamFed.delete(startSample);
+      }
+      rig.streamReleaseSample = positionSample;
     }
   }
 
@@ -2151,7 +1855,7 @@ export class PreviewSession {
       source.playbackRate.value = speed;
       rig.gain ??= this.audioCtx.createGain();
       source.connect(rig.gain);
-      if (this.masterAnalyser) { rig.gain.connect(this.masterAnalyser); rig.gain.connect(this.audioCtx.destination); } else { rig.gain.connect(this.audioCtx.destination); }
+      this.connectGainToOutput(rig.gain);
       source.start(0, Math.max(0, offset));
       rig.source = source;
       rig.workletActive = false;
@@ -2163,64 +1867,16 @@ export class PreviewSession {
     this.scheduleAudioGain(rig, cfg, segment, false);
   }
 
-  /** 段内淡变窗口：时长 = `timeline_end_us - timeline_start_us`，与导出侧
-   *  `_fade_chain(segment, duration_us)` 传进去的 `duration_us` **逐字同式**
-   *  （转场借用只整体平移输出窗口，不改段长，所以两种口径的时长相同——
-   *  这里直接取导出侧那条式子，免得日后解释差异）。生效包络 =
-   *  resolveAudioFade(...)，与 `ffmpeg.py::_fade_us` 是同一份算术
-   *  （parity 由 preview-audio-fade 测试现场对拍 Python）。 */
-  private audioFadeOf(cfg: SegmentAudioConfig, segment: Ir["segments"][number]): { span: AudioFadeSpan; durationUs: number } {
-    const durationUs = Math.max(0, segment.timeline_end_us - segment.timeline_start_us);
-    return { span: resolveAudioFade(cfg.fadeInUs, cfg.fadeOutUs, durationUs), durationUs };
-  }
 
-  /** 片段已播的**段内**位置（微秒；输出时间轴口径 = afade 的 st/d 同一时间域）。
-   *  源域 offset 换算：段内 = (offset − source_start) / rigSpeed + 时间轴增量；
-   *  rigSpeed = 段速 × playRate（effectiveRigSpeed），由音源自身消耗（worklet
-   *  拉伸 / playbackRate）。时间轴域与墙钟只差全局倍速系数（playAudioTargetUs
-   *  的缩放），墙钟增量 ÷ playRate = 时间轴增量——段内时间由此与时间轴 1:1，
-   *  按时间轴排 ramp 得到的就是段内包络，与导出侧「先 atempo 再 afade」的
-   *  时间域一致（playRate = 1 时时间轴增量 = 墙钟增量，与旧式逐位同式）。 */
-  private segmentPositionUs(rig: AudioRig, segment: Ir["segments"][number]): number {
-    if (!this.audioCtx) return 0;
-    const sourceStartS = segment.source_start_us / 1_000_000;
-    const rigSpeed = rig.speed || 1;
-    const globalRate = this.playRate;
-    // 段速 = 合速 ÷ 全局倍速：源域 offset 的段内跨度只由段速决定（与全局倍速
-    // 无关）；锚后的段内推进 = 墙钟增量 ÷ 全局倍速（时间轴域 1:1）。
-    const segmentSpeed = rigSpeed / globalRate;
-    const elapsedTimelineS = (rig.startOffset - sourceStartS) / segmentSpeed
-      + (this.audioCtx.currentTime - rig.startedAt) / globalRate;
-    return Math.max(0, elapsedTimelineS * 1_000_000);
-  }
-
-  /** 按"当前段内位置"给 rig.gain 排包络——**只排 now 之后的部分**。
-   *  glide=true（播放中改设置）：先用极短斜坡把当前音量滑到新包络值，不硬跳；
-   *  glide=false（起播/重锚）：音源与包络同时从 0 起算，直接硬设。
-   *  同一配置 + 同一位置锚点重复调用不重排（否则每 tick 的 cancel 会打断 ramp）。 */
   private scheduleAudioGain(rig: AudioRig, cfg: SegmentAudioConfig, segment: Ir["segments"][number], glide: boolean): void {
-    const param = rig.gain?.gain;
-    const ctx = this.audioCtx;
-    if (!param || !ctx) return;
-    const { span, durationUs } = this.audioFadeOf(cfg, segment);
-    const level = Math.pow(10, cfg.gainDb / 20);
-    const key = [level, span.fadeInUs, span.fadeOutUs, durationUs, rig.startedAt, rig.startOffset, rig.speed].join("|");
-    if (rig.gateKey === key) return;
-    rig.gateKey = key;
-    const steps = planGainAutomation({
-      span, durationUs, level,
-      positionUs: this.segmentPositionUs(rig, segment),
-      fromValue: param.value,
-      settleS: glide ? PreviewSession.AUDIO_GAIN_SETTLE_S : 0,
-    });
-    const now = ctx.currentTime;
-    param.cancelScheduledValues(now);
-    for (const step of steps) {
-      const at = now + Math.max(0, step.atS);
-      if (step.kind === "set") param.setValueAtTime(step.value, at);
-      else param.linearRampToValueAtTime(step.value, at);
-    }
+    AudioPlaybackController.scheduleGain(rig, cfg, segment, this.audioCtx, this.playRate, glide);
   }
+
+  /** Current segment-local playback position in microseconds. */
+  private segmentPositionUs(rig: AudioRig, segment: Ir["segments"][number]): number {
+    return AudioPlaybackController.segmentPositionUs(rig, segment, this.audioCtx?.currentTime ?? 0, this.playRate);
+  }
+
 
   /** rig → asset_id（IR 段表反查；流式喂块用）。 */
   private assetOfRig(rig: AudioRig): string {
@@ -2278,8 +1934,14 @@ export class PreviewSession {
       const startUs = segment.output_start_us ?? segment.timeline_start_us;
       const endUs = segment.output_end_us ?? segment.timeline_end_us;
       if (tUs < startUs || tUs > endUs) {
-        // 未活跃但在预热窗口内：触发一次解码请求（single-flight 去重）
-        if (warmups.has(segment.clip_id)) void this.ensureAudioBuffer(segment.clip_id, segment.input_id);
+        if (!warmups.has(segment.clip_id)) continue;
+        // 长片必须在预热和入段使用同一路径。整段 fetch 可能在入段后仍占用数 GB。
+        if (this.useStreamingFor(input)) {
+          const first = Math.floor(segment.source_start_us / 1e6 * PCM_CHUNK_SAMPLE_RATE / PCM_CHUNK_SAMPLES);
+          void this.streamLoader!.requestChunk(input.asset_id, first * PCM_CHUNK_SAMPLES);
+        } else {
+          void this.ensureAudioBuffer(segment.clip_id, segment.input_id);
+        }
         continue;
       }
       active.add(segment.clip_id);
@@ -2311,6 +1973,14 @@ export class PreviewSession {
       const effectiveSpeed = this.effectiveRigSpeed(speed);
       if (activeSource && Math.abs(drift) <= PreviewSession.AUDIO_REANCHOR_S) {
         if (rig.speed !== effectiveSpeed) {
+          // 保持源位置连续，再用新速率从此刻重锚。否则 startedAt/startOffset
+          // 仍按旧速率解释，淡变与音源会逐渐错位。
+          rig.startOffset = clamp(
+            rig.startOffset + (this.audioCtx.currentTime - rig.startedAt) * rig.speed,
+            segment.source_start_us / 1e6,
+            segment.source_end_us / 1e6,
+          );
+          rig.startedAt = this.audioCtx.currentTime;
           rig.speed = effectiveSpeed;
           if (rig.workletActive) rig.worklet!.port.postMessage({ type: "speed", value: effectiveSpeed });
           else rig.source!.playbackRate.value = effectiveSpeed;
@@ -2335,104 +2005,18 @@ export class PreviewSession {
     if (!this.audioCtx) return;
     for (const [, rig] of this.audioRigs) this.stopAudioSource(rig);
   }
-
-  /** 同步下发一帧的绘制命令（纹理簿记必须已就绪；GL 执行在 worker）。
-   *  blurred_background：先画模糊垫底再画 fit 内容（与权威端 gblur 语义对齐，
-   *  转场两侧按各自 alpha 口径垫底）。 */
+  /** Build and submit the frame's renderer-side draw command list. */
   private compose(frame: IrFrame): void {
     const compositor = this.compositor;
     if (!compositor || this.disposed) return;
-    const cmds: DrawCommand[] = [];
-    const sourceOf = (inputId: string, srcN: number, shadow: boolean): DrawCommand | null =>
-      this.sourceOf(inputId, srcN, shadow);
-    // P231：layers 优先（全段统一盒，含首段；z 序 = 构造序 = 轨道序，上层在前、
-    // 后绘制覆盖先绘制）。blurred_background 逐条先画模糊垫底。缺省回退
-    // main/overlays 双路径（旧 IR）。
-    if (frame.layers !== undefined) {
-      // P231：blurred_background 的全屏垫底只由最底层承担；逐层 fill 会让
-      // 上层模糊背景盖掉已画好的下层内容（A6 z 序破坏）。
-      const blurBase = frame.layers.findIndex(layer => layer.layout === "blurred_background");
-      for (let index = 0; index < frame.layers.length; index += 1) {
-        const layer = frame.layers[index];
-        const source = sourceOf(layer.input_id, layer.src_n, false);
-        if (!source) continue;
-        if (layer.layout === "blurred_background" && index === blurBase) {
-          cmds.push({ ...source, op: "fill", alpha: layer.alpha });
-        }
-        cmds.push({
-          ...source,
-          rect: { x: layer.box.x + (layer.shift?.dx ?? 0), y: layer.box.y + (layer.shift?.dy ?? 0), w: layer.box.w, h: layer.box.h },
-          alpha: layer.alpha,
-          rotationDeg: layer.rotation_deg ?? 0,
-          mask: layer.effects?.mask,
-          keying: layer.effects?.keying,
-        });
-      }
-      if (frame.captions.length > 0) {
-        const items = frame.captions.map(captionId => {
-          const entry = this.ir.captions.find(item => item.caption_id === captionId);
-          return entry ? { caption_id: entry.caption_id, text: entry.text, preset_id: entry.preset_id } : null;
-        }).filter((item): item is { caption_id: string; text: string; preset_id: string } => item !== null);
-        cmds.push({ op: "captions", items });
-      }
-      compositor.compose(cmds, this.seekEpoch, frame.n);
-      return;
-    }
-    const main = frame.main;
-    if (main.kind === "segment") {
-      const source = sourceOf(main.input_id, main.src_n, false);
-      if (source) {
-        if (main.layout === "blurred_background") {
-          cmds.push({ ...source, op: "fill", alpha: main.alpha });
-        }
-        cmds.push({ ...source, rect: shiftedRect(main.content, main.shift), alpha: main.alpha, rotationDeg: main.rotation_deg ?? 0 });
-      }
-    } else if (main.kind === "transition") {
-      const shared = main.left.input_id === main.right.input_id;
-      const left = sourceOf(main.left.input_id, main.left.src_n, shared);
-      const right = sourceOf(main.right.input_id, main.right.src_n, false);
-      if (left && right) {
-        const alphaL = main.transition === "fadeblack"
-          ? main.left.alpha * Math.max(0, 1 - 2 * main.p)
-          : main.left.alpha;
-        const alphaR = main.transition === "fadeblack"
-          ? main.right.alpha * Math.max(0, 2 * main.p - 1)
-          : main.right.alpha * main.p;
-        if (main.left.layout === "blurred_background") {
-          cmds.push({ ...left, op: "fill", alpha: alphaL });
-        }
-        if (main.right.layout === "blurred_background") {
-          cmds.push({ ...right, op: "fill", alpha: alphaR });
-        }
-        cmds.push({ ...left, rect: shiftedRect(main.left.content, main.left.shift), alpha: alphaL, rotationDeg: main.left.rotation_deg ?? 0 });
-        if (!(main.transition === "fadeblack" && main.p < 0.5)) {
-          cmds.push({ ...right, rect: shiftedRect(main.right.content, main.right.shift), alpha: alphaR, rotationDeg: main.right.rotation_deg ?? 0 });
-        }
-      }
-    }
-    for (const overlay of frame.overlays) {
-      const source = sourceOf(overlay.input_id, overlay.src_n, false);
-      if (source) {
-        cmds.push({ ...source, rect: overlay.box, alpha: overlay.alpha, rotationDeg: overlay.rotation_deg, mask: overlay.effects?.mask, keying: overlay.effects?.keying });
-      }
-    }
-    if (frame.captions.length > 0) {
-      const items = frame.captions.map(captionId => {
-        const entry = this.ir.captions.find(item => item.caption_id === captionId);
-        return entry ? { caption_id: entry.caption_id, text: entry.text, preset_id: entry.preset_id } : null;
-      }).filter((item): item is { caption_id: string; text: string; preset_id: string } => item !== null);
-      cmds.push({ op: "captions", items });
-    }
+    const cmds = buildComposeCommands(frame, this.ir, (inputId, srcN, shadow) => this.sourceOf(inputId, srcN, shadow));
     compositor.compose(cmds, this.seekEpoch, frame.n);
-    // 矩阵"拖动/缩放输入至下一次绘制提交"测量（2026-09-15 补测）：compose
-    // 调用返回 = GL 命令组装 + postMessage 提交完成（与既有 submitted 遥测
-    // 同口径：命令已提交，非 GPU 完成/呈现）。由 seekToFrame 置起点；播放
-    // pump 的常规 compose（pendingDragSubmitT0=0）不落样。
     if (this.pendingDragSubmitT0 > 0) {
       editorPerf.record("drag_to_submit", performance.now() - this.pendingDragSubmitT0, this.perfId, 0, this.seekEpoch, frame.n);
       this.pendingDragSubmitT0 = 0;
     }
   }
+
 
   /**
    * seek（暂停态/播放头跳转）：并行解码目标帧 → 合成。
@@ -2485,10 +2069,11 @@ export class PreviewSession {
     if (ensure) {
       // 窗口就绪后增量并入 pip 索引（游标扫描,与播放 pump 路径同型——
       // C20-T2 装配并行化后 create 时窗口可能未就绪,这里补齐首窗索引）
-      void ensure.then(() => this.extendPipOverlayIndex(0, this.frames.frameCount));
+      void ensure.then(() => this.pipGeometry.extend(0, this.frames.frameCount));
       await ensure.catch(() => undefined); // 取窗失败按缺帧处理（-1），不再向上抛
       // dispose 后抵达：与作废的上传任务同语义（rejected），不产出 compose
       if (this.disposed) throw new Error("session disposed");
+      if (epoch !== this.seekEpoch) return -1;
     }
     const frame = this.frames.getFrame(index);
     // P196：缓冲判定放在取窗落定之后（此刻的"缺帧"才是用户真的在等）
@@ -2587,9 +2172,8 @@ export class PreviewSession {
     this.dropped = 0; // 丢帧口径 = 本次播放段（拖拽/seek 冷启尖峰不跨段累计）
     // 锚点 = 起播帧 × 当前墙钟：全局倍速在暂停态先行换率，从起播那一刻就按
     // 新速率推进（playTickTarget/playAudioTargetUs 只读 playRate，无需再锚）。
-    this.anchorWall = performance.now();
-    this.anchorFrame = this.currentFrame;
-    this.lastAdvanceWall = this.anchorWall;
+    this.playbackClock.start(this.currentFrame, performance.now());
+    this.lastAdvanceWall = this.playbackClock.wallAnchor;
     void this.audioCtx?.resume().catch(() => undefined); // 自动播放策略：用户手势链内恢复
     const fps = this.ir.canvas.fps;
     const tick = () => {
@@ -2597,14 +2181,13 @@ export class PreviewSession {
       const now = performance.now();
       // 逐 tick 读当前倍率：setPlayRate 的重锚把 anchorFrame/anchorWall 归到
       // 「当前帧 × 当前墙钟」，下一 tick 起即按新速率推进（无需重启 rAF）。
-      const rate = this.playRate;
-      const target = Math.min(last, playTickTarget(this.anchorFrame, now - this.anchorWall, fps, rate));
+      const target = Math.min(last, this.playbackClock.targetFrame(now, fps));
       this.latestTarget = target;
       this.observeBuffering(target); // P196：起播/卡顿的提示来源（饿了也得出声）
       this.pump(target);
       // 音频以**墙钟目标**驱动（音频线程自行推进，合成滞后不拖累音频）：
       // 时钟目标 µs = anchorFrame × 1e6/fps + 墙钟增量 × 全局倍速。
-      this.syncAudio(playAudioTargetUs(this.anchorFrame, now - this.anchorWall, fps, rate));
+      this.syncAudio(this.playbackClock.targetTimeUs(now, fps));
       // 合成 ≤ 目标的最新就绪帧：已就绪帧绝不丢弃；starving 时保持最后画面。
       // 同帧不重复合成（命令下发幂等，60Hz tick 对 30fps 内容时减半主线程负载）。
       let composed = -1;
@@ -2646,8 +2229,7 @@ export class PreviewSession {
         if (skippedByReanchor > 0) { this.dropped += skippedByReanchor; this.droppedLifetime += skippedByReanchor; }
         editorPerf.record("reanchor", skippedByReanchor, this.perfId, 0, this.seekEpoch, reanchorTo);
         this.currentFrame = reanchorTo;
-        this.anchorFrame = reanchorTo;
-        this.anchorWall = now;
+        this.playbackClock.reanchor(reanchorTo, now);
       }
       // B13-R：1Hz 驻留取样（decode worker 侧计数；compositor 计数随 ack
       // 已进 perf，此处补 decode 侧与主动查询的合成器快照）。
@@ -2683,15 +2265,39 @@ export class PreviewSession {
         this.onEnded?.();
         return;
       }
-      this.rafId = requestAnimationFrame(tick);
     };
-    this.rafId = requestAnimationFrame(tick);
+
+    // 窗口被遮挡或显示器休眠时，Chromium 的 rAF 可能降至 1 Hz。
+    // 两种唤醒共用同一播放时钟。正常时只在 rAF 合成；迟到才由定时器接管。
+    const graceMs = 64;
+    const pollMs = Math.max(8, Math.min(16, Math.floor(500 / fps)));
+    let lastFrameAt = performance.now();
+    let fallback = false;
+    const onFrame = () => {
+      if (!this.playing || this.disposed) return;
+      const now = performance.now();
+      if (now - lastFrameAt < graceMs) fallback = false;
+      lastFrameAt = now;
+      this.rafId = requestAnimationFrame(onFrame);
+      if (!fallback) tick();
+    };
+    const checkFrame = () => {
+      if (!this.playing || this.disposed) return;
+      const remaining = graceMs - (performance.now() - lastFrameAt);
+      if (remaining <= 0) fallback = true;
+      this.playbackTimer = setTimeout(checkFrame, fallback ? pollMs : Math.ceil(remaining));
+      if (fallback) tick();
+    };
+    this.rafId = requestAnimationFrame(onFrame);
+    this.playbackTimer = setTimeout(checkFrame, graceMs);
   }
 
   pause(): void {
     this.playing = false;
     if (this.rafId) cancelAnimationFrame(this.rafId);
     this.rafId = 0;
+    if (this.playbackTimer !== null) clearTimeout(this.playbackTimer);
+    this.playbackTimer = null;
     this.pauseAudio();
   }
 
@@ -2846,15 +2452,12 @@ export class PreviewSession {
     this.seekEpoch++;
     if (this.prefetchTimer) { clearTimeout(this.prefetchTimer); this.prefetchTimer = null; }
     // P196：兜底采样随会话终结（销毁后不得再有 observeBuffering 调用）
-    this.stopBufferingSampleTimer();
+    this.buffering.dispose();
     this.lifetime.abort();
     this.poolDispose(); // B13：池输入释放（worker 纹理删除 + 簿记清零）
     this.onTimeUs = null;
     this.onEnded = null;
     // P196：销毁后不得再回调——先停 timer 再清订阅（顺序保证回调不会再发生）
-    if (this.bufferingTimer) { clearTimeout(this.bufferingTimer); this.bufferingTimer = null; }
-    this.bufferingShown = false;
-    this.bufferingFrame = -1;
     this.onBuffering = null;
     this.pause();
     for (const [, rig] of this.audioRigs) {
@@ -2876,7 +2479,7 @@ export class PreviewSession {
     this.rigs.clear();
     this.compositor?.terminate();
     this.compositor = null;
-    for (const resolve of this.contextLostResolvers.splice(0)) resolve();
+    this.contextLostResolvers.length = 0;
     this.canvasEl?.remove();
     this.canvasEl = null;
   }

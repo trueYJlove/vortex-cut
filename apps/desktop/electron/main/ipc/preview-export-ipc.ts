@@ -1,4 +1,4 @@
-import { dialog, shell, type BrowserWindow } from "electron";
+import { app, dialog, shell, type BrowserWindow } from "electron";
 import { access } from "node:fs/promises";
 import {
   isAuthoritativePreview,
@@ -76,7 +76,7 @@ export function registerPreviewExportIpc({
   });
   handle("export:choose-directory", async (_event, projectIdValue: ProjectId) => {
     asId(projectIdValue, "project_id");
-    const configured = process.env.AIVS_E2E_EXPORT_DIRECTORY;
+    const configured = app.isPackaged ? undefined : process.env.AIVS_E2E_EXPORT_DIRECTORY;
     const selected = configured ? { canceled: false, filePaths: [configured] } : await dialog.showOpenDialog(getWindow()!, { title: "选择导出目录", properties: ["openDirectory", "createDirectory"] });
     if (selected.canceled || !selected.filePaths[0]) return null;
     return requireCore().createDirectoryGrant(selected.filePaths[0]);
@@ -117,7 +117,7 @@ export function registerPreviewExportIpc({
   handle("export:choose-destination", async (_event, projectIdValue: ProjectId, fileNameOverride?: string) => {
     const projectId = asId(projectIdValue, "project_id");
     const project = await fetchWithUi<{ name: string }>(`${API_PREFIX}/projects/${projectId}`);
-    const configured = process.env.AIVS_E2E_EXPORT_PATH;
+    const configured = app.isPackaged ? undefined : process.env.AIVS_E2E_EXPORT_PATH;
     const defaultName = fileNameOverride ? exportFileName(fileNameOverride) : exportFileName(project.name);
     const selected = configured ? { canceled: false, filePath: configured } : await dialog.showSaveDialog(getWindow()!, {
       title: "导出视频",

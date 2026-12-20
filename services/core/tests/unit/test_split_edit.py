@@ -5,12 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from test_timeline import _create, _patch, _service
 
 from aivs_core.editing_grammar import EditingGrammarService, LjCutPlanner
 from aivs_core.editing_grammar.lj_cut import auto_lj_mode, choose_audio_delta
 from aivs_core.projects import DomainError
 from aivs_core.timeline import AI_PATCH_OPERATIONS
-from test_timeline import _create, _patch, _service
 
 
 def _video(service, state):
@@ -77,7 +77,9 @@ class TestSplitEditOp:
                 }
             ],
         )
-        audios = [c for c in state["current_revision"]["document"]["clips"] if c["asset_kind"] == "audio"]
+        audios = [
+            c for c in state["current_revision"]["document"]["clips"] if c["asset_kind"] == "audio"
+        ]
         left_a = min(audios, key=lambda a: a["source_start_us"])
         assert left_a["source_end_us"] == 2_400_000
 
@@ -203,20 +205,24 @@ class TestLjSignalsInjection:
         state, clip_id = _video(service, state)
         with db.connection() as conn:
             conn.execute(
-                "INSERT INTO transcripts(id,asset_id,status,language,duration_us,created_at,updated_at,"
+                "INSERT INTO transcripts(id,asset_id,status,language,duration_us,created_at,"
+                "updated_at,"
                 "provider,model_id,model_revision,source_fingerprint) "
                 "VALUES ('tr_lj1','v1','ready','zh',5000000,'t0','t0','p','m','r','fp')"
             )
             conn.execute(
-                "INSERT INTO transcript_segments(id,transcript_id,ordinal,start_us,end_us,text,confidence) "
+                "INSERT INTO transcript_segments(id,transcript_id,ordinal,start_us,end_us,text,"
+                "confidence) "
                 "VALUES ('sg_lj1','tr_lj1',0,0,5000000,'hi',1.0)"
             )
             conn.execute(
-                "INSERT INTO transcript_words(id,segment_id,ordinal,start_us,end_us,text,confidence) "
+                "INSERT INTO transcript_words(id,segment_id,ordinal,start_us,end_us,text,"
+                "confidence) "
                 "VALUES ('wd_lj1','sg_lj1',0,1000000,1400000,'a',1.0)"
             )
             conn.execute(
-                "INSERT INTO transcript_words(id,segment_id,ordinal,start_us,end_us,text,confidence) "
+                "INSERT INTO transcript_words(id,segment_id,ordinal,start_us,end_us,text,"
+                "confidence) "
                 "VALUES ('wd_lj2','sg_lj1',1,2200000,2600000,'b',1.0)"
             )
         grammar = EditingGrammarService(db, service)

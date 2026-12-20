@@ -94,7 +94,9 @@ def _phase_shift(a: np.ndarray, b: np.ndarray, window: int = 8) -> tuple[int, in
     return dx, dy
 
 
-def _mask_alpha_grid(mask: dict, sx: np.ndarray, sy: np.ndarray, bw: float, bh: float) -> np.ndarray:
+def _mask_alpha_grid(
+    mask: dict, sx: np.ndarray, sy: np.ndarray, bw: float, bh: float
+) -> np.ndarray:
     mx = sx / bw
     my = sy / bh
     cx = float(mask.get("x", 0.5))
@@ -151,8 +153,12 @@ def _render_ir_frame(layers: list[dict], src_frames_by_input: dict[str, np.ndarr
         src_frames = src_frames_by_input[layer["input_id"]]
         src_idx = min(max(int(layer.get("src_n", 0)), 0), len(src_frames) - 1)
         src_frame = src_frames[src_idx].astype(np.float64)
-        ix = np.clip(np.round(sx * (src_frame.shape[1] / bw)).astype(int), 0, src_frame.shape[1] - 1)
-        iy = np.clip(np.round(sy * (src_frame.shape[0] / bh)).astype(int), 0, src_frame.shape[0] - 1)
+        ix = np.clip(
+            np.round(sx * (src_frame.shape[1] / bw)).astype(int), 0, src_frame.shape[1] - 1
+        )
+        iy = np.clip(
+            np.round(sy * (src_frame.shape[0] / bh)).astype(int), 0, src_frame.shape[0] - 1
+        )
         src_rgb = src_frame[iy, ix]
         effects = layer.get("effects") or {}
         if "mask" in effects:
@@ -163,7 +169,11 @@ def _render_ir_frame(layers: list[dict], src_frames_by_input: dict[str, np.ndarr
             kr, kg, kb = int(hex_c[0:2], 16), int(hex_c[2:4], 16), int(hex_c[4:6], 16)
             sim = float(key.get("similarity", 0.3))
             blend = float(key.get("blend", 0.1))
-            dist01 = np.sqrt((src_rgb[..., 0] - kr) ** 2 + (src_rgb[..., 1] - kg) ** 2 + (src_rgb[..., 2] - kb) ** 2) / (255.0 * math.sqrt(3.0))
+            dist01 = np.sqrt(
+                (src_rgb[..., 0] - kr) ** 2
+                + (src_rgb[..., 1] - kg) ** 2
+                + (src_rgb[..., 2] - kb) ** 2
+            ) / (255.0 * math.sqrt(3.0))
             alpha *= np.clip((dist01 - sim) / max(blend, 1e-6), 0.0, 1.0)
         alpha *= float(layer.get("alpha", 1.0))
         canvas = src_rgb * alpha[..., None] + canvas * (1.0 - alpha[..., None])
@@ -234,10 +244,25 @@ def test_a2_blank_gap_and_v2_tail_beyond_v1(tmp_path: Path) -> None:
     assert dx == 0 and dy == 0
     assert psnr >= 31.0
     box = ir["frames"][n]["layers"][0]["box"]
-    x0, y0, x1, y1 = int(box["x"]), int(box["y"]), int(box["x"] + box["w"]), int(box["y"] + box["h"])
-    for px, py in [(x0 + 2, (y0 + y1) // 2), (x1 - 3, (y0 + y1) // 2), ((x0 + x1) // 2, y0 + 2), ((x0 + x1) // 2, y1 - 3)]:
+    x0, y0, x1, y1 = (
+        int(box["x"]),
+        int(box["y"]),
+        int(box["x"] + box["w"]),
+        int(box["y"] + box["h"]),
+    )
+    for px, py in [
+        (x0 + 2, (y0 + y1) // 2),
+        (x1 - 3, (y0 + y1) // 2),
+        ((x0 + x1) // 2, y0 + 2),
+        ((x0 + x1) // 2, y1 - 3),
+    ]:
         assert ff_frames[n, py, px, 0] > 180 and ff_frames[n, py, px, 2] < 40
-    for px, py in [(x0 - 3, (y0 + y1) // 2), (x1 + 2, (y0 + y1) // 2), ((x0 + x1) // 2, y0 - 3), ((x0 + x1) // 2, y1 + 2)]:
+    for px, py in [
+        (x0 - 3, (y0 + y1) // 2),
+        (x1 + 2, (y0 + y1) // 2),
+        ((x0 + x1) // 2, y0 - 3),
+        ((x0 + x1) // 2, y1 + 2),
+    ]:
         assert ff_frames[n, py, px].max() < 25
 
 
@@ -317,21 +342,54 @@ def test_a2_upper_chroma_keying_and_rotation_parity(tmp_path: Path) -> None:
     green = _make_solid_mp4(tmp_path / "green.mp4", "green")
     textured = _make_lavfi_mp4(tmp_path / "testsrc2.mp4", f"testsrc2=s={W}x{H}:r={FPS}:d=4.00")
     segments = [
-        {"clip_id": "v1", "asset_id": "a0", "input_id": "I0", "track_id": "V1", "track_index": 2,
-         "asset_kind": "video", "source_start_us": 0, "source_end_us": 2 * US,
-         "timeline_start_us": 0, "timeline_end_us": 2 * US,
-         "layout": "fit", "audio_enabled": False, "gain_db": 0.0},
-        {"clip_id": "v2_key", "asset_id": "a1", "input_id": "I1", "track_id": "V2", "track_index": 1,
-         "asset_kind": "video", "source_start_us": 0, "source_end_us": 2 * US,
-         "timeline_start_us": 0, "timeline_end_us": 2 * US,
-         "layout": "fit", "audio_enabled": False, "gain_db": 0.0,
-         "transform": {"x": 0.3, "y": 0.5, "scale": 0.5},
-         "keying": {"color": "00FF00", "similarity": 0.35, "blend": 0.1}},
-        {"clip_id": "v3_rot", "asset_id": "a2", "input_id": "I2", "track_id": "V3", "track_index": 0,
-         "asset_kind": "video", "source_start_us": 0, "source_end_us": 2 * US,
-         "timeline_start_us": 0, "timeline_end_us": 2 * US,
-         "layout": "fit", "audio_enabled": False, "gain_db": 0.0,
-         "transform": {"x": 0.72, "y": 0.5, "scale": 0.4, "rotate": 15.0}},
+        {
+            "clip_id": "v1",
+            "asset_id": "a0",
+            "input_id": "I0",
+            "track_id": "V1",
+            "track_index": 2,
+            "asset_kind": "video",
+            "source_start_us": 0,
+            "source_end_us": 2 * US,
+            "timeline_start_us": 0,
+            "timeline_end_us": 2 * US,
+            "layout": "fit",
+            "audio_enabled": False,
+            "gain_db": 0.0,
+        },
+        {
+            "clip_id": "v2_key",
+            "asset_id": "a1",
+            "input_id": "I1",
+            "track_id": "V2",
+            "track_index": 1,
+            "asset_kind": "video",
+            "source_start_us": 0,
+            "source_end_us": 2 * US,
+            "timeline_start_us": 0,
+            "timeline_end_us": 2 * US,
+            "layout": "fit",
+            "audio_enabled": False,
+            "gain_db": 0.0,
+            "transform": {"x": 0.3, "y": 0.5, "scale": 0.5},
+            "keying": {"color": "00FF00", "similarity": 0.35, "blend": 0.1},
+        },
+        {
+            "clip_id": "v3_rot",
+            "asset_id": "a2",
+            "input_id": "I2",
+            "track_id": "V3",
+            "track_index": 0,
+            "asset_kind": "video",
+            "source_start_us": 0,
+            "source_end_us": 2 * US,
+            "timeline_start_us": 0,
+            "timeline_end_us": 2 * US,
+            "layout": "fit",
+            "audio_enabled": False,
+            "gain_db": 0.0,
+            "transform": {"x": 0.72, "y": 0.5, "scale": 0.4, "rotate": 15.0},
+        },
     ]
     ir, ff_frames, src_frames = _render_both(tmp_path, "s4", segments, [blue, green, textured])
     n = 30

@@ -10,6 +10,7 @@ import {
   createEditorCommandDispatcher,
   editorCommands,
   type ClipboardClipSnapshot,
+  type CommandResult,
   type CommandRuntimeContext,
   type EditorCommand,
 } from "./editorCommands.js";
@@ -69,9 +70,9 @@ export function App() {
   const [angleSyncOpen, setAngleSyncOpen] = useState(false);
   const [semanticSearchOpen, setSemanticSearchOpen] = useState(false);
   const [keyframeReviewOpen, setKeyframeReviewOpen] = useState(false);
-  const [editingToolsTool, setEditingToolsTool] = useState<"remove_pauses" | "beat_sync" | "lj_cut" | null>(null);
+  const [editingToolsTool, setEditingToolsTool] = useState<"remove_pauses" | "beat_sync" | "lj_cut" | "unify_loudness" | null>(null);
   const [editingToolsClipId, setEditingToolsClipId] = useState<string | null>(null);
-  const openEditingTools = (tool: "remove_pauses" | "beat_sync" | "lj_cut", clipId?: string | null) => {
+  const openEditingTools = (tool: "remove_pauses" | "beat_sync" | "lj_cut" | "unify_loudness", clipId?: string | null) => {
     setEditingToolsTool(tool);
     setEditingToolsClipId(clipId ?? selectedClip?.clip_id ?? null);
     setEditingGrammarOpen(true);
@@ -97,6 +98,9 @@ export function App() {
     ratePopOpen, setRatePopOpen, ratePopRef,
   } = useWorkspaceLayout();
   const draftTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const dispatchCommandRef = useRef<(id: string, payload?: Record<string, unknown>) => Promise<CommandResult>>(
+    async id => ({ ok: false, command: id, code: "EXECUTION_FAILED", message: "命令分发器尚未就绪" }),
+  );
   // 草稿/revision 镜像 ref：定时器触发时读取最新事实，避免闭包捕获过期 base。
   const timelineRef = useRef(timeline);
   const projectRef = useRef(project);
@@ -214,7 +218,7 @@ export function App() {
     timelineAssetMedia, ensureFilmstripForAsset,
     syntheticMediaUrls, projectStateReady, previewSourceResolver,
     waveformCache, syntheticAudioByClip, syntheticPipClips,
-    gestureHoldRef, pausePreviewPlayback, resumePreviewPlayback,
+    gestureActive, pausePreviewPlayback, resumePreviewPlayback,
     previewFromLibrary, exitLibraryPreview,
     scrubFromProgress, seekFromProgressRatio, seekFromProgress, seekVolumeFrom,
   } = usePreviewPlayback({
@@ -245,6 +249,7 @@ export function App() {
     setPreviewMode,
     videoRef,
     getRenderRatio: () => renderRatio,
+    dispatchCommand: (id, payload) => dispatchCommandRef.current(id, payload),
     showNotice: (text, tone) => showNotice(text, tone),
   });
   const {
@@ -269,6 +274,7 @@ export function App() {
     loadProjectData: selected => loadProjectData(selected),
     loadRenderData,
     trackRenderJob,
+    dispatchCommand: (id, payload) => dispatchCommandRef.current(id, payload),
     showNotice: (text, tone) => showNotice(text, tone),
   });
   const {
@@ -312,6 +318,7 @@ export function App() {
     renderPanelOpenRef,
     setExports,
     loadRenderData,
+    dispatchCommand: (id, payload) => dispatchCommandRef.current(id, payload),
     resetAiOnProjectSwitch,
     closePatch,
     setRevisionOpen,
@@ -403,12 +410,9 @@ export function App() {
         setSaveState("已保存");
         return;
       }
-      void window.desktop.saveTimelineDraft({ project_id: projectNow.project_id, draft: { schema_version: 1, base_revision_id: pending.base, document: pending.document } }).then(() => setSaveState("已保存")).catch(error => {
-        // 草稿是临时态：409（基线过期）说明已被更新事实取代，静默丢弃，避免错误风暴。
-        const text = errorCode(error);
-        if (text.includes("DRAFT_CONFLICT") || text.includes("409")) { setSaveState("已保存"); return; }
-        setSaveState("保存失败");
-        showNotice(safeErrorMessage(error, "时间线保存失败，请刷新后重试。"));
+      void dispatchCommandRef.current("timeline.saveDraft", {
+        baseRevisionId: pending.base,
+        document: pending.document,
       });
     }, 400);
   };
@@ -545,6 +549,15 @@ export function App() {
     playheadStore,
     clipboardClips: clipboardClips.current,
     setClipboardClips: next => { clipboardClips.current = next; },
+    restoreTimelineDraft: () => {
+      const state = timelineRef.current;
+      if (!state?.draft || state.draft.conflict || state.project_id !== projectRef.current?.project_id) return false;
+      pendingDraftRef.current = null;
+      if (draftTimer.current) clearTimeout(draftTimer.current);
+      setWorking(state.draft.document);
+      setSaveState("已保存");
+      return true;
+    },
     areClipboardAssetsInsertable: snapshots => insertableClipboardAssets(snapshots).length === snapshots.length,
     undoRedoInFlightRef: undoRedoInFlight,
     acceptState,
@@ -562,6 +575,29 @@ export function App() {
     renderDisabledReason,
     generatePreview: options => generatePreview(options),
     createExport: payload => createExport(payload),
+    createExportBatch: async payload => {
+      if (!project) return { ok: false, command: "export.createBatch", code: "PROJECT_REQUIRED", message: "需要项目" };
+      try {
+        const result = await window.desktop.createExportBatch({
+          project_id: project.project_id,
+          batch: {
+            timeline_revision_id: payload.timelineRevisionId as never,
+            directory_grant_id: payload.directoryGrantId as never,
+            items: payload.items.map(item => ({
+              rendition_snapshot_id: item.renditionSnapshotId as never,
+              preview_artifact_id: item.previewArtifactId as never,
+              encoder_mode: item.encoderMode,
+            })),
+          },
+        });
+        if (!projectRef.current || projectRef.current.project_id !== project.project_id) {
+          return { ok: false, command: "export.createBatch", code: "CANCELLED", message: "项目已切换" };
+        }
+        return { ok: true, command: "export.createBatch", data: { batch: result.batch, jobs: result.jobs } };
+      } catch (error) {
+        return { ok: false, command: "export.createBatch", code: "EXECUTION_FAILED", message: safeErrorMessage(error, "创建批次失败") };
+      }
+    },
     openRenderPanel: () => setRenderPanelOpen(true),
     openAi: () => openAi(),
     openPatch: () => openPatch(),
@@ -569,6 +605,7 @@ export function App() {
     refreshProjects: () => refreshProjects(),
     resetLayout: () => { setLeftWidth(320); setRightWidth(300); setTimelineHeight(230); },
     openShortcuts: () => setShortcutsOpen(true),
+    openTimelineLoudness: () => openEditingTools("unify_loudness"),
     openRevisionCompare: () => openRevisionCompare(),
     openShotRequirements: () => setShotRequirementsOpen(true),
     openGeneration: () => setGenerationOpen(true),
@@ -576,11 +613,16 @@ export function App() {
     openCommandSearch: () => setCommandSearchOpen(true),
   };
   const commandDispatcher = useMemo(() => createEditorCommandDispatcher(() => commandContextRef.current), []);
+  dispatchCommandRef.current = (id, payload) => commandDispatcher.dispatch(id, payload);
 
   const commandDisabledReason = (id: EditorCommand["id"]): string | undefined => commandDispatcher.disabledReason(id);
 
   const runCommand = (id: EditorCommand["id"]) => {
     void commandDispatcher.dispatch(id, {});
+  };
+
+  const dispatchSeek = (timeUs: number, commit: boolean) => {
+    void commandDispatcher.dispatch("playback.seek", { timeUs, commit });
   };
 
   const closeCommandSearch = () => { setCommandSearchOpen(false); setCommandQuery(""); setCommandIndex(0); };
@@ -619,7 +661,7 @@ export function App() {
     编辑: [{ label: "撤销", icon: Undo2, action: () => void undoRedo("undo"), disabled: Boolean(commandDisabledReason("timeline.undo")) }, { label: "重做", icon: Redo2, action: () => void undoRedo("redo"), disabled: Boolean(commandDisabledReason("timeline.redo")) }],
     时间线: [{ label: "创建空时间线", icon: SquarePlus, action: () => void createTimeline({ kind: "empty" }), disabled: Boolean(commandDisabledReason("timeline.create")) }, { divider: true }, { label: "拆分所选片段", icon: Scissors, action: () => runCommand("timeline.split"), disabled: Boolean(commandDisabledReason("timeline.split")) }, { label: "生成预览", icon: MonitorPlay, action: () => runCommand("preview.generate"), disabled: Boolean(commandDisabledReason("preview.generate")) }, { label: "导出", icon: Upload, action: () => runCommand("export.open"), disabled: Boolean(commandDisabledReason("export.open")) }],
     界面: [{ label: "恢复默认布局", icon: LayoutPanelLeft, action: () => { setLeftWidth(320); setRightWidth(300); setTimelineHeight(230); } }, { label: "命令搜索", icon: CommandIcon, action: () => setCommandSearchOpen(true) }, { label: "快捷键设置", icon: Keyboard, action: () => setShortcutsOpen(true) }],
-    工具: [{ group: "AI" }, { label: "Provider 设置", icon: FolderCog, action: () => setProviderSettingsOpen(true) }, { label: "AI 助手", icon: WandSparkles, action: () => setAgentOpen(true), disabled: !project }, { label: "AI 工作单", icon: WandSparkles, action: () => setWorklistOpen(true), disabled: !project }, { label: "AI 粗剪", icon: Sparkles, action: () => void openAi(), disabled: Boolean(commandDisabledReason("ai.open")) }, { label: "AI 修改", icon: WandSparkles, action: () => void openPatch(), disabled: Boolean(commandDisabledReason("ai.revise")) }, { label: "剪辑手法", icon: Scissors, action: () => openEditingTools("remove_pauses"), disabled: !project }, { label: "机位同步", icon: Video, action: () => setAngleSyncOpen(true), disabled: !project }, { label: "素材语义检索", icon: Search, action: () => setSemanticSearchOpen(true), disabled: !project }, { label: "关键帧外传审阅", icon: ImageIcon, action: () => setKeyframeReviewOpen(true), disabled: !project || !selectedAssetId }, { label: "剪辑语法（高级）", icon: Scissors, action: () => { setEditingToolsTool(null); setEditingGrammarOpen(true); }, disabled: !project }, { label: "版本比较", icon: GitCompare, action: () => void openRevisionCompare(), disabled: Boolean(commandDisabledReason("tools.compare")) }, { divider: true }, { label: "镜头需求", icon: Clapperboard, action: () => setShotRequirementsOpen(true), disabled: Boolean(commandDisabledReason("tools.shots")) }, { label: "生成验证（模拟）", icon: FlaskConical, action: () => setGenerationOpen(true), disabled: Boolean(commandDisabledReason("tools.verify")) }, { label: "真实图片生成", icon: ImageIcon, action: () => setProviderImageGenerationOpen(true), disabled: Boolean(commandDisabledReason("tools.imageGen")) }],
+    工具: [{ group: "AI" }, { label: "Provider 设置", icon: FolderCog, action: () => setProviderSettingsOpen(true) }, { label: "AI 助手", icon: WandSparkles, action: () => setAgentOpen(true), disabled: !project }, { label: "AI 工作单", icon: WandSparkles, action: () => setWorklistOpen(true), disabled: !project }, { label: "AI 粗剪", icon: Sparkles, action: () => void openAi(), disabled: Boolean(commandDisabledReason("ai.open")) }, { label: "AI 修改", icon: WandSparkles, action: () => void openPatch(), disabled: Boolean(commandDisabledReason("ai.revise")) }, { label: "剪辑手法", icon: Scissors, action: () => openEditingTools("remove_pauses"), disabled: !project }, { label: "机位同步", icon: Video, action: () => setAngleSyncOpen(true), disabled: !project }, { label: "素材语义检索", icon: Search, action: () => setSemanticSearchOpen(true), disabled: !project }, { label: "关键帧外传审阅", icon: ImageIcon, action: () => setKeyframeReviewOpen(true), disabled: !project || !selectedAssetId }, { label: "全片统一响度", icon: Scissors, action: () => runCommand("tools.loudness"), disabled: Boolean(commandDisabledReason("tools.loudness")) }, { label: "剪辑语法（高级）", icon: Scissors, action: () => { setEditingToolsTool(null); setEditingGrammarOpen(true); }, disabled: !project }, { label: "版本比较", icon: GitCompare, action: () => void openRevisionCompare(), disabled: Boolean(commandDisabledReason("tools.compare")) }, { divider: true }, { label: "镜头需求", icon: Clapperboard, action: () => setShotRequirementsOpen(true), disabled: Boolean(commandDisabledReason("tools.shots")) }, { label: "生成验证（模拟）", icon: FlaskConical, action: () => setGenerationOpen(true), disabled: Boolean(commandDisabledReason("tools.verify")) }, { label: "真实图片生成", icon: ImageIcon, action: () => setProviderImageGenerationOpen(true), disabled: Boolean(commandDisabledReason("tools.imageGen")) }],
     帮助: [{ label: "用户使用手册", icon: BookOpen, action: () => showNotice("请查看 docs/guides/user-manual.md", "info") }]
   };
   const alignmentCanvas = working && alignmentPreviewSize[renderRatio];
@@ -689,7 +731,7 @@ export function App() {
       setProjectSwitcherQuery={setProjectSwitcherQuery}
       projectSwitcherRef={projectSwitcherRef}
     />
-    <div className="banner-stack">{notice !== "" && <div className={`notice notice-${notice.tone}`} role="alert">{notice.text}</div>}{timeline?.draft && <div className="draft-banner"><span>{timeline.draft.conflict ? "检测到冲突草稿" : "检测到上次未恢复草稿"}</span><button disabled={timeline.draft.conflict} onClick={() => { setWorking(timeline.draft!.document); setSaveState("已保存"); }}>恢复</button><button onClick={() => void (async () => { await window.desktop.deleteTimelineDraft(project!.project_id); setTimeline({ ...timeline, draft: null }); })()}>丢弃</button></div>}</div>
+    <div className="banner-stack">{notice !== "" && <div className={`notice notice-${notice.tone}`} role="alert">{notice.text}</div>}{timeline?.draft && <div className="draft-banner"><span>{timeline.draft.conflict ? "检测到冲突草稿" : "检测到上次未恢复草稿"}</span><button disabled={timeline.draft.conflict} onClick={() => runCommand("timeline.restoreDraft")}>恢复</button><button onClick={() => runCommand("timeline.discardDraft")}>丢弃</button></div>}</div>
     <div className={`editor-workspace${leftPaneOpen ? "" : " library-closed"}`}>
       <LibraryPane
         leftPaneOpen={leftPaneOpen}
@@ -761,7 +803,6 @@ export function App() {
         working={working}
         selection={selection}
         setSelection={setSelection}
-        selectedClip={selectedClip}
         clipAtPlayhead={clipAtPlayhead}
         audioAsset={audioAsset}
         previewAsset={previewAsset}
@@ -842,7 +883,7 @@ export function App() {
         seenAnyTicketRef={seenAnyTicketRef}
         pausePreviewPlayback={pausePreviewPlayback}
         resumePreviewPlayback={resumePreviewPlayback}
-        gestureHoldRef={gestureHoldRef}
+        gestureActive={gestureActive}
         playing={playing}
         setPlaying={setPlaying}
         playhead={playhead}
@@ -864,7 +905,7 @@ export function App() {
         volRailRef={volRailRef}
         videoRef={videoRef}
         audioRef={audioRef}
-        togglePlayback={togglePlayback}
+        togglePlayback={() => runCommand("play.pause")}
         dispatchPlayhead={dispatchPlayhead}
         seekFromPlayback={seekFromPlayback}
         handlePreviewEnded={handlePreviewEnded}
@@ -892,10 +933,10 @@ export function App() {
         seekVolumeFrom={seekVolumeFrom}
       />
       {rightPaneOpen && <div className="resize-handle resize-handle-right" role="separator" aria-label="调整右侧面板宽度" onPointerDown={event => beginResize("right", event)} />}
-      <aside className={"properties-pane" + (rightPaneOpen ? "" : " pane-closed")} aria-label="上下文属性" role="region" hidden={!rightPaneOpen}>{selectedClip ? <ClipProperties clip={selectedClip} clipName={semanticAssetNames[selectedClip.asset_id]} locked={Boolean(working?.locked_elements?.includes(selectedClip.clip_id) || trackById.get(selectedClip.track_id)?.locked)} onAlign={alignmentHint ? undefined : alignSelectedFrames} alignmentHint={alignmentHint} onPatch={patchTimelineVoid} onDraft={queueDraft} working={working!} playheadUs={playhead} onOpenEditingTools={tool => openEditingTools(tool, selectedClip.clip_id)} baseRevisionId={timeline?.current_revision.timeline_revision_id ?? null} onAppliedTimeline={acceptState} /> : selectedCaption ? <CaptionProperties caption={selectedCaption} locked={Boolean(selectedCaption.source_clip_id && working?.locked_elements?.includes(selectedCaption.source_clip_id))} onPatch={patchTimelineVoid} onDraft={queueDraft} working={working!} /> : selectedTransition ? <TransitionProperties transition={selectedTransition} onPatch={patchTimelineVoid} /> : selectedClips.length > 1 ? <ClipGroupAlignmentProperties count={selectedClips.length} hint={alignmentHint} onAlign={alignmentHint ? undefined : alignSelectedFrames} onDistribute={visualSelectedCount >= 3 ? distributeSelectedFrames : undefined} distributionDisabled={Boolean(alignmentHint)} groupBounds={groupBounds} onEditBounds={editGroupBounds} /> : selectedAssetIds.size > 0 ? <AssetSelectionProperties entries={visibleAssets.filter(({ asset }) => selectedAssetIds.has(asset.asset_id)).map(({ asset }) => ({ id: asset.asset_id, name: asset.display_name, kind: assetKindLabels[asset.kind], meta: assetMetaText(asset), duration: assetDurationLabel(asset), status: availabilityLabels[asset.availability] }))} /> : <ProjectProperties project={project} saveState={saveState} authoritativePreview={authoritativePreview} previewIsStale={previewIsStale} renderDisabledReason={renderDisabledReason} onGeneratePreview={() => void generatePreview()} onCreateExport={openExportDialog} onOpenProjectDialog={() => setProjectDialogOpen(true)} />}</aside>
+      <aside className={"properties-pane" + (rightPaneOpen ? "" : " pane-closed")} aria-label="上下文属性" role="region" hidden={!rightPaneOpen}>{selectedClip ? <ClipProperties clip={selectedClip} clipName={semanticAssetNames[selectedClip.asset_id]} locked={Boolean(working?.locked_elements?.includes(selectedClip.clip_id) || trackById.get(selectedClip.track_id)?.locked)} onAlign={alignmentHint ? undefined : alignSelectedFrames} alignmentHint={alignmentHint} onPatch={patchTimelineVoid} onDraft={queueDraft} working={working!} playheadUs={playhead} onOpenEditingTools={tool => openEditingTools(tool, selectedClip.clip_id)} baseRevisionId={timeline?.current_revision.timeline_revision_id ?? null} onAppliedTimeline={acceptState} /> : selectedCaption ? <CaptionProperties caption={selectedCaption} locked={Boolean(selectedCaption.source_clip_id && working?.locked_elements?.includes(selectedCaption.source_clip_id))} onPatch={patchTimelineVoid} onDraft={queueDraft} working={working!} /> : selectedTransition ? <TransitionProperties transition={selectedTransition} onPatch={patchTimelineVoid} /> : selectedClips.length > 1 ? <ClipGroupAlignmentProperties count={selectedClips.length} hint={alignmentHint} onAlign={alignmentHint ? undefined : alignSelectedFrames} onDistribute={visualSelectedCount >= 3 ? distributeSelectedFrames : undefined} distributionDisabled={Boolean(alignmentHint)} groupBounds={groupBounds} onEditBounds={editGroupBounds} /> : selectedAssetIds.size > 0 ? <AssetSelectionProperties entries={visibleAssets.filter(({ asset }) => selectedAssetIds.has(asset.asset_id)).map(({ asset }) => ({ id: asset.asset_id, name: asset.display_name, kind: assetKindLabels[asset.kind], meta: assetMetaText(asset), duration: assetDurationLabel(asset), status: availabilityLabels[asset.availability] }))} /> : <ProjectProperties project={project} saveState={saveState} authoritativePreview={authoritativePreview} previewIsStale={previewIsStale} renderDisabledReason={renderDisabledReason} onGeneratePreview={() => runCommand("preview.generate")} onCreateExport={openExportDialog} onOpenProjectDialog={() => setProjectDialogOpen(true)} />}</aside>
     </section>
     <div className="timeline-resize-handle" role="separator" aria-label="调整时间线高度" onPointerDown={event => beginResize("timeline", event)} />
-    <TimelinePanel projectId={project?.project_id} document={working} activeTransitions={timeline?.active_transitions ?? []} selection={selection} setSelection={(sel) => { setSelection(sel); exitLibraryPreview(); }} onPatch={patchTimelineVoid} onDropAsset={dropAsset} onReplaceAssetDrop={(ids, targetClipId, intent) => dropAsset(ids, intent.slot, intent.trackId ?? undefined, undefined, intent, targetClipId)} coverUrl={coverUrl} onCaptureCover={() => setCoverDialogOpen(true)} canUndo={Boolean(timeline?.can_undo)} canRedo={Boolean(timeline?.can_redo)} onUndo={() => void undoRedo("undo")} onRedo={() => void undoRedo("redo")} assetMedia={timelineAssetMedia} waveformCache={waveformCache} playheadStore={playheadStore} onSeek={(timeUs) => { if (libraryPreviewId) exitLibraryPreview(); seekWhileScrubbing(timeUs); }} onSeekCommit={timeUs => { exitLibraryPreview(); commitScrub(timeUs); }} onRangeChange={setPlaybackRange} onCommand={(id) => runCommand(id)} meterLevels={meterLevels} playing={playing} />
+      <TimelinePanel projectId={project?.project_id} document={working} activeTransitions={timeline?.active_transitions ?? []} selection={selection} setSelection={(sel) => { setSelection(sel); exitLibraryPreview(); }} onPatch={patchTimelineVoid} onDropAsset={dropAsset} onReplaceAssetDrop={(ids, targetClipId, intent) => dropAsset(ids, intent.slot, intent.trackId ?? undefined, undefined, intent, targetClipId)} coverUrl={coverUrl} onCaptureCover={() => setCoverDialogOpen(true)} canUndo={Boolean(timeline?.can_undo)} canRedo={Boolean(timeline?.can_redo)} onUndo={() => void undoRedo("undo")} onRedo={() => void undoRedo("redo")} assetMedia={timelineAssetMedia} waveformCache={waveformCache} playheadStore={playheadStore} onSeek={timeUs => dispatchSeek(timeUs, false)} onSeekCommit={timeUs => dispatchSeek(timeUs, true)} onRangeChange={setPlaybackRange} onCommand={(id) => runCommand(id)} meterLevels={meterLevels} playing={playing} />
     </div>
     </div>
     <WorkspaceFooter

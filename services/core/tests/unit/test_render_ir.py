@@ -14,7 +14,9 @@ def _geometry(width: int = 1920, height: int = 1080) -> dict:
     return {"video_streams": [{"width": width, "height": height, "sample_aspect_ratio": "1:1"}]}
 
 
-def _segment(clip_id: str, src0: int, src1: int, tl0: int, tl1: int, *, asset_idx: int = 0, **extra) -> dict:
+def _segment(
+    clip_id: str, src0: int, src1: int, tl0: int, tl1: int, *, asset_idx: int = 0, **extra
+) -> dict:
     base = {"clip_id": clip_id, "track_id": "V1", "track_index": 1, "asset_kind": "video",
             "asset_id": f"asset{asset_idx}", "input_id": f"I{asset_idx}",
             "source_start_us": src0, "source_end_us": src1,
@@ -150,11 +152,22 @@ def test_every_openfilm_move_preset_is_explicitly_fail_closed(preset_id: str) ->
 
 
 def test_transition_borrowed_offset_and_blend() -> None:
-    plan = _plan([
-        _segment("a", 0, 20 * US, 0, 20 * US,
-                 transition_in={"transition_id": "t", "kind": "fade", "duration_us": 1 * US}),
-        _segment("b", 0, 25 * US, 20 * US, 45 * US),
-    ], transitions=[{"transition_id": "t", "after_clip_id": "a", "kind": "fade", "duration_us": 1 * US}])
+    plan = _plan(
+        [
+            _segment(
+                "a",
+                0,
+                20 * US,
+                0,
+                20 * US,
+                transition_in={"transition_id": "t", "kind": "fade", "duration_us": 1 * US},
+            ),
+            _segment("b", 0, 25 * US, 20 * US, 45 * US),
+        ],
+        transitions=[
+            {"transition_id": "t", "after_clip_id": "a", "kind": "fade", "duration_us": 1 * US}
+        ],
+    )
     frames = _frames(plan)
     # 输出时长 = 45s − 1s 借用 = 44s；blend 窗口 [19, 20)
     assert len(frames) == 44 * 30
@@ -336,11 +349,22 @@ def test_overlay_only_audio_tail_still_extends() -> None:
 
 
 def test_output_duration_uses_borrow_compression() -> None:
-    plan = _plan([
-        _segment("a", 0, 5 * US, 0, 5 * US,
-                 transition_in={"transition_id": "t", "kind": "fade", "duration_us": 500_000}),
-        _segment("b", 0, 5 * US, 5 * US, 10 * US),
-    ], transitions=[{"transition_id": "t", "after_clip_id": "a", "kind": "fade", "duration_us": 500_000}])
+    plan = _plan(
+        [
+            _segment(
+                "a",
+                0,
+                5 * US,
+                0,
+                5 * US,
+                transition_in={"transition_id": "t", "kind": "fade", "duration_us": 500_000},
+            ),
+            _segment("b", 0, 5 * US, 5 * US, 10 * US),
+        ],
+        transitions=[
+            {"transition_id": "t", "after_clip_id": "a", "kind": "fade", "duration_us": 500_000}
+        ],
+    )
     ir = project_preview_ir(plan, _probe(plan))
     # 时间线 10s，借用 0.5s → 输出 9.5s（285 帧），非时间线口径的 300 帧
     assert ir["canvas"]["duration_frames"] == 285
@@ -380,13 +404,19 @@ def test_resolved_caption_styles() -> None:
         "outline": 4, "shadow": 0, "border_style": 1, "margin_v": 150}}
 
 
-@pytest.mark.parametrize("mutation,fragment", [
-    # P231 统一盒模型：mask/keying/关键帧全视觉段放行（不再按 track_id 拒绝）；
-    # 保留的硬失败 = 倒放、非法关键帧属性、非法转场类型。
-    ({"reverse_playback": True}, "reverse_playback（倒放）"),
-    ({"keyframes": {"blink": {"frames": [{"t_us": 0, "v": 1.0}]}}}, "关键帧属性"),
-    ({"transition_in": {"transition_id": "t", "kind": "dissolve", "duration_us": US}}, "转场 dissolve"),
-])
+@pytest.mark.parametrize(
+    "mutation,fragment",
+    [
+        # P231 统一盒模型：mask/keying/关键帧全视觉段放行（不再按 track_id 拒绝）；
+        # 保留的硬失败 = 倒放、非法关键帧属性、非法转场类型。
+        ({"reverse_playback": True}, "reverse_playback（倒放）"),
+        ({"keyframes": {"blink": {"frames": [{"t_us": 0, "v": 1.0}]}}}, "关键帧属性"),
+        (
+            {"transition_in": {"transition_id": "t", "kind": "dissolve", "duration_us": US}},
+            "转场 dissolve",
+        ),
+    ],
+)
 def test_whitelist_hard_fail(mutation: dict, fragment: str) -> None:
     plan = _plan([_segment("a", 0, 2 * US, 0, 2 * US, **mutation)])
     with pytest.raises(DomainError) as exc:
@@ -547,7 +577,9 @@ def test_audio_output_window_shifted_by_transition_borrow() -> None:
         _segment("b", 0, 25 * US, 20 * US, 45 * US),
         _audio_segment("a1", 20 * US, 40 * US, asset_idx=1),
     ])
-    plan["transitions"] = [{"transition_id": "t", "after_clip_id": "a", "kind": "fade", "duration_us": 1 * US}]
+    plan["transitions"] = [
+        {"transition_id": "t", "after_clip_id": "a", "kind": "fade", "duration_us": 1 * US}
+    ]
     ir = project_preview_ir(plan, _probe(plan))
     by_id = {segment["clip_id"]: segment for segment in ir["segments"]}
     # a 起点在借用点之前：不前移（结束端因借用不连续，起点语义优先）
@@ -640,11 +672,22 @@ def test_v2_v2_overlap_second_duplicate_input() -> None:
 def test_transition_pair_not_split_by_borrow_overlap() -> None:
     # 转场借用对：输出时间轴上重叠（blend 区），但输入 timeline 窗口首尾相接
     # 不重叠 → 不拆分（影子槽机制保持原语义）
-    plan = _plan([
-        _segment("a", 0, 20 * US, 0, 20 * US,
-                 transition_in={"transition_id": "t", "kind": "fade", "duration_us": 1 * US}),
-        _segment("b", 0, 25 * US, 20 * US, 45 * US, asset_idx=1),
-    ], transitions=[{"transition_id": "t", "after_clip_id": "a", "kind": "fade", "duration_us": 1 * US}])
+    plan = _plan(
+        [
+            _segment(
+                "a",
+                0,
+                20 * US,
+                0,
+                20 * US,
+                transition_in={"transition_id": "t", "kind": "fade", "duration_us": 1 * US},
+            ),
+            _segment("b", 0, 25 * US, 20 * US, 45 * US, asset_idx=1),
+        ],
+        transitions=[
+            {"transition_id": "t", "after_clip_id": "a", "kind": "fade", "duration_us": 1 * US}
+        ],
+    )
     ir = project_preview_ir(plan, _probe(plan))
     assert [item["input_id"] for item in ir["inputs"]] == ["I0", "I1"]
 

@@ -47,7 +47,9 @@ def test_v24_creates_tables_and_immutable_triggers(tmp_path: Path) -> None:
             sql.execute("DELETE FROM editing_grammar_proposals WHERE id='g1'")
 
 
-def test_v24_append_only_checksums_preserved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_v24_append_only_checksums_preserved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import aivs_core.database as database_module
 
     path = tmp_path / "legacy.db"

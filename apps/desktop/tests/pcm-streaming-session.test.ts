@@ -160,6 +160,26 @@ afterEach(() => {
 });
 
 describe("B15 流式音频会话接入", () => {
+  it("带片头空白的长片只预热源入点所在 PCM 块，不读取整段媒体", async () => {
+    const { ensureCalls, fetchMock } = installAudioFakes(new Map([[96_000, 96_000]]));
+    const ir = longAudioIr(869_417_007);
+    Object.assign(ir.segments[0]!, {
+      timeline_start_us: 1_000_000, output_start_us: 1_000_000, source_start_us: 3_000_000,
+    });
+    const source = "aivideo://media/long";
+    const session = await PreviewSession.create(
+      document.createElement("div"), ir, new Map([["asset_video", source]]),
+      AUDIO_BY_CLIP, undefined, null, undefined, "project_1",
+    );
+    try {
+      session.play();
+      await vi.waitFor(() => expect(ensureCalls).toContain(96_000));
+      expect(fetchMock.mock.calls.some(([url]) => url === source)).toBe(false);
+    } finally {
+      session.dispose();
+    }
+  });
+
   it("长素材（60s）：入段流式——configure + 初始块请求 + append-chunk transfer", async () => {
     const chunks = new Map([[0, 96_000], [96_000, 96_000]]);
     const { ensureCalls, mediaCalls } = installAudioFakes(chunks);

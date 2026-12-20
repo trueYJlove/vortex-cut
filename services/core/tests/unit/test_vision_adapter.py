@@ -19,6 +19,7 @@ from aivs_core.media.vision_adapter import (
     VISION_MAX_TOKENS,
     VISION_RETRY_MAX_TOKENS,
     VisionRequest,
+    _strip_json_fence,  # noqa: PLC2701 负向对照要直接观测它
     build_body,
     build_instruction,
     build_messages,
@@ -27,7 +28,6 @@ from aivs_core.media.vision_adapter import (
     tagging_schema,
     vision_adapter_supported,
 )
-from aivs_core.media.vision_adapter import _strip_json_fence  # noqa: PLC2701 负向对照要直接观测它
 
 LABELS = ("人物", "动物", "建筑")
 
@@ -231,9 +231,19 @@ def test_prose_around_a_fence_is_rejected() -> None:
     放宽成全文搜围栏子串会让模型可以在 JSON 前后随意夹带任意文字，
     那已经不是修编码，而是引入一个没有契约的容错。
     """
-    padded = "Here you go:\n```json\n" + json.dumps({"labels": [], "notes": None}) + "\n```\nHope this helps."
+    padded = (
+        "Here you go:\n```json\n"
+        + json.dumps({"labels": [], "notes": None})
+        + "\n```\nHope this helps."
+    )
     with pytest.raises(ValueError):
         parse_tag_response(_completion(padded), LABELS)
+
+
+@pytest.mark.parametrize("value", [None, [], "unexpected"])
+def test_non_object_response_raises(value: object) -> None:
+    with pytest.raises(ValueError, match="provider response must be an object"):
+        parse_tag_response(value, LABELS)
 
 
 def test_missing_choices_raises() -> None:

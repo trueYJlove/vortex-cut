@@ -9,7 +9,8 @@ from typing import Any
 
 from .database import Database, json_dumps, json_loads, utc_now
 from .ids import new_id
-from .payload_store import ExpiringPayloadStore, is_expired as _expired
+from .payload_store import ExpiringPayloadStore
+from .payload_store import is_expired as _expired
 from .planning import ProviderRepository, canonical_json, invocation_cost, sha256
 from .projects import DomainError
 from .providers import (
@@ -24,7 +25,6 @@ from .providers import (
     timeline_patch_adapter_supported,
 )
 from .timeline import AI_PATCH_OPERATIONS, TimelineService, timeline_diff
-
 
 TimelinePatchPayloadStore = ExpiringPayloadStore
 PendingTimelinePatchEgressStore = ExpiringPayloadStore
@@ -111,7 +111,7 @@ class TimelinePatchPlanningService:
     def _validate_probe_domain(self, value: dict[str, Any]) -> None:
         """Exercise the same TimelinePatch domain boundary with synthetic-only rows."""
         with self.db.connection() as db:
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             try:
                 project_id = "probe_project"
                 db.execute(
@@ -516,7 +516,7 @@ class TimelinePatchPlanningService:
             )
             job_id = f"job_{new_id()}"
             atomic_job = hasattr(jobs, "insert_timeline_patch_job") and hasattr(jobs, "get")
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             try:
                 db.execute(
                     "INSERT INTO timeline_patch_egress_consents(id,egress_preview_id,payload_sha256,created_at) VALUES (?,?,?,?)",  # noqa: E501
@@ -661,7 +661,7 @@ class TimelinePatchPlanningService:
             secret = self.vault.for_request(provider["provider_config_id"])
             now = utc_now()
             with self.db.connection() as db:
-                db.execute("BEGIN")
+                db.execute("BEGIN IMMEDIATE")
                 try:
                     updated = db.execute(
                         "UPDATE timeline_patch_egress_consents SET consumed_at=? WHERE id=? AND consumed_at IS NULL",  # noqa: E501
@@ -733,7 +733,7 @@ class TimelinePatchPlanningService:
             stage("persisting_proposal")
             proposal_id, finished = f"timeline_patch_proposal_{new_id()}", utc_now()
             with self.db.connection() as db:
-                db.execute("BEGIN")
+                db.execute("BEGIN IMMEDIATE")
                 try:
                     db.execute(
                         "INSERT INTO timeline_patch_proposals(id,generation_id,project_id,base_revision_id,base_document_sha256,provider_config_id,patch_json,patch_sha256,proposed_document_sha256,diff_json,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",  # noqa: E501
@@ -809,7 +809,7 @@ class TimelinePatchPlanningService:
         status = "cancelled" if code == "PROVIDER_CANCELLED" else "failed"
         now = utc_now()
         with self.db.connection() as db:
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             try:
                 db.execute(
                     "UPDATE provider_invocations SET status=?,finished_at=?,provider_may_have_processed=?,error_code=?,error_message=? WHERE id=?",  # noqa: E501
@@ -911,7 +911,7 @@ class TimelinePatchPlanningService:
         if set(request) != {"base_revision_id", "proposed_document_sha256"}:
             raise DomainError("TIMELINE_PATCH_PROPOSAL_INVALID", "应用请求无效")
         with self.db.connection() as db:
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             try:
                 row = db.execute(
                     "SELECT * FROM timeline_patch_proposals WHERE id=? AND project_id=?",

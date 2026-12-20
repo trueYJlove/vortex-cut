@@ -22,7 +22,13 @@ from .ass import CaptionResources, build_ass, build_rendition_ass
 from .ffmpeg import build_timeline_args, run_timeline_render
 from .ir import resolved_caption_styles
 from .ir_disk_cache import PreviewIrDiskCache, asset_fingerprint_list
-from .plan import COMPILER_VERSION, EXPORT_RESOLUTION_SHORT_EDGE, REFRAME_COMPILER_VERSION, RenderPlanCompiler
+from .plan import (
+    COMPILER_VERSION,
+    EXPORT_RESOLUTION_SHORT_EDGE,
+    FONT_BUNDLE_VERSION,
+    REFRAME_COMPILER_VERSION,
+    RenderPlanCompiler,
+)
 from .validation import validate_rendered_media
 
 logger = logging.getLogger(__name__)
@@ -219,6 +225,11 @@ class DirectoryGrantStore:
         grant["claimed_by"] = batch_id
         return grant
 
+    def release(self, grant_id: str, batch_id: str) -> None:
+        grant = self._grants.get(grant_id)
+        if grant and grant["claimed_by"] == batch_id:
+            grant["claimed_by"] = None
+
     def resolve(self, grant_id: str, batch_id: str) -> dict[str, Any]:
         grant = self._require(grant_id)
         if grant["claimed_by"] != batch_id:
@@ -379,7 +390,9 @@ class RenderCoordinator:
             if key not in self.preview_probe_cache:
                 # 异步解析：同步 resolve 含全文件 SHA-256，在事件循环上逐个执行
                 # 会堵死 accept（100 素材投影实测）；线程池版本语义不变。
-                path = Path((await self.projects.resolve_asset_path_async(item["asset_id"]))["path"])
+                path = Path(
+                    (await self.projects.resolve_asset_path_async(item["asset_id"]))["path"]
+                )
                 # A07：经会话缓存的 probe（键含 fingerprint+stat+build）；
                 # 同素材跨 revision 的 IR 重建复用同一次探测结果。
                 self.preview_probe_cache[key] = await self._probe(
@@ -579,74 +592,87 @@ class RenderCoordinator:
         from .input_window import plan_input_windows
 
         input_windows = plan_input_windows(plan, segment_probes)
-        bundle, presets, font_path = self.caption_resources.load()
+        has_captions = bool(plan["captions"]["items"])
+        bundle: dict[str, Any] | None = None
+        presets: dict[str, Any] | None = None
+        if has_captions:
+            bundle, presets, _font_path = self.caption_resources.load()
         work = self.data_dir / "jobs" / job_id / "work"
         artifact_dir = self.data_dir / "jobs" / job_id / "artifacts"
-        work.mkdir(parents=True, exist_ok=True)
-        artifact_dir.mkdir(parents=True, exist_ok=True)
-        fonts = work / "fonts"
-        fonts.mkdir(exist_ok=True)
-        # 多字体：全部注册字体拷入渲染 cwd（libass fontsdir 按名匹配；
-        # override \fn 引用任何注册字体均可命中）。
-        _bundle, _presets, _default_font = self.caption_resources.load()
-        for font in _bundle["fonts"]:
-            font_file = self.caption_resources.font_dir / font["file"]
-            shutil.copy2(font_file, fonts / font_file.name)
-        if rendition_snapshot_id or reframe_snapshot_id:
-            if self.rendition_presets is None:
-                raise DomainError("RENDITION_SNAPSHOT_INVALID", "画幅预设未加载")
-            rendition_id = self._snapshot_rendition_id(
-                rendition_snapshot_id or plan["base_rendition_snapshot_id"]
-            )
-            (work / "captions.ass").write_text(
-                build_rendition_ass(
-                    plan["captions"]["items"],
-                    bundle,
-                    self.rendition_presets.caption_style(rendition_id),
-                ),
-                encoding="utf-8-sig",
-            )
-        else:
-            (work / "captions.ass").write_text(
-                build_ass(
-                    plan["captions"]["items"],
-                    bundle,
-                    presets,
-                    (int(plan["output"]["width"]), int(plan["output"]["height"])),
-                ),
-                encoding="utf-8-sig",
-            )
-        destination_grant = None
-        if mode == "final_export":
-            if rendition_snapshot_id or reframe_snapshot_id:
-                if self.directory_grants is None:
-                    raise DomainError("EXPORT_DIRECTORY_GRANT_INVALID", "导出目录授权不可用")
-                destination_grant = self.directory_grants.resolve(
-                    payload["directory_grant_id"],
-                    payload.get("reframe_export_batch_id") or payload["export_batch_id"],
-                )
-                target = Path(destination_grant["path"]) / payload["destination_display_name"]
-                if (
-                    target.parent.resolve() != Path(destination_grant["path"]).resolve()
-                    or target.suffix.lower() != ".mp4"
-                    or target.exists()
-                    or target.is_symlink()
-                ):
-                    raise DomainError("EXPORT_DESTINATION_EXISTS", "导出目标已存在")
+        try:
+            work.mkdir(parents=True, exist_ok=True)
+            artifact_dir.mkdir(parents=True, exist_ok=True)
+            if has_captions:
+                assert bundle is not None and presets is not None
+                fonts = work / "fonts"
+                fonts.mkdir(exist_ok=True)
+                # Flat per-job font names keep libass lookup stable. Hard links reuse
+                # the packaged font bytes; cross-volume filesystems fall back to copy.
+                for font in bundle["fonts"]:
+                    font_file = self.caption_resources.font_dir / font["file"]
+                    linked_font = fonts / font_file.name
+                    try:
+                        os.link(font_file, linked_font)
+                    except OSError:
+                        shutil.copy2(font_file, linked_font)
+                if rendition_snapshot_id or reframe_snapshot_id:
+                    if self.rendition_presets is None:
+                        raise DomainError("RENDITION_SNAPSHOT_INVALID", "画幅预设未加载")
+                    rendition_id = self._snapshot_rendition_id(
+                        rendition_snapshot_id or plan["base_rendition_snapshot_id"]
+                    )
+                    (work / "captions.ass").write_text(
+                        build_rendition_ass(
+                            plan["captions"]["items"],
+                            bundle,
+                            self.rendition_presets.caption_style(rendition_id),
+                        ),
+                        encoding="utf-8-sig",
+                    )
+                else:
+                    (work / "captions.ass").write_text(
+                        build_ass(
+                            plan["captions"]["items"],
+                            bundle,
+                            presets,
+                            (int(plan["output"]["width"]), int(plan["output"]["height"])),
+                        ),
+                        encoding="utf-8-sig",
+                    )
+            destination_grant = None
+            if mode == "final_export":
+                if rendition_snapshot_id or reframe_snapshot_id:
+                    if self.directory_grants is None:
+                        raise DomainError("EXPORT_DIRECTORY_GRANT_INVALID", "导出目录授权不可用")
+                    destination_grant = self.directory_grants.resolve(
+                        payload["directory_grant_id"],
+                        payload.get("reframe_export_batch_id") or payload["export_batch_id"],
+                    )
+                    target = Path(destination_grant["path"]) / payload["destination_display_name"]
+                    if (
+                        target.parent.resolve() != Path(destination_grant["path"]).resolve()
+                        or target.suffix.lower() != ".mp4"
+                        or target.exists()
+                        or target.is_symlink()
+                    ):
+                        raise DomainError("EXPORT_DESTINATION_EXISTS", "导出目标已存在")
+                else:
+                    destination_grant = self.destinations.resolve(
+                        payload["destination_grant_id"], job_id
+                    )
+                    target = Path(destination_grant["path"])
+                    if target.exists() and not destination_grant["overwrite_authorized"]:
+                        raise DomainError("EXPORT_DESTINATION_EXISTS", "导出目标已存在")
+                output = target.parent / f".{target.stem}.{job_id}.aivs-tmp.mp4"
             else:
-                destination_grant = self.destinations.resolve(
-                    payload["destination_grant_id"], job_id
-                )
-                target = Path(destination_grant["path"])
-                if target.exists() and not destination_grant["overwrite_authorized"]:
-                    raise DomainError("EXPORT_DESTINATION_EXISTS", "导出目标已存在")
-            output = target.parent / f".{target.stem}.{job_id}.aivs-tmp.mp4"
-        else:
-            output = work / "authoritative-preview.mp4"
-        expected_duration = _rendered_duration_us(plan["segments"])
-        # phase 注入时统一走分段进度回调（编码/校验/哈希共同推进总进度）；
-        # 旧调用方（phase=None）保持裸总进度语义。
-        report = progress if phase is None else _phase_aware_progress(progress, phase)
+                output = work / "authoritative-preview.mp4"
+            expected_duration = _rendered_duration_us(plan["segments"])
+            # phase 注入时统一走分段进度回调（编码/校验/哈希共同推进总进度）；
+            # 旧调用方（phase=None）保持裸总进度语义。
+            report = progress if phase is None else _phase_aware_progress(progress, phase)
+        except BaseException:
+            shutil.rmtree(work, ignore_errors=True)
+            raise
         # 编码器候选：先用请求的编码器；若它是硬件编码器（本机 QSV/AMF/NVENC 可能
         # 间歇性失败），渲染失败后自动降级到软件编码 libopenh264 重试一次。
         requested_encoder = row["encoder_requested"]
@@ -727,6 +753,8 @@ class RenderCoordinator:
                     # 区分错误码、不进入重试乘法）。
                     if str(exc).startswith("RENDER_VALIDATION_TIMEOUT"):
                         raise DomainError("RENDER_VALIDATION_TIMEOUT", str(exc)) from exc
+                    if str(exc).startswith("RENDER_STALL_TIMEOUT"):
+                        raise DomainError("RENDER_STALL_TIMEOUT", str(exc)) from exc
                     last_error_detail = str(exc)
                     if attempt_index < len(encoders_to_try):
                         self._invalidate_encoder_smoke(encoder)
@@ -762,7 +790,7 @@ class RenderCoordinator:
             toolchain = payload["toolchain"]
             now = utc_now()
             with self.database.connection() as db:
-                db.execute("BEGIN")
+                db.execute("BEGIN IMMEDIATE")
                 try:
                     db.execute(
                         "INSERT INTO artifacts(id,job_id,kind,path,size_bytes,sha256,"
@@ -836,6 +864,7 @@ class RenderCoordinator:
             return result
         finally:
             output.unlink(missing_ok=True)
+            shutil.rmtree(work, ignore_errors=True)
 
     def _set_attempt(self, job_id: str, attempt: int) -> None:
         with self.database.connection() as db:
@@ -1010,8 +1039,13 @@ class RenderService:
         if frame_rate not in (24, 25, 30, 60):
             raise DomainError("EXPORT_FRAME_RATE_INVALID", "导出帧率不合法")
         plan = await _compile_off_loop(
-            self.compiler, project_id, timeline_revision_id, "final_export", output_ratio=output_ratio,
-            resolution=resolution, frame_rate=frame_rate,
+            self.compiler,
+            project_id,
+            timeline_revision_id,
+            "final_export",
+            output_ratio=output_ratio,
+            resolution=resolution,
+            frame_rate=frame_rate,
         )
         encoder, fallback = await self.encoders.choose(encoder_mode)
         toolchain = await self._toolchain(encoder, fallback)
@@ -1273,7 +1307,7 @@ class RenderService:
                 raise DomainError("EXPORT_NOT_FOUND", "导出记录不存在")
             if Path(row["path"]).is_file():
                 raise DomainError("EXPORT_STILL_PRESENT", "导出文件仍存在，不能移除记录")
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             try:
                 db.execute("DELETE FROM export_records WHERE id=?", (export_record_id,))
                 # 孤儿判定：artifact 同时服务 export_records（成品发布）与
@@ -1285,7 +1319,9 @@ class RenderService:
                     (row["artifact_id"], row["artifact_id"]),
                 ).fetchone() is None
                 if orphan:
-                    db.execute("DELETE FROM render_artifacts WHERE artifact_id=?", (row["artifact_id"],))
+                    db.execute(
+                        "DELETE FROM render_artifacts WHERE artifact_id=?", (row["artifact_id"],)
+                    )
                     db.execute("DELETE FROM artifacts WHERE id=?", (row["artifact_id"],))
                 db.execute("COMMIT")
             except Exception:
@@ -1402,7 +1438,7 @@ class RenderService:
         return {
             "compiler_version": COMPILER_VERSION,
             "preset_version": 1,
-            "font_bundle_version": 1,
+            "font_bundle_version": FONT_BUNDLE_VERSION,
             "ffmpeg_version": self._ffmpeg_version,
             "encoder": encoder,
             "fallback_reason": fallback,
@@ -1432,15 +1468,21 @@ def _rendered_duration_us(segments: list[dict[str, Any]]) -> int:
     if not visual:
         return max(int(segment["timeline_end_us"]) for segment in segments)
     total = max(int(segment["timeline_end_us"]) for segment in visual)
+    track_ids = {str(segment.get("track_id", "V1")) for segment in visual}
+    base_track_id = "V1" if "V1" in track_ids else sorted(track_ids)[0]
+    base_track = sorted(
+        (segment for segment in visual if str(segment.get("track_id", "V1")) == base_track_id),
+        key=lambda segment: int(segment["timeline_start_us"]),
+    )
     transition_total = 0
-    for index in range(len(visual) - 1):
-        transition = visual[index].get("transition_in")
+    for index in range(len(base_track) - 1):
+        transition = base_track[index].get("transition_in")
         if not isinstance(transition, dict):
             continue
-        successor = visual[index + 1]
-        # P231 Q5：与 IR/ffmpeg 同口径，转场借用只在同轨邻接时计入时长。
-        if (successor.get("track_id") == visual[index].get("track_id")
-                and int(successor["timeline_start_us"]) == int(visual[index]["timeline_end_us"])):
+        successor = base_track[index + 1]
+        # Only the base track enters FFmpeg's concat/transition chain; other
+        # tracks overlay it and cannot shorten the final output duration.
+        if int(successor["timeline_start_us"]) == int(base_track[index]["timeline_end_us"]):
             transition_total += int(transition["duration_us"])
     return max(1, total - transition_total)
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from test_timeline import _create, _patch, _service
 
 from aivs_core.editing_grammar import EditingGrammarService, RemovePausesPlanner
 from aivs_core.editing_grammar.silence import (
@@ -13,10 +14,11 @@ from aivs_core.editing_grammar.silence import (
 )
 from aivs_core.projects import DomainError
 from aivs_core.timeline import MIN_VIDEO_US
-from test_timeline import _create, _patch, _service
 
 
-def _samples_for_ranges(silent: list[tuple[int, int]], *, start: int, end: int, step: int = 100_000):
+def _samples_for_ranges(
+    silent: list[tuple[int, int]], *, start: int, end: int, step: int = 100_000
+):
     samples = []
     ts = start
     while ts < end:

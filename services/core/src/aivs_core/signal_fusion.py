@@ -12,7 +12,8 @@
 """
 from __future__ import annotations
 
-from typing import Any, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any
 
 # 权重版本：改权重必须改此版本号（供审计与回溯）。
 FUSION_WEIGHTS_VERSION = 1
@@ -62,7 +63,9 @@ def minmax_normalize(values: Sequence[float]) -> list[float]:
     return [(v - lo) / (hi - lo) for v in values]
 
 
-def beat_hit_score(start_us: int, beats_us: Sequence[int], tolerance_us: int = BEAT_HIT_TOLERANCE_US) -> float:
+def beat_hit_score(
+    start_us: int, beats_us: Sequence[int], tolerance_us: int = BEAT_HIT_TOLERANCE_US
+) -> float:
     """切点是否落在拍上：1.0 = 落拍，0.0 = 不落拍。
 
     beats 为空（无节拍网格）时返回 0.0——但调用方**不应把它当成源存在**，
@@ -96,8 +99,14 @@ def fuse_scores(
     normalized: list[dict[str, dict[str, float]]] = [dict() for _ in candidates]
 
     if "transcript" in weights:
-        raw = [float((c.get("parts", {}).get("transcript") or {}).get("match", 0.0)) for c in candidates]
-        conf = [float((c.get("parts", {}).get("transcript") or {}).get("confidence", 0.0)) for c in candidates]
+        raw = [
+            float((c.get("parts", {}).get("transcript") or {}).get("match", 0.0))
+            for c in candidates
+        ]
+        conf = [
+            float((c.get("parts", {}).get("transcript") or {}).get("confidence", 0.0))
+            for c in candidates
+        ]
         nm, nc = minmax_normalize(raw), minmax_normalize(conf)
         for i in range(len(candidates)):
             if "transcript" in candidates[i].get("parts", {}):
@@ -105,7 +114,10 @@ def fuse_scores(
 
     if "cv" in weights:
         for field in ("face", "motion", "sharpness"):
-            raw = [float(((c.get("parts", {}).get("cv") or {}).get("features") or {}).get(field, 0.0)) for c in candidates]
+            raw = [
+                float(((c.get("parts", {}).get("cv") or {}).get("features") or {}).get(field, 0.0))
+                for c in candidates
+            ]
             nm = minmax_normalize(raw)
             for i in range(len(candidates)):
                 if "cv" in candidates[i].get("parts", {}):
@@ -113,7 +125,9 @@ def fuse_scores(
         for i in range(len(candidates)):
             if "cv" in normalized[i]:
                 parts = normalized[i]["cv"]
-                parts["score"] = sum(parts.get(f, 0.0) for f in ("face", "motion", "sharpness")) / 3.0
+                parts["score"] = (
+                    sum(parts.get(f, 0.0) for f in ("face", "motion", "sharpness")) / 3.0
+                )
 
     if "beat" in weights:
         raw = [float((c.get("parts", {}).get("beat") or {}).get("hit", 0.0)) for c in candidates]

@@ -93,6 +93,7 @@ const COMMAND_ICON_MAP: Record<string, LucideIcon> = {
   "project.refresh": RefreshCw,
   "ui.resetLayout": LayoutPanelLeft,
   "ui.shortcuts": Keyboard,
+  "tools.loudness": Scissors,
   "tools.compare": GitCompare,
   "tools.shots": Clapperboard,
   "tools.verify": FlaskConical,
@@ -136,8 +137,8 @@ export interface AppDialogsProps {
   setWorklistOpen: (open: boolean) => void;
   editingGrammarOpen: boolean;
   setEditingGrammarOpen: (open: boolean) => void;
-  editingToolsTool: "remove_pauses" | "beat_sync" | "lj_cut" | null;
-  setEditingToolsTool: (tool: "remove_pauses" | "beat_sync" | "lj_cut" | null) => void;
+  editingToolsTool: "remove_pauses" | "beat_sync" | "lj_cut" | "unify_loudness" | null;
+  setEditingToolsTool: (tool: "remove_pauses" | "beat_sync" | "lj_cut" | "unify_loudness" | null) => void;
   editingToolsClipId: string | null;
   angleSyncOpen: boolean;
   setAngleSyncOpen: (open: boolean) => void;
@@ -807,7 +808,7 @@ export function AppDialogs(props: AppDialogsProps) {
           <p className="readonly-note readonly-note--plain">间隔越小越密；预算不足时自动退到预算内尽量密，并如实标记密度。</p>
         </Dialog>
       )}
-      {editingGrammarOpen && project && editingToolsTool && (
+      {editingGrammarOpen && project && editingToolsTool && editingToolsTool !== "unify_loudness" && (
         <EditingToolsPanel
           projectId={project.project_id}
           baseRevisionId={timeline?.current_revision.timeline_revision_id ?? null}
@@ -843,11 +844,13 @@ export function AppDialogs(props: AppDialogsProps) {
           onClose={() => setKeyframeReviewOpen(false)}
         />
       )}
-      {editingGrammarOpen && project && !editingToolsTool && (
+      {editingGrammarOpen && project && (!editingToolsTool || editingToolsTool === "unify_loudness") && (
         <EditingGrammarPanel
+          key={editingToolsTool === "unify_loudness" ? timeline?.current_revision.timeline_revision_id : project.project_id}
+          wholeTimelineLoudness={editingToolsTool === "unify_loudness"}
           projectId={project.project_id}
           baseRevisionId={timeline?.current_revision.timeline_revision_id ?? null}
-          onClose={() => setEditingGrammarOpen(false)}
+          onClose={() => { setEditingGrammarOpen(false); setEditingToolsTool(null); }}
           onApplied={state => { acceptState(state); void loadRenderData(project); }}
           onNotify={message => showNotice(message, "success")}
         />

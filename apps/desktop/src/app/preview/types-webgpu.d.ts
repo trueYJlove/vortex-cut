@@ -29,7 +29,8 @@ interface GPUDeviceLostInfo {
 }
 
 interface GPUDevice extends EventTarget {
-  destroy?: () => void;
+  destroy: () => void;
+  readonly limits: { minUniformBufferOffsetAlignment: number };
   readonly lost: Promise<GPUDeviceLostInfo>;
   createShaderModule: (options: { code: string }) => GPUShaderModule;
   createRenderPipeline: (options: Record<string, unknown>) => GPURenderPipeline;
@@ -126,6 +127,7 @@ interface GPURenderPassEncoder {
 interface GPUCanvasContext {
   configure: (options: { device: GPUDevice; format: string; alphaMode?: "opaque" | "premultiplied" }) => void;
   getCurrentTexture: () => GPUTexture;
+  unconfigure: () => void;
 }
 
 interface GPU {

@@ -22,7 +22,6 @@ from aivs_core.providers import (
     ProviderError,
     ProviderSecretVault,
     StructuredTextRequest,
-    TIMELINE_PATCH_PROBE_PROTOCOL_VERSION,
 )
 from aivs_core.timeline import TimelineService
 

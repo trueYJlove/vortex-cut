@@ -75,7 +75,12 @@ def _pretokenize_text(text: str) -> list[str]:
                 matched = ch
             else:
                 j = i
-                while j < n and not text[j].isspace() and not _is_letter(text[j]) and not _is_number(text[j]):
+                while (
+                    j < n
+                    and not text[j].isspace()
+                    and not _is_letter(text[j])
+                    and not _is_number(text[j])
+                ):
                     j += 1
                 matched = text[i:j]
         out.append(matched)

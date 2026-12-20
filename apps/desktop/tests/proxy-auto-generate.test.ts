@@ -56,7 +56,7 @@ function proxyJob(assetId: Id, status: Job["status"]): Job {
     job_id: id("job_proxy_1"), project_id: project.project_id, asset_id: assetId, kind: "proxy",
     status, stage: status === "succeeded" ? ("completed" as Job["stage"]) : ("queued" as Job["stage"]),
     progress: status === "succeeded" ? 1 : 0, attempt: 1, model_id: null, model_revision: null,
-    input_fingerprint: null, input: { asset_id: assetId }, error: null,
+    input_fingerprint: null, input: { asset_id: assetId, cache_key: "preview-cache-key" }, error: null,
     created_at: now, updated_at: now, started_at: now, finished_at: status === "succeeded" ? now : null,
   };
 }

@@ -83,7 +83,11 @@ def _fx_tag_sequence(fx_preset: str) -> str:
 def _style_variant_name(preset_id: str, override: dict[str, Any]) -> str | None:
     """气泡覆盖（border_style/back_color/shadow）需要派生 Style 变体——
     ASS 无行内 BorderStyle 切换。返回派生 Style 名；无需变体返回 None。"""
-    if override.get("border_style") != 3 and override.get("back_color") is None and override.get("shadow") is None:
+    if (
+        override.get("border_style") != 3
+        and override.get("back_color") is None
+        and override.get("shadow") is None
+    ):
         return None
     parts = [preset_id, f"bs{int(override.get('border_style') or 0)}"]
     if override.get("back_color") is not None:
@@ -97,7 +101,9 @@ def _style_variant_name(preset_id: str, override: dict[str, Any]) -> str | None:
     return name
 
 
-def _derived_style_line(name: str, base: dict[str, Any], override: dict[str, Any], family: str) -> str:
+def _derived_style_line(
+    name: str, base: dict[str, Any], override: dict[str, Any], family: str
+) -> str:
     """从预设派生一行 Style（气泡字段覆盖 back_color/border_style/shadow）。"""
     return (
         "Style: "
@@ -124,8 +130,6 @@ def caption_override_tags(
     override = caption.get("style_override")
     if not isinstance(override, dict) or not override:
         return ""
-    preset_id = caption.get("preset_id")
-    preset = preset_values.get(preset_id, {})
     tags = ""
     font_name = override.get("font_name")
     if font_name is not None:
@@ -153,7 +157,6 @@ def caption_override_tags(
     if outline is not None:
         tags += f"\\bord{int(outline)}"
     alignment = override.get("alignment")
-    margin_v = override.get("margin_v")
     pos_x = override.get("pos_x")
     pos_y = override.get("pos_y")
     if pos_x is not None and pos_y is not None:
@@ -162,10 +165,6 @@ def caption_override_tags(
         tags += f"\\pos({round(pos_x * width)},{round(pos_y * height)})"
     elif alignment is not None:
         tags += f"\\an{int(alignment)}"
-        if margin_v is not None:
-            tags += f"\\marginv{int(margin_v)}"
-    elif margin_v is not None:
-        tags += f"\\marginv{int(margin_v)}"
     # 气泡：Dialogue 引用派生 Style（\\r 切换；行内其余标签在 \\r 后失效，
     # 故气泡引用必须放在所有行内标签**之前**——调用方将 tags 前缀按序拼接，
     # 此处先返回 \\r，后续 fx 序列由调用方约定置于 \\r 之前（见 build_ass）。
@@ -180,6 +179,15 @@ def caption_override_tags(
     if fx is not None and fx != "none":
         tags += _fx_tag_sequence(fx)
     return tags
+
+
+def _dialogue_margin_v(caption: dict[str, Any]) -> int:
+    override = caption.get("style_override")
+    if isinstance(override, dict):
+        value = override.get("margin_v")
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    return 0
 
 
 def escape_ass_text(value: str) -> str:
@@ -200,6 +208,8 @@ def _collect_derived_styles(
         if not isinstance(override, dict) or not override:
             continue
         preset_id = caption.get("preset_id")
+        if not isinstance(preset_id, str):
+            continue
         base = preset_values.get(preset_id)
         if not isinstance(base, dict):
             continue
@@ -243,7 +253,8 @@ def build_ass(
         events.append(
             "Dialogue: 0,"
             f"{_ass_time(caption['start_us'])},{_ass_time(caption['end_us'])},"
-            f"{preset_id},,0,0,0,,{{{override_tags}}}{escape_ass_text(caption['text'])}"
+            f"{preset_id},,0,0,{_dialogue_margin_v(caption)},,"
+            f"{{{override_tags}}}{escape_ass_text(caption['text'])}"
         )
     return "\n".join(
         [
@@ -301,7 +312,8 @@ def build_rendition_ass(
         override_tags = caption_override_tags(caption, presets, (width, height))
         events.append(
             "Dialogue: 0,"
-            f"{_ass_time(caption['start_us'])},{_ass_time(caption['end_us'])},{preset_id},,0,0,0,,"
+            f"{_ass_time(caption['start_us'])},{_ass_time(caption['end_us'])},{preset_id},"
+            f",0,0,{_dialogue_margin_v(caption)},,"
             f"{{{override_tags}}}{escape_ass_text(caption['text'])}"
         )
     derived_styles = _collect_derived_styles(captions, presets, family)

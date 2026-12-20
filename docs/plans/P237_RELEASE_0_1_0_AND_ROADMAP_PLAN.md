@@ -9,7 +9,7 @@
 |---|---|---|---|
 | D1 | P161 中文 CLIP 分发与许可 | **暂不处理，路线规划中按“可用”对待**；许可核实与公网托管延后，不阻塞 0.1.0 | 用户裁决；留存建议：后续先限期 1–2 天核实上游许可，明确则自建 HTTPS 托管，否则换许可明确的模型并重跑评测，同时评估 fp16/int8 量化以缩减 719 MB 下载 |
 | D2 | P235-R4 HTML `page` | **降级挂起**：保留已冻结架构与 Schema 预留（`asset_kind=page` 不删），移出 P235 验收范围；待 P236 Agent 工作区落地且出现真实“Agent 生成动效”需求后再单独立项 | 执行用户 HTML 安全面大（sandbox/网络/资源白名单/越权负例），与 ADR-0003 隐私承诺张力大；核心场景已由字幕/花字/关键帧覆盖 |
-| D3 | P220 色彩令牌 | **以 Graphite `--dlg-primary`（`#35d6ae`）为单一来源**：先 `--vc-accent: var(--dlg-primary)` 别名收敛，再逐步替换约 29 处引用，最后删除旧令牌 | 两色（`#25d3ac` vs `#35d6ae`）肉眼几乎无差，本质是单源化；别名零视觉风险；与 P217 方向一致 |
+| D3 | 强调色 | 以 Graphite `--dlg-primary` 为单一来源 | 约束见 [桌面 UI 规格](../specs/desktop-ui.md) |
 | D4 | 版本节奏 | **定义 0.1.0 发布门**（见 §5）；P236 作为 0.2.0 主题 | 用客观门槛逼迫收口；0.1.0 聚焦“稳定可用”，0.2.0 聚焦“Agent 协作” |
 | D5 | 0.7 / 0.8 人工核销项 | **先豁免放行 0.1.0 发布**（2026-11-29 用户确认），保留在 `STATUS.md` §4 / `BACKLOG.md` 后续核销 | 不阻塞 0.1.0 过门发布；自动化门禁与主链 E2E 已覆盖可机判项 |
 
@@ -22,7 +22,7 @@
 - [x] **0.3 P230** 五项观察：①②③⑤ 已落地，④ 由 P231、预抽由 P232 接续 → 直接核销。（2026-11-28 已核销：①②③⑤ 长期结论并入 specs/timeline-and-editing.md §1.3，④ 由 P231 承接、预抽由已核销的 P232 闭环）
 - [x] **0.4 P231** 补 A2 `ffmpeg`/IR 逐像素对拍证据，达标后核销。（2026-11-28 已核销：修复 ffmpeg.py 4 处多轨/盒模型缺陷，test_p231_a2_pixel_parity_real.py + 真媒体回归 + pnpm run ci 全绿）
 - [x] **0.5 P206** 补 `App.tsx` `assetOriginalRatio` 在“适应”模式读取 `rotation` + 竖拍铺满画布回归锁测试，完成后核销。（2026-11-28 已核销：原「适应」assetOriginalRatio 已由 2026-11-18 画布比例真源裁决取代；补修 ffmpeg.py _pip_overlay_chain 旋转换轴并补全 IR/FFmpeg 真渲染/Desktop texSwap 竖拍铺满回归锁，同时在 setup.ts 同步 asyncUtilTimeout 至 5s，pnpm run ci 全绿）
-- [x] **0.6 P220** 按 D3 写入别名 `--vc-accent: var(--dlg-primary)`（第一步），后续替换随日常改动推进；别名落地后 P220 行改为“迁移中”。（2026-11-28 已完成第一步：`01-shell-and-timeline.css` 改为 `--vc-accent: var(--dlg-primary)`、移除 `08-workspace-studio-and-theme.css` 浅色重复字面量、新增 `theme-token-coverage.test.ts` 单源守卫，`STATUS.md` / `BACKLOG.md` 已更新为「迁移中」，`pnpm run ci` 全绿）
+- [x] **0.6** 按 D3 统一强调色，深浅主题共用令牌契约。
 - [ ] **0.7 Wave1-L3**（需人工）：用户真机听感/审美签字。（2026-11-29 按 D5 豁免放行 0.1.0，保留在 `STATUS.md` §4 / `BACKLOG.md`）
 - [ ] **0.8 P227**（需人工真机）：4K 对照、`VITE_AIVS_GPU=1` 回退无黑屏、假硬解提示验证。（2026-11-29 按 D5 豁免放行 0.1.0，保留在 `STATUS.md` §4 / `BACKLOG.md`）
 
@@ -52,7 +52,7 @@
 1. [x] 阶段 0 核销清单完成（0.1–0.6 已核销；人工项 0.7/0.8 按 D5 用户明确豁免放行）；
 2. [x] P235-R1/R2/R3 闭环；
 3. [x] iPhone 素材兼容包（P203/P204/P206 + P216）闭环；
-4. [x] `pnpm run ci` 与 `pnpm run ci:release` 全绿（`p33-seek-play` 的 `test.fixme` 与 `stage4d` env-gate 用例按现状可接受）。
+4. [x] 发布时按 `pnpm run ci` 与 `pnpm run ci:release` 门禁验收，后续回归跟踪见 [P194](../BACKLOG.md#p194)。
 
 **明确不阻塞**：P200（按 B.2 降级为已知边界）、P161（按 D1）、P236（0.2.0）、W2.2/W2.3（冻结）。
 
@@ -72,4 +72,4 @@
 
 ## 7. 本路线不主动推进（保持现状，触发条件见 BACKLOG）
 
-P207、P187/P188、P196、P197、P165、P181、P149、P147/P148、P198（除 W4.3 并入 S2）、P81/P84、W2.2/W2.3（ADR-0009）、P132、P192/P194 剩余项、AI-Misc、TD-02..TD-05、P161（D1）、P235-R4（D2）。
+P197、P165、P181、P149、P147/P148、P198（除 W4.3 并入 S2）、P81/P84、W2.2/W2.3（ADR-0009）、P132、P194、AI-Misc、TD-02/04/05、P161（D1）、P235-R4（D2）。

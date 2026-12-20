@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from test_timeline import _create, _service
 
 from aivs_core.database import Database, json_dumps, json_loads
 from aivs_core.editing_grammar import EditingGrammarService
@@ -20,7 +21,6 @@ from aivs_core.jobs import JobService
 from aivs_core.media.beat_grid import BEAT_ALGORITHM_VERSION
 from aivs_core.media.beat_service import BeatGridService, parse_grid_payload
 from aivs_core.projects import DomainError
-from test_timeline import _create, _service
 
 ROOT = Path(__file__).resolve().parents[4]
 FFMPEG = ROOT / "resources/ffmpeg/win-x64/ffmpeg.exe"
@@ -147,7 +147,8 @@ class TestBeatJob:
                 "INSERT INTO beat_grids(id,asset_id,source_fingerprint,algorithm_version,"
                 "status,bpm,lag_s,confidence,beats_json,downbeats_json,candidates_json,"
                 "reason,model_revision,sample_rate,created_at,updated_at,finished_at) "
-                "VALUES ('bg_old','v1','fp','999','ready',120,0.5,0.9,?,?,'[]',NULL,NULL,22050,'t0','t0','t0')",
+                "VALUES ('bg_old','v1','fp','999','ready',120,0.5,0.9,?,?,'[]',NULL,NULL,22050,"
+                "'t0','t0','t0')",
                 (json_dumps([0, 500_000]), json_dumps([0])),
             )
         signals = grammar._signals_for({}, {"bgm_asset_id": "v1"}, "beat_sync")
@@ -162,7 +163,8 @@ class TestBeatJob:
                 "INSERT INTO beat_grids(id,asset_id,source_fingerprint,algorithm_version,"
                 "status,bpm,lag_s,confidence,beats_json,downbeats_json,candidates_json,"
                 "reason,model_revision,sample_rate,created_at,updated_at,finished_at) "
-                "VALUES ('bg1','v1','fp_other',?,'ready',120,0.5,0.9,?,?,'[]',NULL,NULL,22050,'t0','t0','t0')",
+                "VALUES ('bg1','v1','fp_other',?,'ready',120,0.5,0.9,?,?,'[]',NULL,NULL,22050,"
+                "'t0','t0','t0')",
                 (BEAT_ALGORITHM_VERSION, json_dumps([0, 500_000]), json_dumps([0])),
             )
         service = BeatGridService(db, FFMPEG)
@@ -177,7 +179,9 @@ class TestBeatJob:
         service = BeatGridService(db, FFMPEG)
         result = service.analyze_samples("v1", "fp_bgm", _click_pcm())
         with db.connection() as conn:
-            row = conn.execute("SELECT * FROM beat_grids WHERE id=?", (result["beat_grid_id"],)).fetchone()
+            row = conn.execute(
+                "SELECT * FROM beat_grids WHERE id=?", (result["beat_grid_id"],)
+            ).fetchone()
         parsed = parse_grid_payload(dict(row))
         assert parsed["beats_us"] == result["beats_us"]
         assert parsed["downbeats_us"] == result["downbeats_us"]
@@ -199,8 +203,6 @@ def _click_pcm(sr: int = 22050, bpm: float = 110.0, seconds: float = 8.0) -> Any
 class TestJobsDispatch:
     def test_run_media_dispatches_beat_kind(self, tmp_path: Path) -> None:
         """jobs._run_media 按 kind=beat_analysis 分派（result_json 落库）。"""
-        from aivs_core.media.ffprobe import FFprobe
-        from aivs_core.media.encoders import EncoderDetector
 
         db = Database(tmp_path / "app.db")
         db.initialize()

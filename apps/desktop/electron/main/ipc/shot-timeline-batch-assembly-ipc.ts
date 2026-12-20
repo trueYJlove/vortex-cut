@@ -7,18 +7,13 @@ import {
   parseShotRequirementTimelineBatchAssemblyPrepareInput,
   parseShotRequirementTimelineBatchAssemblyPreview,
 } from "@aivideo/contracts";
-import { asId, asRecord } from "./shared.js";
+import { asId, asRecord, pageQuery, rendererSafe } from "./shared.js";
+export { rendererSafe } from "./shared.js";
 
 type Handler = (_event: unknown, value?: unknown) => Promise<unknown> | unknown;
 type Registrar = { handle(channel: string, listener: Handler): void };
 type FetchWithUi = (path: string, init?: RequestInit) => Promise<unknown>;
 
-const sensitiveKeys = new Set([
-  "path", "uri", "absolute_path", "prompt", "requirement", "visual_direction",
-  "narration_text", "transcript", "caption", "authorization", "api_key", "secret",
-  "payload", "raw_exception", "raw_response", "sse", "base64", "stderr", "command",
-  "traceback", "document",
-]);
 const rendererErrorCodes = new Set([
   "STAGE6_BATCH_REQUEST_INVALID", "STAGE6_BATCH_SIZE_INVALID",
   "STAGE6_BATCH_REQUIREMENT_DUPLICATED", "STAGE6_BATCH_REQUIREMENT_NOT_ELIGIBLE",
@@ -30,15 +25,6 @@ const rendererErrorCodes = new Set([
   "STAGE6_BATCH_CONFIRMATION_REQUIRED", "STAGE6_BATCH_NOT_FOUND",
 ]);
 
-export function rendererSafe(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(rendererSafe);
-  if (!value || typeof value !== "object") return value;
-  const result: Record<string, unknown> = {};
-  for (const [key, item] of Object.entries(value)) {
-    if (!sensitiveKeys.has(key.toLowerCase())) result[key] = rendererSafe(item);
-  }
-  return result;
-}
 async function safeInvoke<T>(operation: () => Promise<T>): Promise<T> {
   try {
     return await operation();
@@ -52,22 +38,6 @@ async function safeInvoke<T>(operation: () => Promise<T>): Promise<T> {
 function projectPath(input: Record<string, unknown>): string {
   return `/api/v1/projects/${asId(input.project_id, "project_id")}/shot-requirement-timeline-batch-assemblies`;
 }
-function pageQuery(input: Record<string, unknown>): string {
-  const search = new URLSearchParams();
-  if (input.limit !== undefined) {
-    if (!Number.isInteger(input.limit) || (input.limit as number) < 1
-      || (input.limit as number) > 100) throw new Error("Invalid limit");
-    search.set("limit", String(input.limit));
-  }
-  if (input.cursor !== undefined) {
-    if (typeof input.cursor !== "string" || !/^\d{1,10}$/.test(input.cursor)) {
-      throw new Error("Invalid cursor");
-    }
-    search.set("cursor", input.cursor);
-  }
-  return search.size ? `?${search.toString()}` : "";
-}
-
 export function registerShotTimelineBatchAssemblyIpc({ ipc, fetchWithUi }: {
   ipc: Registrar;
   fetchWithUi: FetchWithUi;

@@ -108,6 +108,26 @@ export const uiCommands: readonly CommandDefinition<Record<string, never>, { tri
     },
   },
   {
+    id: "tools.loudness",
+    label: "全片统一响度",
+    description: "预览全片各音视频片段的响度调整，确认提案后再应用。",
+    scopes: ["global"],
+    group: "工具",
+    mcpExpose: false,
+    inputSchema: emptySchema,
+    disabledReason(ctx) {
+      if (!ctx.project || !ctx.timeline || ctx.timeline.project_id !== ctx.project.project_id) return "需要时间线";
+      if (ctx.working !== ctx.timeline.current_revision.document) return "请先处理当前草稿";
+      if (!ctx.working.clips.some(clip => clip.asset_kind === "video" || clip.asset_kind === "audio")) {
+        return "需要音频或视频片段";
+      }
+    },
+    execute(ctx) {
+      ctx.openTimelineLoudness();
+      return { ok: true, command: "tools.loudness", data: { triggered: true } };
+    },
+  },
+  {
     id: "tools.compare",
     label: "版本比较",
     description: "打开 Timeline Revision 版本差异比较弹窗。",

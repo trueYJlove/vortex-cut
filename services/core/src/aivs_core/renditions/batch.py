@@ -68,9 +68,10 @@ class ExportBatchService:
         grant = self.grants.inspect(directory_grant_id)
         prepared = await self._preflight(project_id, timeline_revision_id, items, grant)
         batch_id, now = f"export_batch_{new_id()}", utc_now()
+        self.grants.claim(directory_grant_id, batch_id)
         try:
             with self.database.connection() as db:
-                db.execute("BEGIN")
+                db.execute("BEGIN IMMEDIATE")
                 revision = db.execute(
                     "SELECT document_sha256 FROM timeline_revisions WHERE id=?",
                     (timeline_revision_id,),
@@ -129,14 +130,14 @@ class ExportBatchService:
                             "directory_grant_id": directory_grant_id,
                             "export_batch_id": batch_id,
                             "destination_display_name": filename,
+                            "destination_path": str(target),
                             "rendition_snapshot_id": item["snapshot_id"],
                         },
                     )
                 db.execute("COMMIT")
         except Exception:
-            # The grant remains unclaimed when preflight/transaction fails.
+            self.grants.release(directory_grant_id, batch_id)
             raise
-        self.grants.claim(directory_grant_id, batch_id)
         batch = self.get(batch_id)
         return {
             "batch": batch,

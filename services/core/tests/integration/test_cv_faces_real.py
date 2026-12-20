@@ -11,7 +11,6 @@ import pytest
 
 from aivs_core.database import Database
 from aivs_core.media.cv_signals import (
-    FACE_MODEL_ID,
     CvSignalService,
 )
 from aivs_core.model_registry import ModelManager, ModelRegistry

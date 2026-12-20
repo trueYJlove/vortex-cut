@@ -10,40 +10,42 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .database_v13 import V13_SQL
-from .database_v14 import V14_SQL
-from .database_v15 import V15_SQL
-from .database_v16 import V16_SQL
-from .database_v17 import V17_SQL
-from .database_v18 import V18_SQL
-from .database_v19 import V19_SQL
-from .database_v20 import V20_SQL
-from .database_v21 import V21_SQL
-from .database_v22 import V22_SQL
-from .database_v23 import V23_SQL
-from .database_v24 import V24_SQL
-from .database_v25 import V25_SQL
-from .database_v26 import V26_SQL
-from .database_v27 import V27_SQL
-from .database_v28 import V28_SQL
-from .database_v29 import V29_SQL
-from .database_v30 import V30_SQL
-from .database_v31 import V31_SQL
-from .database_v32 import V32_SQL
-from .database_v33 import V33_SQL
-from .database_v34 import V34_SQL
-from .database_v35 import V35_SQL
-from .database_v36 import V36_SQL
-from .database_v37 import V37_SQL
-from .database_v38 import V38_SQL
-from .database_v39 import V39_SQL
-from .database_v40 import V40_SQL
-from .database_v41 import V41_SQL
-from .database_v42 import V42_SQL
-from .database_v43 import V43_SQL
-from .database_v44 import V44_SQL
-from .database_v45 import V45_SQL, backfill_legacy_transition_identities
+from .migrations.database_v13 import V13_SQL
+from .migrations.database_v14 import V14_SQL
+from .migrations.database_v15 import V15_SQL
+from .migrations.database_v16 import V16_SQL
+from .migrations.database_v17 import V17_SQL
+from .migrations.database_v18 import V18_SQL
+from .migrations.database_v19 import V19_SQL
+from .migrations.database_v20 import V20_SQL
+from .migrations.database_v21 import V21_SQL
+from .migrations.database_v22 import V22_SQL
+from .migrations.database_v23 import V23_SQL
+from .migrations.database_v24 import V24_SQL
+from .migrations.database_v25 import V25_SQL
+from .migrations.database_v26 import V26_SQL
+from .migrations.database_v27 import V27_SQL
+from .migrations.database_v28 import V28_SQL
+from .migrations.database_v29 import V29_SQL
+from .migrations.database_v30 import V30_SQL
+from .migrations.database_v31 import V31_SQL
+from .migrations.database_v32 import V32_SQL
+from .migrations.database_v33 import V33_SQL
+from .migrations.database_v34 import V34_SQL
+from .migrations.database_v35 import V35_SQL
+from .migrations.database_v36 import V36_SQL
+from .migrations.database_v37 import V37_SQL
+from .migrations.database_v38 import V38_SQL
+from .migrations.database_v39 import V39_SQL
+from .migrations.database_v40 import V40_SQL
+from .migrations.database_v41 import V41_SQL
+from .migrations.database_v42 import V42_SQL
+from .migrations.database_v43 import V43_SQL
+from .migrations.database_v44 import V44_SQL
+from .migrations.database_v45 import V45_SQL, backfill_legacy_transition_identities
 from .performance import measured
+
+_MAX_DATABASE_BACKUPS = 10
 
 
 def utc_now() -> str:
@@ -1000,9 +1002,9 @@ class Database:
     def connection(self) -> Iterator[sqlite3.Connection]:
         connection = sqlite3.connect(self.path, timeout=5, isolation_level=None)
         connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA journal_mode=WAL")
         connection.execute("PRAGMA foreign_keys=ON")
         connection.execute("PRAGMA busy_timeout=5000")
+        connection.execute("PRAGMA synchronous=NORMAL")
         try:
             yield connection
         finally:
@@ -1011,6 +1013,12 @@ class Database:
     def initialize(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._adopt_stage0_database()
+        journal_connection = sqlite3.connect(self.path, timeout=5, isolation_level=None)
+        try:
+            journal_connection.execute("PRAGMA busy_timeout=5000")
+            journal_connection.execute("PRAGMA journal_mode=WAL")
+        finally:
+            journal_connection.close()
         with self.connection() as db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS schema_migrations ("
@@ -1047,7 +1055,7 @@ class Database:
                     if version in {V13_VERSION, V14_VERSION, V42_VERSION, V44_VERSION}:
                         self._apply_rebuild(db, version, sql, checksum)
                         continue
-                    db.execute("BEGIN")
+                    db.execute("BEGIN IMMEDIATE")
                     compat = compat_handlers.get(version)
                     if compat is not None:
                         compat(db)
@@ -1107,15 +1115,27 @@ class Database:
         backup_dir.mkdir(parents=True, exist_ok=True)
         timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
         target = backup_dir / f"app-{timestamp}.db"
-        source = sqlite3.connect(self.path) if self.path.exists() else None
-        destination = sqlite3.connect(target)
+        source = sqlite3.connect(self.path, timeout=5) if self.path.exists() else None
+        destination = sqlite3.connect(target, timeout=5)
         try:
+            destination.execute("PRAGMA busy_timeout=5000")
             if source is not None:
+                source.execute("PRAGMA busy_timeout=5000")
                 source.backup(destination)
         finally:
             destination.close()
             if source is not None:
                 source.close()
+        backups = sorted(
+            backup_dir.glob("app-*.db"), key=lambda path: path.name, reverse=True
+        )
+        for obsolete in backups[_MAX_DATABASE_BACKUPS:]:
+            try:
+                obsolete.unlink(missing_ok=True)
+            except OSError:
+                # A reader may still hold an older backup open on Windows;
+                # retain the new valid backup and retry rotation next startup.
+                continue
         return target
 
     def _adopt_stage0_database(self) -> None:

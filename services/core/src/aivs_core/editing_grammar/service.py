@@ -12,6 +12,7 @@ from typing import Any
 from ..database import Database, json_dumps, json_loads, utc_now
 from ..ids import new_id
 from ..media.beat_grid import BEAT_ALGORITHM_VERSION
+from ..media.cv_signals import CV_ALGORITHM_VERSION
 from ..media.loudness import LoudnessProbe
 from ..planning import sha256
 from ..projects import DomainError
@@ -88,9 +89,11 @@ class EditingGrammarService:
                 return signals
             with self.db.connection() as db:
                 analysis = db.execute(
-                    "SELECT id FROM cv_analyses WHERE asset_id=? AND status='ready' "
-                    "ORDER BY created_at DESC LIMIT 1",
-                    (clip.get("asset_id"),),
+                    "SELECT ca.id FROM cv_analyses ca JOIN assets a ON a.id=ca.asset_id "
+                    "WHERE ca.asset_id=? AND ca.status='ready' "
+                    "AND ca.algorithm_version=? AND ca.source_fingerprint=a.fingerprint "
+                    "ORDER BY ca.created_at DESC LIMIT 1",
+                    (clip.get("asset_id"), CV_ALGORITHM_VERSION),
                 ).fetchone()
                 if not analysis:
                     signals["samples"] = []
@@ -164,15 +167,54 @@ class EditingGrammarService:
         if planner_name == "captions":
             if set(params) != {"transcript_id", "segment_ids", "at_index"}:
                 raise DomainError("WORKLIST_CAPTIONS_PARAMS_INVALID", "字幕装配参数无效")
-            if not isinstance(params["transcript_id"], str) or not isinstance(params["segment_ids"], list) or not params["segment_ids"] or len(set(params["segment_ids"])) != len(params["segment_ids"]):
+            if (
+                not isinstance(params["transcript_id"], str)
+                or not isinstance(params["segment_ids"], list)
+                or not params["segment_ids"]
+                or len(set(params["segment_ids"])) != len(params["segment_ids"])
+            ):
                 raise DomainError("WORKLIST_CAPTIONS_SEGMENTS_INVALID", "字幕转录片段无效")
             if not isinstance(params["at_index"], int) or params["at_index"] < 0:
                 raise DomainError("WORKLIST_CAPTIONS_INDEX_INVALID", "字幕插入位置无效")
             revision = self._load_base(project_id, request["base_revision_id"])
-            operations = [{"op": "insert_transcript_segments", "transcript_id": params["transcript_id"], "segment_ids": params["segment_ids"], "at_index": params["at_index"], "padding_before_us": 0, "padding_after_us": 0, "create_captions": True, "layout": "blurred_background"}]
+            operations = [
+                {
+                    "op": "insert_transcript_segments",
+                    "transcript_id": params["transcript_id"],
+                    "segment_ids": params["segment_ids"],
+                    "at_index": params["at_index"],
+                    "padding_before_us": 0,
+                    "padding_after_us": 0,
+                    "create_captions": True,
+                    "layout": "blurred_background",
+                }
+            ]
             with self.db.connection() as db:
-                self.timelines.apply_in_memory(db, project_id, revision["document"], operations, ai=False, require_non_empty=True)
-            return {"planner": "captions", "params": params, "summary": "从本地转录片段装配字幕", "operations": operations, "operations_count": 1, "noop": False, "rationale": [{"rule": "transcript_segments_to_captions", "transcript_id": params["transcript_id"], "segment_count": len(params["segment_ids"])}], "base_revision_id": revision["timeline_revision_id"], "base_document_sha256": revision["document_sha256"]}
+                self.timelines.apply_in_memory(
+                    db,
+                    project_id,
+                    revision["document"],
+                    operations,
+                    ai=False,
+                    require_non_empty=True,
+                )
+            return {
+                "planner": "captions",
+                "params": params,
+                "summary": "从本地转录片段装配字幕",
+                "operations": operations,
+                "operations_count": 1,
+                "noop": False,
+                "rationale": [
+                    {
+                        "rule": "transcript_segments_to_captions",
+                        "transcript_id": params["transcript_id"],
+                        "segment_count": len(params["segment_ids"]),
+                    }
+                ],
+                "base_revision_id": revision["timeline_revision_id"],
+                "base_document_sha256": revision["document_sha256"],
+            }
         planner = self.registry.get(planner_name)
         if not isinstance(params, dict):
             raise DomainError("EDITING_GRAMMAR_PARAMS_INVALID", "规划器参数不合法")
@@ -299,7 +341,7 @@ class EditingGrammarService:
         if set(request) != {"base_revision_id", "proposed_document_sha256"}:
             raise DomainError("EDITING_GRAMMAR_PROPOSAL_INVALID", "应用请求无效")
         with self.db.connection() as db:
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             try:
                 row = db.execute(
                     "SELECT * FROM editing_grammar_proposals WHERE id=? AND project_id=?",

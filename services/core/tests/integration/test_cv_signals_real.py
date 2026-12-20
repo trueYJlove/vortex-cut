@@ -2,7 +2,6 @@ from __future__ import annotations  # noqa: I001
 
 import asyncio
 import hashlib
-import sqlite3
 import subprocess
 import time
 from pathlib import Path

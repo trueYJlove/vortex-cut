@@ -11,6 +11,7 @@
  * 在 worker 线程执行。 */
 import type { IrContent } from "./ir.js";
 import { keyingColorRgb, type IrEffectKeying, type IrEffectMask } from "./effects.js";
+import { drawCaptionItems } from "./caption-renderer.js";
 
 const VERT = `#version 300 es
 in vec2 a_pos;
@@ -198,7 +199,7 @@ export type WorkerRequest =
 export type WorkerResponse =
   | { type: "submitted"; seq: number }
   | { type: "ready"; adapter: string; vendor: string }
-  | { type: "initError"; message: string }
+  | { type: "initError"; message: string; seq?: number }
   | { type: "inputRegistered"; seq: number; textureBytes: number }
   | { type: "inputReleased"; seq: number; textureBytes: number }
   | { type: "uploaded"; seq: number; ms: number; copyToMs: number; texMs: number; residency?: FrameResidency }
@@ -210,7 +211,8 @@ export type WorkerResponse =
 
 /** B13-R 驻留遥测：VideoFrame 生命周期计数（worker 内自持，随 ack 捎带）。
  *  framesIn = 收到的 transfer 帧；framesClosed = worker 内显式 close；
- *  framesLive = in − closed（应为在途上传的瞬时值，持续增长即泄漏信号）；
+ *  framesLive = in − closed（WebGPU external ring 会有界保留每槽最新帧；
+ *  持续增长仍表示未按槽位/输入/设备生命周期回收）；
  *  uploadsOk/Err、closedOnErr = 错误路径回收数（判别 catch 分支漏 close）。 */
 export interface FrameResidency {
   framesIn: number;
@@ -223,6 +225,7 @@ export interface FrameResidency {
    *  与 "extFail"（copyExternalImageToTexture 回退）。WebGL2 worker 只产生
    *  原有三值——联合变宽是纯增量，两后端的消息面不变。 */
   uploadMode: "probe" | "direct" | "copyTo" | "external" | "extFail";
+  uploadModeByInput?: Record<string, "probe" | "direct" | "copyTo">;
   textureBytes: number;
 }
 
@@ -247,7 +250,7 @@ const state = {
   captionCacheKey: "",
   captionFontLoaded: "",
   captionFontFamilies: new Set<string>(),
-  captionOverrideStyles: {} as Record<string, Record<string, unknown>>,
+  captionOverrideStyles: {} as WorkerInit["captionOverrideStyles"],
   captionStyles: {} as WorkerInit["captionStyles"],
   fit: { x: 0, y: 0, scale: 1 },
   backing: { width: 2, height: 2 },
@@ -266,8 +269,9 @@ const state = {
   inputGenerations: new Map<string, number>(),
   /** B13：纹理字节记账（上传/删除同步更新——防悬挂引用/超预算后统计）。 */
   textureBytes: 0,
-  /** 帧上传模式：probe（首帧尝试 direct）/ direct（GPU-GPU）/ copyTo（回退）。 */
-  frameUploadMode: "probe" as "probe" | "direct" | "copyTo",
+  /** 每个输入各自尝试 direct，某一素材失败不会改变其他输入的上传路径。 */
+  frameUploadMode: new Map<string, "probe" | "direct" | "copyTo">(),
+  forceCopyTo: false,
   /** B13-R 驻留遥测计数（见 FrameResidency）。 */
   framesIn: 0,
   framesClosed: 0,
@@ -332,8 +336,8 @@ function handleInit(message: WorkerInit): void {
   state.ringDepth = message.ringDepth;
   state.captionStyles = message.captionStyles;
   state.captionOverrideStyles = message.captionOverrideStyles ?? {};
-  // B13-R 判别开关：起点即 copyTo（direct 路径整会话禁用）
-  if (message.forceCopyTo) state.frameUploadMode = "copyTo";
+  // B13-R 判别开关：按输入起点设为 copyTo（direct 路径仅对此会话禁用）。
+  state.forceCopyTo = message.forceCopyTo === true;
   const built = buildProgram(gl);
   state.program = built.program;
   state.uniforms = built.uniforms;
@@ -357,6 +361,7 @@ function handleInit(message: WorkerInit): void {
     state.texSwap.set(input.inputId, input.texSwap === true);
     state.geometry.set(input.inputId, { width: input.width, height: input.height });
     state.inputGenerations.set(input.inputId, 1); // B13：init 输入 = 第 1 代
+    state.frameUploadMode.set(input.inputId, state.forceCopyTo ? "copyTo" : "probe");
     state.ring.set(input.inputId, Array.from({ length: state.ringDepth }, () => ({ y: createYuvTexture(gl), uv: createYuvTexture(gl) })));
     state.textureBytes += textureBytesOf(input.width, input.height, state.ringDepth, false);
   }
@@ -370,7 +375,28 @@ function handleInit(message: WorkerInit): void {
 }
 
 /** B13-R：驻留计数快照（framesLive 推导值即时计算，不做差值累积）。 */
-function residencySnapshot(): FrameResidency {
+function uploadModeSnapshot(): Record<string, "probe" | "direct" | "copyTo"> {
+  return Object.fromEntries(state.frameUploadMode.entries());
+}
+
+function setInputTexturesLinear(inputId: string): void {
+  const gl = state.gl!;
+  const slots = state.ring.get(inputId) ?? [];
+  const textures = [...slots.flatMap(slot => [slot.y, slot.uv])];
+  const shadowY = state.shadowY.get(inputId);
+  const shadowUV = state.shadowUV.get(inputId);
+  if (shadowY) textures.push(shadowY);
+  if (shadowUV) textures.push(shadowUV);
+  for (const texture of textures) {
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  }
+}
+
+function residencySnapshot(inputId?: string): FrameResidency {
+  const modes = uploadModeSnapshot();
+  const uniqueModes = new Set(Object.values(modes));
+  const aggregateMode = uniqueModes.size === 1 ? [...uniqueModes][0]! : "probe";
   return {
     framesIn: state.framesIn,
     framesClosed: state.framesClosed,
@@ -378,13 +404,14 @@ function residencySnapshot(): FrameResidency {
     uploadsOk: state.uploadsOk,
     uploadsErr: state.uploadsErr,
     closedOnErr: state.closedOnErr,
-    uploadMode: state.frameUploadMode,
+    uploadMode: inputId ? state.frameUploadMode.get(inputId) ?? "probe" : aggregateMode,
+    uploadModeByInput: modes,
     textureBytes: state.textureBytes,
   };
 }
 
 /** VideoFrame → 槽位纹理（NV12 直传/I420 重打包 + mipmap；GL 错误显式抛出）。 */
-async function uploadToTextures(frame: VideoFrame, targetY: WebGLTexture, targetUV: WebGLTexture): Promise<{ copyToMs: number; texMs: number }> {
+async function uploadToTextures(inputId: string, frame: VideoFrame, targetY: WebGLTexture, targetUV: WebGLTexture): Promise<{ copyToMs: number; texMs: number }> {
   const gl = state.gl!;
   let step = "start";
   let copyToMs = 0;
@@ -396,7 +423,7 @@ async function uploadToTextures(frame: VideoFrame, targetY: WebGLTexture, target
     // 的 GPU→CPU 回读（实测 copyTo p95 ~42ms 是 scrub 延迟大头）。首次 GL 失败
     // 自愈回退 copyTo 平面路径；direct 模式下槽纹理即 RGBA 单纹理
     // （MIN_FILTER=LINEAR，绘制走 rgba 分支），会话侧无需感知。
-    if (state.frameUploadMode !== "copyTo") {
+    if ((state.frameUploadMode.get(inputId) ?? "probe") !== "copyTo") {
       step = "direct";
       const directStart = performance.now();
       gl.activeTexture(gl.TEXTURE0);
@@ -406,17 +433,14 @@ async function uploadToTextures(frame: VideoFrame, targetY: WebGLTexture, target
       const directError = gl.getError();
       if (directError === gl.NO_ERROR) {
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-        if (state.frameUploadMode !== "direct") {
-          state.frameUploadMode = "direct";
-          for (const tex of state.allYuvTextures) {
-            gl.bindTexture(gl.TEXTURE_2D, tex);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-          }
+        if (state.frameUploadMode.get(inputId) !== "direct") {
+          state.frameUploadMode.set(inputId, "direct");
+          setInputTexturesLinear(inputId);
         }
         frame.close();
         return { copyToMs: 0, texMs: Math.round((performance.now() - directStart) * 1000) / 1000 };
       }
-      state.frameUploadMode = "copyTo";
+      state.frameUploadMode.set(inputId, "copyTo");
     }
     const cw = width >> 1;
     const ch = height >> 1;
@@ -527,6 +551,7 @@ async function uploadToTextures(frame: VideoFrame, targetY: WebGLTexture, target
 
 /** F1 平面载荷 → 槽位纹理（NV12 y/uv；与 uploadToTextures 的 NV12 分支同一入口）。 */
 function uploadPlanesToTextures(
+  inputId: string,
   yBytes: ArrayBuffer, uvBytes: ArrayBuffer,
   width: number, height: number, strideY: number, strideUv: number,
   targetY: WebGLTexture, targetUV: WebGLTexture,
@@ -539,7 +564,7 @@ function uploadPlanesToTextures(
   try {
     // 平面载荷必须走 YUV 绘制分支；若曾进入 direct(RGBA) 模式，绘制会把
     // R8/RG8 当 RGBA → 纯绿（真机 fdf0f0e2）。强制 copyTo。
-    state.frameUploadMode = "copyTo";
+    state.frameUploadMode.set(inputId, "copyTo");
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
@@ -711,6 +736,7 @@ function handleRegisterInput(message: Extract<WorkerRequest, { type: "registerIn
   state.inputGenerations.set(message.inputId, message.generation);
   state.geometry.set(message.inputId, { width: message.geometry.width, height: message.geometry.height });
   state.sourceWidth.set(message.inputId, message.geometry.width);
+  state.frameUploadMode.set(message.inputId, state.forceCopyTo ? "copyTo" : "probe");
   state.ring.set(message.inputId, Array.from({ length: message.ringDepth }, () => ({ y: createYuvTexture(gl), uv: createYuvTexture(gl) })));
   if (message.shadow) {
     // 影子槽按需在 shadowPair 惰性创建——此处显式预建以纳入记账
@@ -760,6 +786,7 @@ function releaseInputTextures(inputId: string, generation: number): boolean {
   }
   state.shadowY.delete(inputId);
   state.shadowUV.delete(inputId);
+  state.frameUploadMode.delete(inputId);
   const imageTexture = state.imageTex.get(inputId);
   if (imageTexture) {
     gl.deleteTexture(imageTexture);
@@ -826,70 +853,14 @@ function renderCaptionLayer(items: Array<{ caption_id: string; text: string; pre
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   }
-  const ctx = state.captionCtx!;
-  ctx.clearRect(0, 0, width, height);
-  for (const item of items) {
-    const preset = state.captionStyles[item.preset_id];
-    if (!preset) continue;
-    // B4 收官：per-caption 覆盖样式与预设逐字段合并（未提及字段保留预设）。
-    const override = state.captionOverrideStyles[item.caption_id];
-    const style = { ...preset, ...override } as typeof preset & Record<string, unknown>;
-    // 多字体：样式携带 bundle 默认族名（与注册 FontFace 名一致）；
-    // 未注册/未下发时回退已注册首族或 sans-serif（与导出 libass 回退一致）。
-    const family = (style.font_family && state.captionFontFamilies.has(style.font_family))
-      ? style.font_family
-      : (state.captionFontLoaded || "sans-serif");
-    ctx.font = `${style.font_size}px "${family}"`;
-    const fx = typeof style.fx_preset === "string" ? style.fx_preset : undefined;
-    let fillStyle = `rgb(${style.primary_rgb[0]},${style.primary_rgb[1]},${style.primary_rgb[2]})`;
-    let strokeStyle = `rgb(${style.outline_rgb[0]},${style.outline_rgb[1]},${style.outline_rgb[2]})`;
-    let outlineWidth = (style.outline ?? 0) * 2;
-    let blur = 0;
-    let shadowColor = "transparent";
-    let shadowBlur = 0;
-    let shadowOffsetY = 0;
-    if (fx === "gold-gradient") {
-      fillStyle = "rgb(255,192,32)"; strokeStyle = "rgb(64,32,0)";
-      outlineWidth = 12; blur = 1;
-    } else if (fx === "neon-glow") {
-      fillStyle = "rgb(0,255,255)"; strokeStyle = "rgb(128,64,0)";
-      outlineWidth = 16; blur = 3; shadowColor = "rgba(255,160,0,0.8)"; shadowBlur = 12;
-    } else if (fx === "sticker-outline") {
-      fillStyle = "rgb(255,255,255)"; strokeStyle = "rgb(16,16,16)";
-      outlineWidth = 20; blur = 0;
-    } else if (fx === "soft-shadow") {
-      fillStyle = "rgb(255,255,255)"; outlineWidth = 4;
-      shadowColor = "rgba(0,0,0,0.38)"; shadowBlur = 8; shadowOffsetY = 4;
-    }
-    ctx.textAlign = "center";
-    ctx.textBaseline = "alphabetic";
-    const x = width / 2;
-    const y = height - style.margin_v - style.font_size * 0.15;
-    if (style.border_style === 3 && style.back_rgb) {
-      const [r, g, b] = style.back_rgb as [number, number, number];
-      ctx.fillStyle = `rgba(${r},${g},${b},0.55)`;
-      const metrics = ctx.measureText(item.text);
-      const padX = (style.outline ?? 0) + 12;
-      const padY = (style.outline ?? 0) + 6;
-      ctx.beginPath();
-      ctx.roundRect(x - metrics.width / 2 - padX, y - style.font_size * 0.82 - padY,
-        metrics.width + padX * 2, style.font_size * 1.1 + padY * 2, 10);
-      ctx.fill();
-    }
-    if (blur > 0) { ctx.filter = `blur(${blur}px)`; }
-    ctx.shadowColor = shadowColor; ctx.shadowBlur = shadowBlur; ctx.shadowOffsetY = shadowOffsetY;
-    if (outlineWidth > 0) {
-      ctx.lineWidth = outlineWidth;
-      ctx.lineJoin = "round";
-      ctx.miterLimit = 2;
-      ctx.strokeStyle = strokeStyle;
-      ctx.strokeText(item.text, x, y);
-    }
-    ctx.filter = "none";
-    ctx.fillStyle = fillStyle;
-    ctx.fillText(item.text, x, y);
-    ctx.shadowColor = "transparent"; ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
-  }
+  drawCaptionItems(state.captionCtx!, items, {
+    width,
+    height,
+    styles: state.captionStyles,
+    overrides: state.captionOverrideStyles,
+    registeredFamilies: state.captionFontFamilies,
+    fallbackFamily: state.captionFontLoaded || "sans-serif",
+  });
   gl.bindTexture(gl.TEXTURE_2D, state.captionTexture!);
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
   gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
@@ -920,7 +891,7 @@ function executeCompose(payload: ComposePayload): void {
     const inputId = cmd.inputId!;
     const image = cmd.image === true;
     // direct 帧上传模式：槽纹理即 RGBA 单纹理 → 绘制走 rgba 分支（uv=null）
-    const rgbaMode = image || state.frameUploadMode === "direct";
+    const rgbaMode = image || state.frameUploadMode.get(inputId) === "direct";
     let pair: RingSlot | null;
     if (image) pair = { y: imageTexture(inputId), uv: null as unknown as WebGLTexture };
     else if (cmd.shadow) pair = shadowPair(inputId);
@@ -954,18 +925,18 @@ self.addEventListener("message", async (event: MessageEvent<WorkerRequest>) => {
       if (!generationMatches(message.inputId)) {
         message.frame.close();
         state.framesIn += 1; state.framesClosed += 1; state.closedOnErr += 1; state.uploadsErr += 1;
-        post({ type: "uploadError", seq: message.seq, message: "input generation stale", residency: residencySnapshot() });
+        post({ type: "uploadError", seq: message.seq, message: "input generation stale", residency: residencySnapshot(message.inputId) });
         return;
       }
       const slot = ringSlot(message.inputId, message.slot)!;
       const start = performance.now();
       state.framesIn += 1;
-      void uploadToTextures(message.frame, slot.y, slot.uv).then((split) => {
+      void uploadToTextures(message.inputId, message.frame, slot.y, slot.uv).then((split) => {
         state.framesClosed += 1; state.uploadsOk += 1;
-        post({ type: "uploaded", seq: message.seq, ms: performance.now() - start, copyToMs: split.copyToMs, texMs: split.texMs, residency: residencySnapshot() });
+        post({ type: "uploaded", seq: message.seq, ms: performance.now() - start, copyToMs: split.copyToMs, texMs: split.texMs, residency: residencySnapshot(message.inputId) });
       }, (error: unknown) => {
         state.uploadsErr += 1;
-        post({ type: "uploadError", seq: message.seq, message: error instanceof Error ? error.message : String(error), residency: residencySnapshot() });
+        post({ type: "uploadError", seq: message.seq, message: error instanceof Error ? error.message : String(error), residency: residencySnapshot(message.inputId) });
       });
       return;
     }
@@ -973,56 +944,56 @@ self.addEventListener("message", async (event: MessageEvent<WorkerRequest>) => {
       if (!generationMatches(message.inputId)) {
         message.frame.close();
         state.framesIn += 1; state.framesClosed += 1; state.closedOnErr += 1; state.uploadsErr += 1;
-        post({ type: "uploadError", seq: message.seq, message: "input generation stale", residency: residencySnapshot() });
+        post({ type: "uploadError", seq: message.seq, message: "input generation stale", residency: residencySnapshot(message.inputId) });
         return;
       }
       const pair = shadowPair(message.inputId);
       const start = performance.now();
       state.framesIn += 1;
-      void uploadToTextures(message.frame, pair.y, pair.uv).then(() => {
+      void uploadToTextures(message.inputId, message.frame, pair.y, pair.uv).then(() => {
         state.framesClosed += 1; state.uploadsOk += 1;
-        post({ type: "uploadedShadow", seq: message.seq, ms: performance.now() - start, residency: residencySnapshot() });
+        post({ type: "uploadedShadow", seq: message.seq, ms: performance.now() - start, residency: residencySnapshot(message.inputId) });
       }, (error: unknown) => {
         state.uploadsErr += 1;
-        post({ type: "uploadError", seq: message.seq, message: error instanceof Error ? error.message : String(error), residency: residencySnapshot() });
+        post({ type: "uploadError", seq: message.seq, message: error instanceof Error ? error.message : String(error), residency: residencySnapshot(message.inputId) });
       });
       return;
     }
     if (message.type === "uploadPlanes") {
       if (!generationMatches(message.inputId)) {
         state.framesIn += 1; state.framesClosed += 1; state.closedOnErr += 1; state.uploadsErr += 1;
-        post({ type: "uploadError", seq: message.seq, message: "input generation stale", residency: residencySnapshot() });
+        post({ type: "uploadError", seq: message.seq, message: "input generation stale", residency: residencySnapshot(message.inputId) });
         return;
       }
       const slot = ringSlot(message.inputId, message.slot)!;
       const start = performance.now();
       state.framesIn += 1;
       try {
-        const split = uploadPlanesToTextures(message.y, message.uv, message.width, message.height, message.strideY, message.strideUv, slot.y, slot.uv);
+        const split = uploadPlanesToTextures(message.inputId, message.y, message.uv, message.width, message.height, message.strideY, message.strideUv, slot.y, slot.uv);
         state.framesClosed += 1; state.uploadsOk += 1;
-        post({ type: "uploaded", seq: message.seq, ms: performance.now() - start, copyToMs: split.copyToMs, texMs: split.texMs, residency: residencySnapshot() });
+        post({ type: "uploaded", seq: message.seq, ms: performance.now() - start, copyToMs: split.copyToMs, texMs: split.texMs, residency: residencySnapshot(message.inputId) });
       } catch (error) {
         state.uploadsErr += 1;
-        post({ type: "uploadError", seq: message.seq, message: error instanceof Error ? error.message : String(error), residency: residencySnapshot() });
+        post({ type: "uploadError", seq: message.seq, message: error instanceof Error ? error.message : String(error), residency: residencySnapshot(message.inputId) });
       }
       return;
     }
     if (message.type === "uploadShadowPlanes") {
       if (!generationMatches(message.inputId)) {
         state.framesIn += 1; state.framesClosed += 1; state.closedOnErr += 1; state.uploadsErr += 1;
-        post({ type: "uploadError", seq: message.seq, message: "input generation stale", residency: residencySnapshot() });
+        post({ type: "uploadError", seq: message.seq, message: "input generation stale", residency: residencySnapshot(message.inputId) });
         return;
       }
       const pair = shadowPair(message.inputId);
       const start = performance.now();
       state.framesIn += 1;
       try {
-        uploadPlanesToTextures(message.y, message.uv, message.width, message.height, message.strideY, message.strideUv, pair.y, pair.uv);
+        uploadPlanesToTextures(message.inputId, message.y, message.uv, message.width, message.height, message.strideY, message.strideUv, pair.y, pair.uv);
         state.framesClosed += 1; state.uploadsOk += 1;
-        post({ type: "uploadedShadow", seq: message.seq, ms: performance.now() - start, residency: residencySnapshot() });
+        post({ type: "uploadedShadow", seq: message.seq, ms: performance.now() - start, residency: residencySnapshot(message.inputId) });
       } catch (error) {
         state.uploadsErr += 1;
-        post({ type: "uploadError", seq: message.seq, message: error instanceof Error ? error.message : String(error), residency: residencySnapshot() });
+        post({ type: "uploadError", seq: message.seq, message: error instanceof Error ? error.message : String(error), residency: residencySnapshot(message.inputId) });
       }
       return;
     }

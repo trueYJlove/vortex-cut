@@ -70,7 +70,7 @@ class ReframeExportBatchService:
         batch_id, now = f"reframe_export_batch_{new_id()}", utc_now()
         try:
             with self.database.connection() as db:
-                db.execute("BEGIN")
+                db.execute("BEGIN IMMEDIATE")
                 revision = db.execute(
                     "SELECT document_sha256 FROM timeline_revisions WHERE id=?",
                     (timeline_revision_id,),

@@ -46,6 +46,7 @@ export class AudioStreamLoader {
   private generation = 0;
   private inFlightEnsure = 0;
   private disposed = false;
+  private readonly assets = new Set<string>();
   /** 已请求过的块（本轮窗口内不重复 ensure——缓存 single-flight 之外
    *  的第二层去重：pending 描述也计入）。 */
   private requested = new Set<string>();
@@ -66,6 +67,8 @@ export class AudioStreamLoader {
 
   /** seek/换表：新位置新世代（旧块不再接入；字节由缓存 LRU/作废归还）。 */
   reseek(): number {
+    const previousGeneration = this.generation;
+    for (const assetId of this.assets) this.cache.invalidateGeneration(assetId, previousGeneration);
     this.generation += 1;
     this.requested.clear();
     return this.generation;
@@ -75,6 +78,7 @@ export class AudioStreamLoader {
    *  未就绪块触发 ensure（并发 ≤2，超出顺延下轮 tick）。 */
   drive(assetId: string, positionSample: number, speed: number): Array<{ startSample: number; chunk: PcmChunk }> {
     if (this.disposed) return [];
+    this.assets.add(assetId);
     const generation = this.generation;
     const wanted = windowChunks(positionSample, speed, this.sampleRate);
     const ready: Array<{ startSample: number; chunk: PcmChunk }> = [];
@@ -99,6 +103,7 @@ export class AudioStreamLoader {
   /** 直接请求一个块（启动/重锚即时路径）。 */
   requestChunk(assetId: string, startSample: number): Promise<PcmChunk | null> {
     if (this.disposed) return Promise.resolve(null);
+    this.assets.add(assetId);
     const generation = this.generation;
     this.requested.add(`${assetId}|${generation}|${startSample}`);
     return this.cache.chunkFor(assetId, generation, startSample);
@@ -112,6 +117,7 @@ export class AudioStreamLoader {
   dispose(): void {
     this.disposed = true;
     this.requested.clear();
+    this.assets.clear();
     this.cache.dispose();
   }
 }

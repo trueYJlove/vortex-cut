@@ -17,6 +17,17 @@ import { CONTRACT_VERSION, ERROR_CODES, isApiErrorResponse, isAuthoritativePrevi
   isDecodeCapabilityTable,
   parseDecodeCapabilityTable
 } from "@aivideo/contracts";
+import {
+  isExportFrameRate,
+  isFilmstripEntryRequest,
+  isFilmstripEntryResponse,
+  isFilmstripMediaResponse,
+  isPreviewIrV2ManifestInput,
+  isPreviewIrV2WindowInput,
+  parseDecodeFramesRequest,
+  parseFilmstripEntryResponse,
+  parseFilmstripMediaResponse,
+} from "@aivideo/contracts";
 
 const now = "2026-08-11T00:00:00.000Z";
 
@@ -197,6 +208,35 @@ describe("Stage 0 contract", () => {
     expect(isPreviewCreateResponse({ job: null, preview, reused: true })).toBe(true); expect(isPreviewCreateResponse({ job: queuedJob, preview: null, reused: false })).toBe(true);
     expect(isExportCreateInput({ timeline_revision_id: "revision_1", destination_grant_id: "destination_1", encoder_mode: "software" })).toBe(true);
     expect(isAuthoritativePreview({ ...preview, path: "C:\\private\\preview.mp4" })).toBe(false); expect(isRenderArtifact({ ...preview, uri: "file:///private.mp4" })).toBe(false); expect(isExportRecord({ ...exportRecord, admin_token: "secret" })).toBe(false);
+  });
+});
+
+describe("runtime media and export contracts", () => {
+  const ticket = `aivideo://media/${"t".repeat(32)}`;
+  const cacheKey = `sha256:${"a".repeat(64)}`;
+
+  it("allows omitted optional preview IR request fields while rejecting unknown keys", () => {
+    expect(isPreviewIrV2ManifestInput({ project_id: "project_1" })).toBe(true);
+    expect(isPreviewIrV2WindowInput({ project_id: "project_1", start_frame: 0, frame_count: 1 })).toBe(true);
+    expect(isPreviewIrV2ManifestInput({ project_id: "project_1", path: "private" })).toBe(false);
+  });
+
+  it("validates decode tickets and filmstrip runtime payloads", () => {
+    expect(parseDecodeFramesRequest({ frame_numbers: [0, 1], fps: 29.97, pixel_format: "nv12", ticket_ref: ticket }).ticket_ref).toBe(ticket);
+    expect(() => parseDecodeFramesRequest({ frame_numbers: [0], fps: 30, pixel_format: "nv12" })).toThrow();
+    const entry = { cache_key: cacheKey, step_ms: 1000, status: "ready", job_id: null, size_bytes: 10 };
+    expect(isFilmstripEntryResponse(entry)).toBe(true);
+    expect(() => parseFilmstripEntryResponse({ ...entry, path: "private" })).toThrow();
+    expect(isFilmstripEntryRequest({ step_ms: 1000, generate: false })).toBe(true);
+    expect(isFilmstripEntryRequest({ step_ms: 0, generate: false })).toBe(false);
+    const media = { media_url: ticket, cache_key: cacheKey, step_ms: 1000, cell_w: 160, cell_h: 90, count: 2, duration_us: 2_000_000, size_bytes: 512 };
+    expect(isFilmstripMediaResponse(media)).toBe(true);
+    expect(() => parseFilmstripMediaResponse({ ...media, path: "private" })).toThrow();
+  });
+
+  it("accepts only numeric export frame rates", () => {
+    expect(isExportFrameRate(30)).toBe(true);
+    expect(isExportFrameRate("30")).toBe(false);
   });
 });
 describe("Stage 3B reframe contracts", () => {

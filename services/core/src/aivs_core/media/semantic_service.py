@@ -21,7 +21,6 @@ from ..database import Database, json_dumps, json_loads, utc_now
 from ..ids import new_id
 from ..projects import DomainError
 from .clip_tokenizer import load_tokenizer
-from .wordpiece_tokenizer import load_wordpiece_tokenizer
 from .semantic import (
     DEFAULT_SEARCH_K,
     INDEX_ALGORITHM_VERSION,
@@ -32,6 +31,7 @@ from .semantic import (
     thin_frames,
     unpack_embeddings,
 )
+from .wordpiece_tokenizer import load_wordpiece_tokenizer
 
 MODEL_ID = "clip-vit-base-patch32"
 VISION_FILE = "vision_model.onnx"
@@ -127,40 +127,64 @@ def preprocess_image(frame_rgb: np.ndarray) -> np.ndarray:
 
 
 class ClipEncoder:
-    """CLIP 双塔 ONNX 会话包装（vision + text 分离）。"""
+    """CLIP 双塔包装；文本与视觉 ONNX 会话分别按首次使用懒加载。"""
 
-    def __init__(self, vision_path: str | Path, text_path: str | Path, *, num_threads: int = 1) -> None:
+    def __init__(
+        self, vision_path: str | Path, text_path: str | Path, *, num_threads: int = 1
+    ) -> None:
+        self.vision_path = Path(vision_path)
+        self.text_path = Path(text_path)
+        self.num_threads = num_threads
+        self.vision = None
+        self.text = None
+        self._v_in: str | None = None
+        self._v_out: str | None = None
+        self._t_in: str | None = None
+        self._t_out: str | None = None
+
+    def _session(self, model_path: Path):
         import onnxruntime as ort
 
         options = ort.SessionOptions()
         options.log_severity_level = 3
-        options.intra_op_num_threads = num_threads
+        options.intra_op_num_threads = self.num_threads
         options.inter_op_num_threads = 1
-        self.vision = ort.InferenceSession(
-            str(vision_path), options, providers=["CPUExecutionProvider"]
+        return ort.InferenceSession(
+            str(model_path), options, providers=["CPUExecutionProvider"]
         )
-        self.text = ort.InferenceSession(
-            str(text_path), options, providers=["CPUExecutionProvider"]
-        )
-        self._v_in = self.vision.get_inputs()[0].name
-        self._v_out = self.vision.get_outputs()[0].name
-        self._t_in = self.text.get_inputs()[0].name
-        self._t_out = self.text.get_outputs()[0].name
+
+    def _vision_session(self):
+        if self.vision is None:
+            self.vision = self._session(self.vision_path)
+            self._v_in = self.vision.get_inputs()[0].name
+            self._v_out = self.vision.get_outputs()[0].name
+        return self.vision
+
+    def _text_session(self):
+        if self.text is None:
+            self.text = self._session(self.text_path)
+            self._t_in = self.text.get_inputs()[0].name
+            self._t_out = self.text.get_outputs()[0].name
+        return self.text
 
     def encode_image(self, frames: np.ndarray) -> np.ndarray:
         """(N,3,224,224) float32 → (N,dim) L2 归一化 float64。"""
         if frames.size == 0:
             return np.zeros((0, 0), dtype=np.float64)
-        out = self.vision.run([self._v_out], {self._v_in: frames})[0]
+        vision = self._vision_session()
+        assert self._v_in is not None and self._v_out is not None
+        out = vision.run([self._v_out], {self._v_in: frames})[0]
         return np.stack([l2_normalize(row) for row in np.asarray(out, dtype=np.float64)])
 
     def encode_text(self, input_ids: np.ndarray, attention_mask: np.ndarray) -> np.ndarray:
         """(1,T) int64 输入 → (dim,) L2 归一化 float64。"""
+        text = self._text_session()
+        assert self._t_in is not None and self._t_out is not None
         feeds = {self._t_in: np.asarray(input_ids, dtype=np.int64)}
-        names = {i.name for i in self.text.get_inputs()}
+        names = {i.name for i in text.get_inputs()}
         if "attention_mask" in names:
             feeds["attention_mask"] = np.asarray(attention_mask, dtype=np.int64)
-        out = self.text.run([self._t_out], feeds)[0]
+        out = text.run([self._t_out], feeds)[0]
         return l2_normalize(np.asarray(out, dtype=np.float64).reshape(-1))
 
 
@@ -175,7 +199,9 @@ def _tokenizer_kind(tokenizer_path: str | Path) -> str:
     return str((data.get("model") or {}).get("type") or "")
 
 
-def clip_tokenize(text: str, tokenizer_path: str | Path, max_len: int = 77) -> tuple[np.ndarray, np.ndarray]:
+def clip_tokenize(
+    text: str, tokenizer_path: str | Path, max_len: int = 77
+) -> tuple[np.ndarray, np.ndarray]:
     """CLIP 分词（按 tokenizer.json 的 model.type 分派）。
 
     - `BPE`（现役英文 CLIP）：`clip_tokenizer.ClipTokenizer`，词尾 `</w>` 后缀；
@@ -196,6 +222,17 @@ class SemanticIndexService:
         self.db = db
         self.ffmpeg = ffmpeg
         self.model_manager = model_manager
+        self._clip_encoders: dict[tuple[str, str], ClipEncoder] = {}
+
+    def _clip_encoder(self, active: ActiveModel) -> ClipEncoder:
+        key = (active.model_id, active.revision)
+        encoder = self._clip_encoders.get(key)
+        if encoder is None:
+            encoder = ClipEncoder(active.vision_path, active.text_path)
+            self._clip_encoders[key] = encoder
+            while len(self._clip_encoders) > 4:
+                self._clip_encoders.pop(next(iter(self._clip_encoders)))
+        return encoder
 
     # ---------------------------------------------------------------- 查询
 
@@ -273,7 +310,9 @@ class SemanticIndexService:
 
     # ---------------------------------------------------------------- 检索
 
-    def search_text(self, project_id: str, query: str, limit: int = DEFAULT_SEARCH_K) -> list[dict[str, Any]]:
+    def search_text(
+        self, project_id: str, query: str, limit: int = DEFAULT_SEARCH_K
+    ) -> list[dict[str, Any]]:
         """自然语言查询入口：分词 → 文本塔编码 → 项目内余弦检索。
 
         分词是**真实实现**：`clip_tokenize` 按 `tokenizer.json` 的 `model.type`
@@ -292,7 +331,7 @@ class SemanticIndexService:
         # context length 由模型决定，与 id 同源（见 ActiveModel）：中文 CLIP 的
         # text 塔 sequence_length 是固定维度 52，传错直接抛 shape 错误（P151 实测）。
         input_ids, mask = clip_tokenize(query, tokenizer, active.context_len)
-        encoder = ClipEncoder(active.vision_path, active.text_path)
+        encoder = self._clip_encoder(active)
         query_vec = encoder.encode_text(input_ids, mask)
         return self.search(project_id, query_vec, limit, active=active)
 
@@ -425,8 +464,12 @@ class SemanticIndexService:
         if picked:
             frames_bytes = [frames_bytes[i] for i in picked]
 
-        encoder = ClipEncoder(active.vision_path, active.text_path)
-        batch = np.stack([preprocess_image(f)[0] for f in frames_bytes]) if frames_bytes else np.zeros((0, 3, CLIP_IMAGE_SIZE, CLIP_IMAGE_SIZE), dtype=np.float32)
+        encoder = self._clip_encoder(active)
+        batch = (
+            np.stack([preprocess_image(f)[0] for f in frames_bytes])
+            if frames_bytes
+            else np.zeros((0, 3, CLIP_IMAGE_SIZE, CLIP_IMAGE_SIZE), dtype=np.float32)
+        )
         matrix = encoder.encode_image(batch) if len(batch) else np.zeros((0, 0))
         if matrix.size == 0:
             return self._persist(asset_id, source_fingerprint, "unavailable",
@@ -476,6 +519,8 @@ class SemanticIndexService:
         两者漂移。清单不可达时退回兜底常量（宁可记录得粗，也不要整个检索崩）。
         """
         registry = getattr(self.model_manager, "registry", None)
+        if registry is None:
+            return _MODEL_REVISION_FALLBACK.get(model_id, "")
         try:
             return str(registry.get(model_id).revision)
         except Exception:
@@ -494,7 +539,9 @@ class SemanticIndexService:
             return None, None
         return active.vision_path, active.text_path
 
-    async def _decode_frames(self, input_path: Path, cancel_event: asyncio.Event | None) -> list[np.ndarray] | None:
+    async def _decode_frames(
+        self, input_path: Path, cancel_event: asyncio.Event | None
+    ) -> list[np.ndarray] | None:
         """单遍 FFmpeg 抽帧到 stdout；无视频流 ⇒ None。"""
         proc = await asyncio.create_subprocess_exec(
             str(self.ffmpeg), *rgb_frames_args(str(input_path)),
@@ -534,7 +581,11 @@ class SemanticIndexService:
         model_revision = active.revision if active is not None else None
         index_id = new_id()
         now = utc_now()
-        dim = int(matrix.shape[1]) if matrix is not None and matrix.ndim == 2 and matrix.shape[1] else 0
+        dim = (
+            int(matrix.shape[1])
+            if matrix is not None and matrix.ndim == 2 and matrix.shape[1]
+            else 0
+        )
         blob = pack_embeddings(matrix) if matrix is not None and matrix.size else None
         with self.db.connection() as db:
             db.execute(

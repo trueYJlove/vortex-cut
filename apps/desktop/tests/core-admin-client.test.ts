@@ -46,5 +46,26 @@ describe("Core admin response handling", () => {
     const invalid = await clientFor(200, "{");
     await expect(invalid.client.setProviderSecret("provider_1", "test-only")).rejects.toBeInstanceOf(SyntaxError);
   });
+
+  it("redacts credentials and restricted media tickets in Core error messages", async () => {
+    const { client } = await clientFor(500, JSON.stringify({
+      error: {
+        code: "INTERNAL_ERROR",
+        message: "failed aivideo://media/TicketSecret api_key=credential-secret password=private-pass",
+        trace_id: "trace_1",
+      },
+    }));
+    let caught: unknown;
+    try {
+      await client.health();
+    } catch (error) {
+      caught = error;
+    }
+    const message = caught instanceof Error ? caught.message : String(caught);
+    expect(caught).toMatchObject({ code: "INTERNAL_ERROR" });
+    expect(message).not.toContain("TicketSecret");
+    expect(message).not.toContain("credential-secret");
+    expect(message).not.toContain("private-pass");
+  });
 });
 

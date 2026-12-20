@@ -1,4 +1,5 @@
 import { safeStorage } from "electron";
+import { randomBytes } from "node:crypto";
 import { open, readFile, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -49,10 +50,10 @@ export class ImageProviderSecretStore {
     } catch { return { version: 1, secrets: [] }; }
   }
   private async write(value: SecretFile): Promise<void> {
-    const temporary = `${this.file}.${process.pid}.tmp`;
+    const temporary = `${this.file}.${process.pid}.${randomBytes(12).toString("hex")}.tmp`;
     let handle: Awaited<ReturnType<typeof open>> | undefined;
     try {
-      handle = await open(temporary, "w", 0o600);
+      handle = await open(temporary, "wx", 0o600);
       await handle.writeFile(JSON.stringify(value)); await handle.sync(); await handle.close(); handle = undefined;
       await rename(temporary, this.file);
     } finally { await handle?.close().catch(() => undefined); await unlink(temporary).catch(() => undefined); }
@@ -82,10 +83,17 @@ export async function saveImageProviderSecret(store: ImageProviderSecretStore, a
     throw error;
   }
 }
-export async function removeImageProviderSecret(store: ImageProviderSecretStore, admin: Pick<ImageProviderSecretAdmin, "deleteImageProviderSecret">, providerConfigId: string): Promise<void> {
+export async function removeImageProviderSecret(store: ImageProviderSecretStore, admin: Pick<ImageProviderSecretAdmin, "setImageProviderSecret" | "deleteImageProviderSecret">, providerConfigId: string): Promise<void> {
   if (!store.available()) throw new Error("系统安全存储不可用");
+  const previous = (await store.load()).find(entry => entry.provider_config_id === providerConfigId)?.secret;
   await admin.deleteImageProviderSecret(providerConfigId);
-  await store.delete(providerConfigId);
+  try {
+    await store.delete(providerConfigId);
+  } catch (error) {
+    try { if (previous !== undefined) await admin.setImageProviderSecret(providerConfigId, previous); }
+    catch { throw new Error("图片 Provider 凭据删除失败，且 Core 密钥回滚失败"); }
+    throw error;
+  }
 }
 function isId(value: string): boolean { return /^[A-Za-z0-9_-]{1,128}$/.test(value); }
 function isSecret(value: string): boolean { return value.length > 0 && value.length <= 16_384; }

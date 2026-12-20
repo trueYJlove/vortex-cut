@@ -310,7 +310,9 @@ class PreviewSourceService:
                     if str(sw_exc) != "ENCODER_UNAVAILABLE":
                         raise
                     sw_encoder, _ = await self.encoders.choose("libx264")
-                fallback = f"hardware encoder {encoder} failed during proxy build; fell back to software"
+                fallback = (
+                    f"hardware encoder {encoder} failed during proxy build; fell back to software"
+                )
                 encoder = sw_encoder
                 if stage:
                     stage(f"proxy:{encoder}:fallback")

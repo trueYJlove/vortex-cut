@@ -10,7 +10,9 @@
 from __future__ import annotations
 
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -159,6 +161,35 @@ class TestWaveformEndpoint:
         assert payload["status"] == "ready"
         assert payload["job_id"] is None
         assert payload["cache_key"] == key
+
+    def test_concurrent_polling_before_worker_admission(
+        self, client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        state = client.app.state.core
+        monkeypatch.setattr(state.jobs.scheduler, "admit", AsyncMock(return_value=None))
+        project_id, asset_id = _seed_asset(client, tmp_path)
+        headers = _ui(client)
+        route = f"/api/v1/projects/{project_id}/assets/{asset_id}/waveform"
+
+        def poll(_: int) -> dict[str, object]:
+            response = client.post(route, json={"generate": True}, headers=headers)
+            assert response.status_code == 200
+            return response.json()
+
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            replies = list(workers.map(poll, range(4)))
+        assert all(r["status"] == "queued" for r in replies)
+        assert sum(r["job_id"] is not None for r in replies) == 1
+        # 后续轮询连指纹校验都不应触发。
+        resolve = AsyncMock(side_effect=AssertionError("unexpected duplicate verification"))
+        monkeypatch.setattr(state.projects, "resolve_asset_path_async", resolve)
+        assert poll(4)["job_id"] is None
+        resolve.assert_not_called()
+        with state.db.connection() as db:
+            count = db.execute(
+                "SELECT count(*) FROM jobs WHERE kind='waveform' AND asset_id=?", (asset_id,),
+            ).fetchone()[0]
+        assert count == 1
 
     def test_failed_allows_regenerate(self, client: TestClient, tmp_path: Path) -> None:
         """failed 不是终态：generate=True 可重新登记（retry/重进视口）。"""

@@ -15,7 +15,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -56,7 +55,9 @@ def payload_shape_is_current(payload: Any) -> bool:
     for item in inputs:
         if not isinstance(item, dict):
             return False
-        if item.get("asset_kind") not in VISUAL_ASSET_KINDS:
+        if item.get("asset_kind") not in VISUAL_ASSET_KINDS or not item.get(
+            "video_required", item.get("asset_kind") != "audio"
+        ):
             continue
         geometry = item.get("geometry")
         if not isinstance(geometry, dict):
@@ -100,7 +101,9 @@ class PreviewIrDiskCache:
             self._discard(path)
             return None
 
-    def store(self, manifest_id: str, asset_fingerprints: list[str], payload: dict[str, Any]) -> None:
+    def store(
+        self, manifest_id: str, asset_fingerprints: list[str], payload: dict[str, Any]
+    ) -> None:
         entry = {
             "meta": {
                 "manifest_id": manifest_id,

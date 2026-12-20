@@ -144,7 +144,7 @@ def _strip_json_fence(content: str) -> str | None:
     return match.group(1) if match else None
 
 
-def parse_tag_response(value: dict[str, Any], allowed: tuple[str, ...]) -> dict[str, Any]:
+def parse_tag_response(value: object, allowed: tuple[str, ...]) -> dict[str, Any]:
     """解析一条 chat completion 响应。
 
     返回 `{"labels": [...], "notes": str|None, "violations": int, "exhausted": bool}`。
@@ -154,6 +154,8 @@ def parse_tag_response(value: dict[str, Any], allowed: tuple[str, ...]) -> dict[
       violations>0     ⇒ 模型给了词表外标签（改道 notes，不阻断落库）
       labels=[] 且 notes 有内容 ⇒ **合法的「无匹配」**，不是错误
     """
+    if not isinstance(value, dict):
+        raise ValueError("provider response must be an object")
     choices = value.get("choices") or []
     if not choices:
         raise ValueError("provider response has no choices")

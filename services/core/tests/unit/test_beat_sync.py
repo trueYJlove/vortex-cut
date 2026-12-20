@@ -5,10 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from test_timeline import _create, _service
 
 from aivs_core.editing_grammar import BeatSyncPlanner, EditingGrammarService
 from aivs_core.projects import DomainError
-from test_timeline import _create, _service
 
 
 def _beats(period_us: int, count: int, start: int = 0) -> list[int]:
@@ -142,9 +142,12 @@ def test_beats_injected_from_beat_grids(tmp_path: Path) -> None:
             "INSERT INTO beat_grids(id,asset_id,source_fingerprint,algorithm_version,"
             "status,bpm,lag_s,confidence,beats_json,downbeats_json,candidates_json,"
             "reason,model_revision,sample_rate,created_at,updated_at,finished_at) "
-            "VALUES ('bg1','v1','fp',1,'ready',120,0.5,0.9,?,?,'[]',NULL,NULL,22050,'t0','t0','t0')",
-            (__import__("aivs_core.database", fromlist=["json_dumps"]).json_dumps(beats),
-             __import__("aivs_core.database", fromlist=["json_dumps"]).json_dumps(beats[::4])),
+            "VALUES ('bg1','v1','fp',1,'ready',120,0.5,0.9,?,?,'[]',NULL,NULL,22050,'t0','t0',"
+            "'t0')",
+            (
+                __import__("aivs_core.database", fromlist=["json_dumps"]).json_dumps(beats),
+                __import__("aivs_core.database", fromlist=["json_dumps"]).json_dumps(beats[::4]),
+            ),
         )
     req = {
         "base_revision_id": state["current_revision"]["timeline_revision_id"],

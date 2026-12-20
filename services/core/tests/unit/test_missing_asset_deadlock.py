@@ -115,9 +115,8 @@ def test_delete_asset_cascade_succeeds_when_asset_file_missing(tmp_path: Path) -
 
     counts = assets.delete_asset("v2", remove_timeline_clips=True)
 
-    # removed_clips 统计的是**所有 Revision 历史**中被清掉的片段：v2 出现在
-    # 「加入 v2」与「v2 之后」两个 Revision 里，故为 2。
-    assert counts["removed_clips"] == 2
+    # 历史 revision 保留原样；计数只包含当前 revision 与草稿实际清掉的片段。
+    assert counts["removed_clips"] == 1
     with database.connection() as db:
         left = db.execute("SELECT COUNT(*) FROM assets WHERE id=?", ("v2",)).fetchone()[0]
     assert left == 0
@@ -190,7 +189,7 @@ def test_delete_asset_clears_derived_proxy_job_rows(tmp_path: Path) -> None:
 
     counts = assets.delete_asset("v2", remove_timeline_clips=True)
 
-    assert counts["removed_clips"] == 2
+    assert counts["removed_clips"] == 1
     with database.connection() as db:
         assert db.execute("SELECT COUNT(*) FROM assets WHERE id='v2'").fetchone()[0] == 0
         assert db.execute("SELECT COUNT(*) FROM jobs WHERE id='job-proxy'").fetchone()[0] == 0
@@ -253,7 +252,7 @@ def test_delete_missing_asset_with_derived_cache_refs(tmp_path: Path) -> None:
 
     counts = assets.delete_asset("v2", remove_timeline_clips=True)
 
-    assert counts["removed_clips"] == 2
+    assert counts["removed_clips"] == 1
     with database.connection() as db:
         assert db.execute("SELECT COUNT(*) FROM assets WHERE id='v2'").fetchone()[0] == 0
         assert db.execute(

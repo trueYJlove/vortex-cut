@@ -24,6 +24,14 @@ describe("desktop log redaction", () => {
     expect(value).not.toContain("Ab12cd34Ef56gh78Ij90kl45Mn--__");
     expect(value).toContain("[uri-redacted]");
   });
+
+  it("redacts aivideo tickets and common credential fields", () => {
+    const value = redact('failed aivideo://media/TicketSecret api_key="key-secret" x-api-key=header-secret password:open-sesame secret=provider-secret');
+    for (const secret of ["TicketSecret", "key-secret", "header-secret", "open-sesame", "provider-secret"]) {
+      expect(value).not.toContain(secret);
+    }
+    expect(value).toContain("[uri-redacted]");
+  });
 });
 
 describe("sanitizeErrorDetail (runner failure.json)", () => {

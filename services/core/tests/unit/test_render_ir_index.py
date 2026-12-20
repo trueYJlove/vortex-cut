@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import copy
 import random
-
 import runpy
 from pathlib import Path
 
@@ -198,11 +197,22 @@ def test_dense_random_timeline_deep_equal_oracle(seed: int) -> None:
 def test_dense_timeline_regions_overlap_semantics() -> None:
     """主轨 overlap（转场 blend 与锚段 full 重叠）：倒序命中 = 后构造者。
     构造 2 段 + 1 转场，断言 blend 窗口内主轨是 transition（不是锚段 segment）。"""
-    plan = _plan([
-        _segment("a", 0, 20 * US, 0, 20 * US,
-                 transition_in={"transition_id": "t", "kind": "fade", "duration_us": 2 * US}),
-        _segment("b", 0, 25 * US, 20 * US, 45 * US),
-    ], transitions=[{"transition_id": "t", "after_clip_id": "a", "kind": "fade", "duration_us": 2 * US}])
+    plan = _plan(
+        [
+            _segment(
+                "a",
+                0,
+                20 * US,
+                0,
+                20 * US,
+                transition_in={"transition_id": "t", "kind": "fade", "duration_us": 2 * US},
+            ),
+            _segment("b", 0, 25 * US, 20 * US, 45 * US),
+        ],
+        transitions=[
+            {"transition_id": "t", "after_clip_id": "a", "kind": "fade", "duration_us": 2 * US}
+        ],
+    )
     ir = project_preview_ir(plan, _probe(plan))
     # blend [18,20)：region 顺序 = [a-full, b-blend, b-body]；重叠区间 a-full
     # 与 b-blend ——倒序命中 b-blend → transition 帧

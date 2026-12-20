@@ -24,6 +24,7 @@ from typing import Any
 from ..database import Database, json_dumps, json_loads, utc_now
 from ..ids import new_id
 from .derived_cache import derived_cache_key
+from .process import process_group_kwargs, terminate_process_tree
 
 # 算法常量（进 params → 缓存键成分；改值即键换代，不与旧条目互撞）
 SAMPLE_RATE = 8000
@@ -270,25 +271,31 @@ async def generate_waveform(
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        creationflags=getattr(asyncio.subprocess, "CREATE_NO_WINDOW", 0),
+        **process_group_kwargs(),
     )
 
     assert process.stderr is not None
     stderr_task = asyncio.create_task(process.stderr.read())
+    cancelled = False
     try:
         assert process.stdout is not None
         # 分块流式读取：聚合状态 O(1)，PCM 字节不落内存
         while True:
+            if cancel_event.is_set():
+                cancelled = True
+                await terminate_process_tree(process)
+                break
             chunk = await process.stdout.read(1024 * 1024)
             if not chunk:
                 break
             _feed_chunk(aggregator, chunk)
-        await process.wait()
+        if not cancelled:
+            await process.wait()
         stderr = (await stderr_task).decode("utf-8", errors="replace")[-32768:]
     finally:
         if not stderr_task.done():
             stderr_task.cancel()
-    if cancel_event.is_set():
+    if cancelled or cancel_event.is_set():
         raise WaveformBuildError("JOB_CANCELLED", "任务已取消")
     if process.returncode != 0:
         raise WaveformBuildError("WAVEFORM_FFMPEG_FAILED", "FFmpeg 波形解码失败: " + stderr[-300:])

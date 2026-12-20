@@ -7,7 +7,11 @@ import json
 import httpx
 import pytest
 
-from aivs_core.captions_provider import build_captions_provider_payload, build_captions_provider_patch, captions_provider_preview
+from aivs_core.captions_provider import (
+    build_captions_provider_patch,
+    build_captions_provider_payload,
+    captions_provider_preview,
+)
 from aivs_core.providers import (
     CANDIDATE_ADAPTER_IDS,
     CANDIDATE_PROBE_PROTOCOL_VERSION,
@@ -70,29 +74,62 @@ def _request() -> StructuredTextRequest:
 
 
 def test_captions_provider_output_is_closed_and_covers_input_segments() -> None:
-    value = {"items": [{"segment_refs": ["s1", "s2"], "text": "精简字幕", "confidence": 0.9}], "warnings": []}
+    value = {
+        "items": [{"segment_refs": ["s1", "s2"], "text": "精简字幕", "confidence": 0.9}],
+        "warnings": [],
+    }
     assert validate_captions_provider_value(value, ["s1", "s2"]) == value
 
 
 def test_captions_provider_rejects_unknown_refs_duplicate_refs_and_uncovered_segments() -> None:
     with pytest.raises(ValueError, match="segment refs"):
-        validate_captions_provider_value({"items": [{"segment_refs": ["s9"], "text": "x", "confidence": None}], "warnings": []}, ["s1"])
+        validate_captions_provider_value(
+            {"items": [{"segment_refs": ["s9"], "text": "x", "confidence": None}], "warnings": []},
+            ["s1"],
+        )
     with pytest.raises(ValueError, match="duplicate"):
-        validate_captions_provider_value({"items": [{"segment_refs": ["s1"], "text": "x", "confidence": None}, {"segment_refs": ["s1"], "text": "y", "confidence": None}], "warnings": []}, ["s1", "s2"])
+        validate_captions_provider_value(
+            {
+                "items": [
+                    {"segment_refs": ["s1"], "text": "x", "confidence": None},
+                    {"segment_refs": ["s1"], "text": "y", "confidence": None},
+                ],
+                "warnings": [],
+            },
+            ["s1", "s2"],
+        )
     with pytest.raises(ValueError, match="covered"):
-        validate_captions_provider_value({"items": [{"segment_refs": ["s1"], "text": "x", "confidence": None}], "warnings": []}, ["s1", "s2"])
+        validate_captions_provider_value(
+            {"items": [{"segment_refs": ["s1"], "text": "x", "confidence": None}], "warnings": []},
+            ["s1", "s2"],
+        )
 
 
 def test_captions_provider_rejects_prompt_like_oversized_text_and_invalid_confidence() -> None:
     with pytest.raises(ValueError, match="text"):
-        validate_captions_provider_value({"items": [{"segment_refs": ["s1"], "text": "x" * 25, "confidence": None}], "warnings": []}, ["s1"])
+        validate_captions_provider_value(
+            {
+                "items": [{"segment_refs": ["s1"], "text": "x" * 25, "confidence": None}],
+                "warnings": [],
+            },
+            ["s1"],
+        )
     with pytest.raises(ValueError, match="confidence"):
-        validate_captions_provider_value({"items": [{"segment_refs": ["s1"], "text": "x", "confidence": 2}], "warnings": []}, ["s1"])
+        validate_captions_provider_value(
+            {"items": [{"segment_refs": ["s1"], "text": "x", "confidence": 2}], "warnings": []},
+            ["s1"],
+        )
 
 
 def test_captions_provider_rejects_duplicate_refs_within_one_item() -> None:
     with pytest.raises(ValueError, match="duplicate"):
-        validate_captions_provider_value({"items": [{"segment_refs": ["s1", "s1"], "text": "x", "confidence": None}], "warnings": []}, ["s1"])
+        validate_captions_provider_value(
+            {
+                "items": [{"segment_refs": ["s1", "s1"], "text": "x", "confidence": None}],
+                "warnings": [],
+            },
+            ["s1"],
+        )
 
 
 def test_candidatescript_parser_enforces_closed_framing_and_variants() -> None:
@@ -262,7 +299,11 @@ async def test_connection_test_omits_json_schema_and_accepts_plain_text() -> Non
 
     async def handler(request: httpx.Request) -> httpx.Response:
         captured["body"] = json.loads(request.content)
-        return httpx.Response(200, content=json.dumps({"choices": [{"message": {"content": "OK"}}]}).encode(), request=request)
+        return httpx.Response(
+            200,
+            content=json.dumps({"choices": [{"message": {"content": "OK"}}]}).encode(),
+            request=request,
+        )
 
     request = dataclasses.replace(_request(), capability="connection_test")
     result = await _provider(httpx.MockTransport(handler)).generate(request, asyncio.Event())
@@ -653,19 +694,59 @@ def test_patchscript_parser_rejects_framing_and_forbidden_operations(raw: str) -
         parse_patchscript(raw)
 
 
-def test_captions_provider_patch_adapter_uses_core_caption_ids_and_rejects_unknown_mapping() -> None:
-    payload = build_captions_provider_payload(language="en", preset_id="default-bottom", max_chars_per_caption=24, segments=[{"segment_id": "s1", "text": "old", "duration_bucket": "short"}])
+def test_captions_provider_patch_adapter_uses_core_caption_ids_and_rejects_unknown_mapping() -> (
+    None
+):
+    payload = build_captions_provider_payload(
+        language="en",
+        preset_id="default-bottom",
+        max_chars_per_caption=24,
+        segments=[{"segment_id": "s1", "text": "old", "duration_bucket": "short"}],
+    )
     value = {"items": [{"segment_refs": ["s1"], "text": "new", "confidence": 0.8}], "warnings": []}
-    document = {"captions": [{"caption_id": "caption_1", "origin": "transcript", "source_segment_ids": ["s1"], "text": "old"}]}
-    assert build_captions_provider_patch(document=document, payload=payload, provider_value=value) == {"summary": "Provider 字幕文本提案", "operations": [{"op": "update_caption", "caption_id": "caption_1", "text": "new"}]}
+    document = {
+        "captions": [
+            {
+                "caption_id": "caption_1",
+                "origin": "transcript",
+                "source_segment_ids": ["s1"],
+                "text": "old",
+            }
+        ]
+    }
+    assert build_captions_provider_patch(
+        document=document, payload=payload, provider_value=value
+    ) == {
+        "summary": "Provider 字幕文本提案",
+        "operations": [{"op": "update_caption", "caption_id": "caption_1", "text": "new"}],
+    }
     with pytest.raises(ValueError, match="map"):
-        build_captions_provider_patch(document={"captions": []}, payload=payload, provider_value=value)
+        build_captions_provider_patch(
+            document={"captions": []}, payload=payload, provider_value=value
+        )
 
 
 def test_captions_provider_payload_is_allowlisted_and_preview_is_redacted() -> None:
-    payload = build_captions_provider_payload(language="zh-CN", preset_id="default-bottom", max_chars_per_caption=24, segments=[{"segment_id": "s1", "text": "hello", "duration_bucket": "short"}])
-    assert set(payload) == {"schema_version", "recipe_id", "language", "preset_id", "max_chars_per_caption", "segments"}
-    preview = captions_provider_preview(provider={"display_name": "P", "base_url": "https://example.test", "model": "m"}, payload=payload, payload_sha256="sha256:" + "a" * 64, expires_at="2026-10-03T00:00:00Z")
+    payload = build_captions_provider_payload(
+        language="zh-CN",
+        preset_id="default-bottom",
+        max_chars_per_caption=24,
+        segments=[{"segment_id": "s1", "text": "hello", "duration_bucket": "short"}],
+    )
+    assert set(payload) == {
+        "schema_version",
+        "recipe_id",
+        "language",
+        "preset_id",
+        "max_chars_per_caption",
+        "segments",
+    }
+    preview = captions_provider_preview(
+        provider={"display_name": "P", "base_url": "https://example.test", "model": "m"},
+        payload=payload,
+        payload_sha256="sha256:" + "a" * 64,
+        expires_at="2026-10-03T00:00:00Z",
+    )
     assert "hello" not in str(preview)
     assert "segments.text" in preview["sent_fields"]
 

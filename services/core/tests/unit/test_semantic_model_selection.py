@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -35,6 +37,40 @@ from aivs_core.media.semantic_service import (
     SemanticError,
     SemanticIndexService,
 )
+
+
+def test_clip_encoder_loads_text_and_vision_sessions_on_demand(monkeypatch):
+    loaded: list[str] = []
+
+    class FakeSession:
+        def __init__(self, model_path, *_args, **_kwargs):
+            loaded.append(str(model_path))
+            self.inputs = [
+                SimpleNamespace(name="input_ids"),
+                SimpleNamespace(name="attention_mask"),
+            ]
+            self.outputs = [SimpleNamespace(name="embedding")]
+
+        def get_inputs(self):
+            return self.inputs
+
+        def get_outputs(self):
+            return self.outputs
+
+        def run(self, _outputs, _feeds):
+            return [np.ones((1, DIM), dtype=np.float32)]
+
+    fake_ort = SimpleNamespace(
+        SessionOptions=lambda: SimpleNamespace(),
+        InferenceSession=FakeSession,
+    )
+    monkeypatch.setitem(sys.modules, "onnxruntime", fake_ort)
+    encoder = svc_mod.ClipEncoder("vision.onnx", "text.onnx")
+
+    encoder.encode_text(np.zeros((1, 4), dtype=np.int64), np.ones((1, 4), dtype=np.int64))
+    assert loaded == ["text.onnx"]
+    encoder.encode_image(np.zeros((1, 3, 224, 224), dtype=np.float32))
+    assert loaded == ["text.onnx", "vision.onnx"]
 
 EN_REVISION = "xenova-clip-vit-base-patch32"
 ZH_REVISION = "zh-export-2026-10-19"

@@ -28,7 +28,9 @@ from aivs_core.media.wordpiece_tokenizer import (
 
 TOKENIZER = Path(__file__).resolve().parents[4] / ".tmp" / "cc-probe" / "tokenizer.json"
 
-tokenizers_lib = pytest.importorskip("tokenizers", reason="参考实现缺失，跳过对拍（不得改为恒真断言）")
+tokenizers_lib = pytest.importorskip(
+    "tokenizers", reason="参考实现缺失，跳过对拍（不得改为恒真断言）"
+)
 
 
 def _ref_expected(text: str, context_len: int = DEFAULT_CONTEXT_LEN) -> list[int]:
@@ -69,7 +71,9 @@ def test_wordpiece_matches_reference_token_for_token(text: str) -> None:
     ids, mask = tk.encode(text)
     assert [int(v) for v in ids[0]] == _ref_expected(text)
     # 注意力掩码必须与实际 token 数一致（PAD 位置为 0）
-    assert int(mask[0].sum()) == min(len([v for v in _ref_expected(text) if v != PAD_ID]), DEFAULT_CONTEXT_LEN)
+    assert int(mask[0].sum()) == min(
+        len([v for v in _ref_expected(text) if v != PAD_ID]), DEFAULT_CONTEXT_LEN
+    )
 
 
 @needs_asset

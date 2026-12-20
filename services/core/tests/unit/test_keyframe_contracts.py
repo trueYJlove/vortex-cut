@@ -14,12 +14,16 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-
-CONTRACTS = Path(__file__).resolve().parents[4] / "packages/contracts/src/index.ts"
+CONTRACTS_DIR = Path(__file__).resolve().parents[4] / "packages/contracts/src"
 
 
 def _source() -> str:
-    return CONTRACTS.read_text(encoding="utf-8")
+    # Read the whole public source surface so domain modules can be split while
+    # this regression lock continues to validate the declarations themselves.
+    return "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in sorted(CONTRACTS_DIR.glob("*.ts"))
+    )
 
 
 def test_job_kind_union_declares_keyframe_tagging() -> None:

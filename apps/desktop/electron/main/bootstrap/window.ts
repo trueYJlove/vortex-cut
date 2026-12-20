@@ -6,6 +6,7 @@ import { appendLog } from "../logging.js";
 import { probeActive, probeLoadQuery, type ProbeIpcHandle } from "../ipc/probe-ipc.js";
 
 function envAssetPath(kind: AssetKind | undefined): string | undefined {
+  if (app.isPackaged) return undefined;
   const raw = process.env.AIVS_E2E_ASSET_PATHS;
   if (!raw || !kind) return undefined;
   try {
@@ -28,9 +29,11 @@ export interface MainWindowManager {
 export function createMainWindowManager({
   getLogPath,
   getProbeIpc,
+  onRenderProcessGone,
 }: {
   getLogPath: () => string;
   getProbeIpc: () => ProbeIpcHandle | null;
+  onRenderProcessGone?: () => void;
 }): MainWindowManager {
   let windowRef: BrowserWindow | undefined;
 
@@ -58,7 +61,7 @@ export function createMainWindowManager({
   }
 
   async function chooseAssetPath(kind?: AssetKind, title = "选择素材", relocate = false): Promise<string | null> {
-    const configured = relocate
+    const configured = app.isPackaged ? undefined : relocate
       ? process.env.AIVS_E2E_RELOCATE_PATH
       : envAssetPath(kind) ?? (kind === undefined ? process.env.AIVS_E2E_MEDIA_PATH : undefined);
     if (configured) return configured;
@@ -99,7 +102,7 @@ export function createMainWindowManager({
           preload: join(__dirname, "../preload/index.cjs"),
           nodeIntegration: false,
           contextIsolation: true,
-          sandbox: false,
+          sandbox: true,
           // 编辑器预览不被遮挡节流：截图工具遮罩/半覆盖窗口时 Occlusion 追踪会把
           // rAF 节流到 ~0——合成画面冻结而音频照播，恢复后时钟狂奔（丢帧风暴 +
           // 音频硬校正）。预览应用必须持续渲染。
@@ -119,6 +122,7 @@ export function createMainWindowManager({
     });
     windowRef.webContents.on("render-process-gone", (_event, details) => {
       getProbeIpc()?.noteRenderGone();
+      onRenderProcessGone?.();
       void appendLog(getLogPath(), `render process gone reason=${details.reason} exit=${details.exitCode}`);
     });
     windowRef.webContents.on("did-finish-load", () => { void appendLog(getLogPath(), "renderer did-finish-load"); });

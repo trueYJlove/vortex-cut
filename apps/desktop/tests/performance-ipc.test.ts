@@ -128,6 +128,24 @@ describe("B10 derived media IPC", () => {
     expect(result.uri).toBeUndefined();
     expect(result.cache_key).toBe(hashA);
   });
+
+  it("filmstrip:media uses safeInvoke and redacts ticket/path details on failure", async () => {
+    const { handlers, resolveFilmstripMedia } = setup();
+    resolveFilmstripMedia.mockRejectedValueOnce(new Error(
+      "failed aivideo://media/TicketSecret C:\\private\\clip.jpg api_key=credential-secret",
+    ));
+    let message = "";
+    try {
+      await handlers.get("filmstrip:media")?.({}, {
+        project_id: "project_1", asset_id: "asset_1", step_ms: 1000,
+      });
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    expect(message).not.toContain("TicketSecret");
+    expect(message).not.toContain("C:\\private");
+    expect(message).not.toContain("credential-secret");
+  });
 });
 
 describe("B11 preview-source IPC", () => {

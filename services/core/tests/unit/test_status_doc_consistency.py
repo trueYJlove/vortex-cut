@@ -19,8 +19,10 @@ Core 全量回归是本仓库既有的强制回归门；治理检查必须挂在
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import runpy
 from pathlib import Path
 
 import pytest
@@ -31,6 +33,10 @@ from aivs_core.timeline import AI_PATCH_OPERATIONS, PATCH_OPERATIONS
 
 REPO = Path(__file__).resolve().parents[4]
 STATUS_DOC = REPO / "docs/STATUS.md"
+_HYGIENE_CHECKER = runpy.run_path(str(REPO / "tools/ci/check_repo_hygiene.py"))
+MAX_EVIDENCE_FILE_BYTES = _HYGIENE_CHECKER["MAX_EVIDENCE_FILE_BYTES"]
+MAX_TRACKED_FILE_BYTES = _HYGIENE_CHECKER["MAX_TRACKED_FILE_BYTES"]
+audit_repository = _HYGIENE_CHECKER["audit_repository"]
 
 _FACTS_BEGIN = "<!-- STATUS-FACTS-BEGIN -->"
 _FACTS_END = "<!-- STATUS-FACTS-END -->"
@@ -202,7 +208,7 @@ def test_status_facts_block_has_no_unknown_keys() -> None:
 
 
 def _protocol_version() -> int:
-    text = (REPO / "packages/contracts/src/index.ts").read_text(encoding="utf-8")
+    text = (REPO / "packages/contracts/src/primitives.ts").read_text(encoding="utf-8")
     match = re.search(r"PROTOCOL_VERSION\s*=\s*(\d+)", text)
     assert match, "未能从 contracts 解析 PROTOCOL_VERSION"
     return int(match.group(1))
@@ -278,6 +284,17 @@ def test_live_docs_are_not_exempted_by_section6() -> None:
     assert not exempted, f"以下活文档被 §5 误豁免：{exempted}"
 
 
+def _closed_open_status_rows(section: str) -> list[str]:
+    closed: list[str] = []
+    for lineno, line in enumerate(section.splitlines(), start=1):
+        if not line.startswith("| ") or line.startswith(("| # ", "|---")):
+            continue
+        cells = [cell.strip() for cell in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+        if len(cells) >= 4 and cells[3].lstrip("*").startswith("✅"):
+            closed.append(f"§4 行 {lineno}: {cells[0]}")
+    return closed
+
+
 def test_status_doc_stays_concise_and_open_only() -> None:
     """STATUS.md 保持精简（< 25 KiB），且 §4 活性表不得滞留已核销（✅）条目。"""
     size_bytes = STATUS_DOC.stat().st_size
@@ -288,19 +305,58 @@ def test_status_doc_stays_concise_and_open_only() -> None:
 
     text = _status_text()
     sec4 = text.split("## 4.", 1)[1].split("## 5.", 1)[0]
-    closed_in_open: list[str] = []
-    for lineno, line in enumerate(sec4.splitlines(), start=1):
-        if not line.startswith("| "):
-            continue
-        if line.startswith("| # ") or line.startswith("|---"):
-            continue
-        cells = [c.strip() for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
-        if len(cells) >= 5 and cells[-1].lstrip("*").startswith("✅"):
-            closed_in_open.append(f"§4 行 {lineno}: {cells[0]}")
+    closed_in_open = _closed_open_status_rows(sec4)
     assert not closed_in_open, (
         "docs/STATUS.md §4 存在已核销（✅）行，请核对后移除（由 Git 历史追溯）：\n  "
         + "\n  ".join(closed_in_open)
     )
+
+
+def test_status_open_items_checks_the_status_summary_column() -> None:
+    section = (
+        "| # | 主题 | 类型 | 状态摘要 | 详情 |\n"
+        "|---|---|---|---|---|\n"
+        "| P-test | 示例 | 工作包 | ✅ 已完成 | 详情中不应决定状态 |"
+    )
+    assert _closed_open_status_rows(section) == ["§4 行 3: P-test"]
+
+
+def _hygiene_fixture(root: Path) -> None:
+    (root / "resources/fonts").mkdir(parents=True)
+    (root / "resources/manifests").mkdir(parents=True)
+    (root / "resources/fonts/bundle.json").write_text('{"fonts": []}', encoding="utf-8")
+    (root / "resources/manifests/components.json").write_text(
+        '{"components": []}', encoding="utf-8"
+    )
+
+
+def test_repo_hygiene_accepts_manifested_large_asset_and_small_evidence(tmp_path: Path) -> None:
+    _hygiene_fixture(tmp_path)
+    asset = tmp_path / "resources/fonts/test-font.bin"
+    contents = b"f" * (MAX_TRACKED_FILE_BYTES + 1)
+    asset.write_bytes(contents)
+    digest = hashlib.sha256(contents).hexdigest()
+    bundle = {"fonts": [{"file": asset.name, "sha256": digest}]}
+    (tmp_path / "resources/fonts/bundle.json").write_text(json.dumps(bundle), encoding="utf-8")
+    (tmp_path / "evidence").mkdir()
+    (tmp_path / "evidence/summary.json").write_bytes(b"{}")
+
+    assert audit_repository(tmp_path, ["resources/fonts/test-font.bin"]) == []
+
+
+def test_repo_hygiene_rejects_unmanifested_assets_and_oversize_evidence(tmp_path: Path) -> None:
+    _hygiene_fixture(tmp_path)
+    asset = tmp_path / "resources/unregistered.bin"
+    asset.write_bytes(b"x" * (MAX_TRACKED_FILE_BYTES + 1))
+    bundle = {"fonts": [{"file": "missing-font.ttf"}]}
+    (tmp_path / "resources/fonts/bundle.json").write_text(json.dumps(bundle), encoding="utf-8")
+    (tmp_path / "evidence").mkdir()
+    (tmp_path / "evidence/raw.json").write_bytes(b"x" * (MAX_EVIDENCE_FILE_BYTES + 1))
+
+    issues = audit_repository(tmp_path, ["resources/unregistered.bin"])
+    assert any("missing or invalid sha256" in issue for issue in issues)
+    assert any("without a manifest entry" in issue for issue in issues)
+    assert any("exceeds 200 KiB" in issue for issue in issues)
 
 
 def test_markdown_relative_links_exist() -> None:
@@ -378,7 +434,7 @@ def test_active_docs_are_all_indexed() -> None:
 
 
 def test_active_doc_counts_within_budget() -> None:
-    """限制活跃需求/设计目录的顶层规格数量（<= 20），防止文档再次碎片化膨胀。"""
+    """限制活跃需求/设计目录的顶层规格数量（<= 15），防止文档再次碎片化膨胀。"""
     over: list[str] = []
     for rel_dir in _ACTIVE_SPEC_DIRS:
         spec_dir = REPO / rel_dir
@@ -400,7 +456,8 @@ def test_no_process_sprawl_in_active_dirs() -> None:
             if any(token in md_path.name for token in _PROCESS_SPRAWL_TOKENS):
                 violations.append(f"{rel_dir}/{md_path.name}")
     assert not violations, (
-        "活跃目录存在过程流水文件，应合并入 docs/specs/ 后删除（由 Git 历史追溯，AGENTS.md Rule 7/8）：\n  "
+        "活跃目录存在过程流水文件，应合并入 docs/specs/ 后删除"
+        "（由 Git 历史追溯，AGENTS.md Rule 7/8）：\n  "
         + "\n  ".join(violations)
     )
 

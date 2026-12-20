@@ -140,7 +140,9 @@ def normalize_probe(payload: dict[str, Any], path: Path) -> dict[str, Any]:
                     "codec": stream.get("codec_name"),
                     "profile": profile if isinstance(profile, str) and profile else None,
                     "level": normalized_level,
-                    "codec_tag_string": codec_tag if isinstance(codec_tag, str) and codec_tag else None,
+                    "codec_tag_string": codec_tag
+                    if isinstance(codec_tag, str) and codec_tag
+                    else None,
                     "codec_string": build_codec_string(stream),
                     "width": int(stream.get("width") or 0),
                     "height": int(stream.get("height") or 0),

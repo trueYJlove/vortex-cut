@@ -12,8 +12,6 @@
 from __future__ import annotations
 
 import json
-import math
-import struct
 import wave
 from pathlib import Path
 

@@ -96,6 +96,7 @@ flowchart TB
 
 - 通过 `main/index.ts` 与 `main/bootstrap/`（`protocol.ts`、`window.ts`、`runtime.ts`）管理窗口、菜单、自定义媒体协议、文件授权与生命周期。
 - 通过 `main/ipc/` 按业务域注册受控 IPC 处理器，经 `preload/index.ts` 汇总 `preload/domains/*.ts` 白名单 API 暴露给 Renderer。
+- `main/ipc/timeline-ipc.ts` 只在版本和草稿的约定位置保留时间线 `document`。文档内容仍递归过滤敏感字段，经共享契约校验后交给 Renderer。提案采纳返回时间线时复用同一路径。
 - 启动 Python Sidecar，分配随机本地端口并生成会话令牌；监控 Sidecar 健康状态，异常退出时提供诊断和受控重启。
 - 使用操作系统凭据保护能力保存 API Key，管理应用配置、安装目录、用户数据目录与应用日志。
 - 退出时通知核心服务停止接收新任务并完成安全落盘。
@@ -495,10 +496,12 @@ apps/desktop/
   src/
     app/
       commands/              纯 JSON 可序列化 CommandDefinition、registry.ts 与分发器
-      hooks/                 应用状态、快捷键、渲染与导出 Hooks
+      hooks/                 应用状态、快捷键、渲染与导出 Hooks；素材库、转录与模型、CV 分析 Hooks
       layout/                AppDialogs.tsx、PreviewStage.tsx 等主工作台布局
-      preview/               合成预览会话、IR 消费、Worker/WebGPU 合成与性能埋点
-      timeline/              TimelineCanvas.tsx 协调层、几何/吸附/播放头 store 与缩略图/波形缓存
+      preview/               预览会话协调层；播放时钟、音频输出、解码就绪、合成命令、缓冲与 PiP 几何由专属模块承接；WebGL2/WebGPU 合成器共用字幕绘制逻辑，解码 Worker 按帧池、喂包调度和请求会话拆分
+      timeline/              TimelineCanvas.tsx 协调层、工具栏、交互 Hooks、拖放计划及几何/吸附/播放头 store 与缩略图/波形缓存
+        hooks/               时间线快捷键、素材胶片带加载和系统文件拖放 Hooks
+        clip-drag-plan/      磁吸、自由轨、联动与冲突判定的纯计算模块
         canvas/              render/*、gestures/*、hit-test.ts、TimelineOverlays.tsx、
                              TrackHeadColumn.tsx、contextMenuBuilder.tsx
       ...                    agent-session、angle-sync、captions-provider、editing-grammar、
@@ -511,11 +514,15 @@ apps/desktop/
   tests/ e2e/ scripts/       桌面端单测（含 contracts.test.ts）、Playwright E2E 与打包脚本
 
 packages/contracts/
-  src/                       手写 TypeScript 契约（index.ts、performance.ts、stage4e.ts、
-                             stage5.ts、stage6r.ts；无 OpenAPI 代码生成器）
+  src/                       手写 TypeScript 契约领域模块（基础原语、素材、时间线、AI 编辑、
+                             渲染导出、分镜生成）及 index.ts 兼容聚合入口；无 OpenAPI 代码生成器
 
 services/core/
   src/aivs_core/             FastAPI 入口、应用服务、SQLite 持久化与领域逻辑
+    routers/ schemas/        按业务域注册的 APIRouter 与 HTTP 请求模型
+    timeline/                时间线 schema、校验、剪辑/字幕/轨道操作、diff 与服务实现
+    migrations/              按版本组织的 SQLite migration 实现
+    errors.py                Core 领域错误类型，供领域服务与路由共用
     editing_grammar/ media/ rendering/ renditions/
   tests/
     unit/                    Core 单元测试与仓库级文档一致性/术语守卫

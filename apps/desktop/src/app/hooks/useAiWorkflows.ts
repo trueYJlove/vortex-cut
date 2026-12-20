@@ -15,6 +15,7 @@ import type {
 } from "@aivideo/contracts";
 import type { NoticeTone } from "../appHelpers.js";
 import { safeErrorMessage } from "../safeErrors.js";
+import type { CommandResult } from "../commands/types.js";
 
 export interface UseAiWorkflowsParams {
   project: Project | undefined;
@@ -27,6 +28,7 @@ export interface UseAiWorkflowsParams {
   loadProjectData: (selected: Project) => Promise<void>;
   loadRenderData: (selected: Project) => Promise<void>;
   trackRenderJob: (job: Job) => void;
+  dispatchCommand: (id: string, payload?: Record<string, unknown>) => Promise<CommandResult>;
   showNotice: (text: string, tone?: NoticeTone) => void;
 }
 
@@ -42,6 +44,7 @@ export function useAiWorkflows({
   loadProjectData,
   loadRenderData,
   trackRenderJob,
+  dispatchCommand,
   showNotice,
 }: UseAiWorkflowsParams) {
   const [aiOpen, setAiOpen] = useState(false);
@@ -402,19 +405,18 @@ export function useAiWorkflows({
 
   const applyPatchProposal = async () => {
     if (!project || !patchProposal) return;
-    try {
-      const next = await window.desktop.applyTimelinePatchProposal({
-        project_id: project.project_id,
-        proposal_id: patchProposal.timeline_patch_proposal_id,
-        base_revision_id: patchProposal.base_revision_id,
-        proposed_document_sha256: patchProposal.proposed_document_sha256,
-      });
-      acceptState(next);
+    const result = await dispatchCommand("timeline.applyProposal", {
+      proposalId: patchProposal.timeline_patch_proposal_id,
+      baseRevisionId: patchProposal.base_revision_id,
+      proposedDocumentSha256: patchProposal.proposed_document_sha256,
+    });
+    if (result.ok) {
       closePatch();
-      await loadRenderData(project);
-      showNotice("AI 修改已应用为新的正式 Revision；旧权威预览已过期。", "success");
-    } catch {
-      setPatchError("应用冲突。请刷新 Timeline 后重新生成提案。");
+      try { await loadRenderData(project); } catch (error) {
+        showNotice(safeErrorMessage(error, "渲染记录加载失败，请刷新后重试。"));
+      }
+    } else {
+      setPatchError(result.message || "应用冲突。请刷新 Timeline 后重新生成提案。");
     }
   };
 

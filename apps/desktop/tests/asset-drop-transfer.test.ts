@@ -1,10 +1,15 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ASSET_BATCH_DRAG, ASSET_DRAG, MAX_ASSET_DRAG_ITEMS, SYSTEM_FILE_DROP_ID,
   clearSystemFileDrop, hasAssetDrag, readAssetDrop, setActiveDraggedAssetIds, takeSystemFileDrop,
 } from "../src/app/timeline/asset-drop.js";
 
 describe("HTML5 asset DataTransfer", () => {
+  afterEach(() => {
+    setActiveDraggedAssetIds([]);
+    clearSystemFileDrop();
+  });
+
   it("uses transfer types only during protected dragover", () => {
     const getData = vi.fn(() => "");
     const transfer = { types: [ASSET_DRAG], getData } as unknown as DataTransfer;
@@ -25,11 +30,28 @@ describe("HTML5 asset DataTransfer", () => {
     setActiveDraggedAssetIds(["asset_a", "asset_b"]);
     const transfer = { types: [ASSET_BATCH_DRAG], getData: () => { throw new Error("protected"); } } as unknown as DataTransfer;
     expect(readAssetDrop(transfer)).toEqual(["asset_a", "asset_b"]);
+  });
+
+  it("falls back to the live selected-ID snapshot when the drop transfer exposes no payload", () => {
+    const transfer = { types: [], getData: vi.fn(() => "") } as unknown as DataTransfer;
+    expect(hasAssetDrag(transfer)).toBe(false);
+    setActiveDraggedAssetIds(["asset_a"]);
+    expect(hasAssetDrag(transfer)).toBe(true);
+    expect(transfer.getData).not.toHaveBeenCalled();
+    expect(readAssetDrop(transfer)).toEqual(["asset_a"]);
     setActiveDraggedAssetIds([]);
+    expect(readAssetDrop(transfer)).toEqual([]);
+  });
+
+  it("does not substitute active IDs for unrelated text or invalid payloads", () => {
+    setActiveDraggedAssetIds(["asset_a"]);
+    for (const [type, data] of [["text/plain", "hello"], [ASSET_DRAG, "x".repeat(129)], [ASSET_BATCH_DRAG, "not json"]]) {
+      expect(readAssetDrop({ types: [type], getData: () => data } as unknown as DataTransfer)).toEqual([]);
+    }
   });
 
   it("captures native File objects during drop for preload import and consumes them once", () => {
-    clearSystemFileDrop();
+    setActiveDraggedAssetIds(["asset_a"]);
     const file = new File(["video"], "scene.mp4", { type: "video/mp4" });
     const getData = vi.fn(() => "");
     const transfer = { types: ["Files"], files: [file], items: [], getData } as unknown as DataTransfer;

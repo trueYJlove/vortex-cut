@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -64,7 +63,9 @@ def _seed_asset(db: Database) -> dict[str, Any]:
     return dict(row)
 
 
-def _service(db: Database, tmp_path: Path, ffmpeg_build: str = "ffmpeg version 7.0") -> PreviewSourceService:
+def _service(
+    db: Database, tmp_path: Path, ffmpeg_build: str = "ffmpeg version 7.0"
+) -> PreviewSourceService:
     return PreviewSourceService(
         db,
         DerivedMediaCache(db, tmp_path / "cache"),
@@ -449,7 +450,11 @@ class TestRunProxyJob:
                 output.write_bytes(b"partial-bad")
                 raise RuntimeError("FFMPEG_FAILED: Error during encoding: device failed (-17)")
             output.write_bytes(b"proxy-ok")
-            return {"size_bytes": 8, "sha256": "deadbeef", "media_info": {"duration_us": 12_000_000}}
+            return {
+                "size_bytes": 8,
+                "sha256": "deadbeef",
+                "media_info": {"duration_us": 12_000_000},
+            }
 
         monkeypatch.setattr("aivs_core.media.preview_source.render_media", _flaky_render)
         result = await service.run_proxy_job(row, asyncio.Event(), stage=stages.append)

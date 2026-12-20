@@ -105,7 +105,8 @@ def test_delete_succeeds_when_referenced_by_invocation(tmp_path: Path) -> None:
     with db.connection() as conn:
         after = conn.execute("SELECT COUNT(*) FROM provider_invocations").fetchone()[0]
         row = conn.execute(
-            "SELECT provider_config_id,provider_name,model FROM provider_invocations WHERE id='inv_1'"
+            "SELECT provider_config_id,provider_name,model FROM provider_invocations WHERE "
+            "id='inv_1'"
         ).fetchone()
     assert after == before, "删除 Provider 不得连带删除审计行"
     assert row["provider_config_id"] is None, "外键应被 ON DELETE SET NULL 置空"

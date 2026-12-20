@@ -1,23 +1,10 @@
 import {
   isProviderImageGenerationRequest,
   isProviderImageGenerationTask,
-} from "./index.js";
-import type {
-  AssetAvailability,
-  AssetId,
-  MediaGenerationRequestId,
-  MediaGenerationTaskId,
-  Page,
-  ProjectId,
-  ProviderConfigId,
-  ProviderImageExecutionMode,
-  ProviderImageGenerationPreparedPreview,
-  ProviderImageGenerationRequest,
-  ProviderImageGenerationTask,
-  ProviderImageSize,
-  ShotListRevisionId,
-  ShotRequirementId,
-} from "./index.js";
+} from "./generation-shot.js";
+import type { AssetAvailability } from "./project-asset.js";
+import type { AssetId, MediaGenerationRequestId, MediaGenerationTaskId, Page, ProjectId, ProviderConfigId, ShotListRevisionId, ShotRequirementId } from "./primitives.js";
+import type { ProviderImageExecutionMode, ProviderImageGenerationPreparedPreview, ProviderImageGenerationRequest, ProviderImageGenerationTask, ProviderImageSize } from "./generation-shot.js";
 
 export type ShotRequirementImageGenerationLinkId = string & {
   readonly __brand: "shot_requirement_image_generation_link_id";

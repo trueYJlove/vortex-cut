@@ -1,4 +1,4 @@
-import { protocol } from "electron";
+import { app, protocol } from "electron";
 import type {
   Asset,
   AuthoritativePreview,
@@ -20,7 +20,16 @@ export function registerRestrictedMediaScheme(): void {
 
 /** Register the Electron protocol handler serving ticket-authorized local media. */
 export function registerRestrictedMediaProtocol(restrictedMedia: RestrictedMediaRegistry): void {
-  protocol.handle(RESTRICTED_MEDIA_SCHEME, request => serveRestrictedMedia(request, restrictedMedia));
+  const allowedOrigins = new Set<string>(["null"]);
+  if (!app.isPackaged && process.env.ELECTRON_RENDERER_URL) {
+    try {
+      const url = new URL(process.env.ELECTRON_RENDERER_URL);
+      if (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
+        allowedOrigins.add(url.origin);
+      }
+    } catch { /* invalid dev renderer URLs never expand the media CORS allowlist */ }
+  }
+  protocol.handle(RESTRICTED_MEDIA_SCHEME, request => serveRestrictedMedia(request, restrictedMedia, allowedOrigins));
 }
 
 /**

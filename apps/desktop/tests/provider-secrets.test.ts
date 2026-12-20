@@ -44,4 +44,19 @@ describe("ProviderSecretStore", () => {
     expect(status).toBe("missing"); expect(calls).toEqual([{ action: "set", provider: "provider_1" }, { action: "set", provider: "provider_1" }, { action: "delete", provider: "provider_1" }]);
     const persisted = await readFile(restarted.filePathForTest(), "utf8"); expect(persisted).not.toContain("provider_1"); expect(persisted).not.toContain(sentinel);
   });
+
+  it("先清 Core 再删本地密文；本地删除失败时重注入 Core", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "aivideo-secret-")); roots.push(directory);
+    const store = new ProviderSecretStore(directory);
+    await store.set("provider_1", "secret");
+    const events: string[] = [];
+    const admin = {
+      setProviderSecret: vi.fn(async () => { events.push("core-restore"); }),
+      deleteProviderSecret: vi.fn(async () => { events.push("core-delete"); }),
+    };
+    store.delete = vi.fn(async () => { events.push("local-delete"); throw new Error("disk unavailable"); });
+    await expect(removeProviderSecret(store, admin, "provider_1")).rejects.toThrow("disk unavailable");
+    expect(events).toEqual(["core-delete", "local-delete", "core-restore"]);
+    expect(admin.setProviderSecret).toHaveBeenCalledWith("provider_1", "secret");
+  });
 });

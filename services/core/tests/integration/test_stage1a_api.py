@@ -1,3 +1,4 @@
+import hashlib
 import json
 import sqlite3
 from os import replace
@@ -15,8 +16,14 @@ from aivs_core.database import MIGRATIONS
 @pytest.mark.parametrize(
     "canvas,expected",
     [
-        ({"width": 1920, "height": 1080}, {"width": 1920, "height": 1080, "fps_num": 30, "fps_den": 1}),
-        ({"width": 1080, "height": 1920, "fps_num": 25, "fps_den": 1}, {"width": 1080, "height": 1920, "fps_num": 25, "fps_den": 1}),
+        (
+            {"width": 1920, "height": 1080},
+            {"width": 1920, "height": 1080, "fps_num": 30, "fps_den": 1},
+        ),
+        (
+            {"width": 1080, "height": 1920, "fps_num": 25, "fps_den": 1},
+            {"width": 1080, "height": 1920, "fps_num": 25, "fps_den": 1},
+        ),
         (None, {"width": 1080, "height": 1920, "fps_num": 30, "fps_den": 1}),
     ],
 )
@@ -42,8 +49,14 @@ def test_create_project_rejects_invalid_canvas(tmp_path: Path, monkeypatch):
         admin = {"Authorization": "Bearer admin-canvas-bad"}
         session = client.post("/api/v1/internal/sessions", headers=admin)
         ui = {"Authorization": f"Bearer {session.json()['token']}"}
-        for canvas in ({"width": 1001, "height": 1080}, {"height": 1080}, {"width": 2000, "height": 1080, "fps_num": 0}):
-            response = client.post("/api/v1/projects", headers=ui, json={"name": "Bad Canvas", "canvas": canvas})
+        for canvas in (
+            {"width": 1001, "height": 1080},
+            {"height": 1080},
+            {"width": 2000, "height": 1080, "fps_num": 0},
+        ):
+            response = client.post(
+                "/api/v1/projects", headers=ui, json={"name": "Bad Canvas", "canvas": canvas}
+            )
             assert response.status_code == 400
             assert response.json()["error"]["code"] == "PROJECT_CANVAS_INVALID"
 
@@ -196,53 +209,132 @@ def test_stage1a_project_asset_lifecycle_and_redaction(tmp_path: Path, monkeypat
         # （无外键），直接插入一行带引用的 revision 模拟"素材在时间线中使用"。
         asset_list_before = client.get(f"/api/v1/projects/{project_id}/assets", headers=ui).json()
         deletable = next(
-            item["asset_id"] for item in asset_list_before["items"] if item["asset_id"] != assets[0][0]
+            item["asset_id"]
+            for item in asset_list_before["items"]
+            if item["asset_id"] != assets[0][0]
         )
         import json as _json
         referenced_doc = {
             "schema_version": 1,
             "project_id": project_id,
-            "canvas": {"width": 1080, "height": 1920, "fps_num": 30, "fps_den": 1, "background_color": "#000000"},
+            "canvas": {
+                "width": 1080,
+                "height": 1920,
+                "fps_num": 30,
+                "fps_den": 1,
+                "background_color": "#000000",
+            },
             "tracks": [
-                {"id": "V1", "kind": "video", "locked": False, "hidden": False, "muted": False, "solo": False},
-                {"id": "A1", "kind": "audio", "locked": False, "hidden": False, "muted": False, "solo": False},
+                {
+                    "id": "V1",
+                    "kind": "video",
+                    "locked": False,
+                    "hidden": False,
+                    "muted": False,
+                    "solo": False,
+                },
+                {
+                    "id": "A1",
+                    "kind": "audio",
+                    "locked": False,
+                    "hidden": False,
+                    "muted": False,
+                    "solo": False,
+                },
             ],
-            "clips": [{
-                "clip_id": "clip_ref", "track_id": "V1", "order_index": 0,
-                "asset_id": assets[0][0], "asset_kind": "video",
-                "source_start_us": 0, "source_end_us": 1_000_000,
-                "timeline_start_us": 0, "timeline_end_us": 1_000_000,
-                "layout": "fit", "audio": {"enabled": False, "gain_db": 0},
-            }],
+            "clips": [
+                {
+                    "clip_id": "clip_ref",
+                    "track_id": "V1",
+                    "order_index": 0,
+                    "asset_id": assets[0][0],
+                    "asset_kind": "video",
+                    "source_start_us": 0,
+                    "source_end_us": 1_000_000,
+                    "timeline_start_us": 0,
+                    "timeline_end_us": 1_000_000,
+                    "layout": "fit",
+                    "audio": {"enabled": False, "gain_db": 0},
+                }
+            ],
             "captions": [],
             "locked_elements": [],
         }
         import sqlite3 as _sqlite3
+        referenced_json = _json.dumps(referenced_doc, ensure_ascii=False, separators=(",", ":"))
+        referenced_sha = "sha256:" + hashlib.sha256(referenced_json.encode("utf-8")).hexdigest()
         with _sqlite3.connect(tmp_path / "app.db") as raw_db:
             raw_db.execute(
                 "INSERT INTO timeline_revisions(id,project_id,parent_revision_id,schema_version,"
-                "document_json,document_sha256,summary,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?)",
-                ("revision_inuse", project_id, None, 1, _json.dumps(referenced_doc), "sha256:" + "0" * 64, "in-use fixture", "user", "2026-01-01T00:00:00Z"),
+                "document_json,document_sha256,summary,created_by,created_at) VALUES (?,?,?,?,"
+                "?,?,?,?,?)",
+                (
+                    "revision_inuse",
+                    project_id,
+                    None,
+                    1,
+                    referenced_json,
+                    referenced_sha,
+                    "in-use fixture",
+                    "user",
+                    "2026-01-01T00:00:00Z",
+                ),
+            )
+            raw_db.execute(
+                "UPDATE projects SET current_timeline_revision_id='revision_inuse' WHERE id=?",
+                (project_id,),
             )
         in_use = client.delete(f"/api/v1/assets/{assets[0][0]}", headers=ui)
         assert in_use.status_code == 409
         assert in_use.json()["error"]["code"] == "ASSET_IN_USE"
-        cascade = client.delete(f"/api/v1/assets/{assets[0][0]}?remove_timeline_clips=true", headers=ui)
+        cascade = client.delete(
+            f"/api/v1/assets/{assets[0][0]}?remove_timeline_clips=true", headers=ui
+        )
         assert cascade.status_code == 200
         assert cascade.json()["removed_clips"] == 1
         assert cascade.json()["removed_captions"] == 0
         with _sqlite3.connect(tmp_path / "app.db") as raw_db:
             row = raw_db.execute(
-                "SELECT document_json, document_sha256 FROM timeline_revisions WHERE id='revision_inuse'"
+                "SELECT document_json, document_sha256 FROM timeline_revisions WHERE "
+                "id='revision_inuse'"
             ).fetchone()
-            assert assets[0][0] not in row[0]
-            assert raw_db.execute(
-                "SELECT COUNT(*) FROM timeline_revisions tr, json_each(tr.document_json, '$.clips') "
-                "WHERE json_extract(json_each.value, '$.asset_id')=?",
-                (assets[0][0],),
-            ).fetchone()[0] == 0
-            assert row[1].startswith("sha256:") and row[1] != "sha256:" + "0" * 64
-            assert raw_db.execute("SELECT COUNT(*) FROM assets WHERE id=?", (assets[0][0],)).fetchone()[0] == 0
+            assert row == (referenced_json, referenced_sha)
+            current = raw_db.execute(
+                "SELECT current_timeline_revision_id FROM projects WHERE id=?", (project_id,)
+            ).fetchone()[0]
+            cleanup = raw_db.execute(
+                "SELECT parent_revision_id,document_json,document_sha256 FROM "
+                "timeline_revisions WHERE id=?",
+                (current,),
+            ).fetchone()
+            assert cleanup[0] == "revision_inuse"
+            assert assets[0][0] not in cleanup[1]
+            assert cleanup[2] == "sha256:" + hashlib.sha256(cleanup[1].encode("utf-8")).hexdigest()
+            assert (
+                raw_db.execute(
+                    "SELECT COUNT(*) FROM timeline_revisions tr, json_each(tr.document_json, "
+                    "'$.clips') "
+                    "WHERE json_extract(json_each.value, '$.asset_id')=?",
+                    (assets[0][0],),
+                ).fetchone()[0]
+                == 1
+            )  # the immutable historical revision remains intact
+            assert (
+                raw_db.execute(
+                    "SELECT COUNT(*) FROM assets WHERE id=?", (assets[0][0],)
+                ).fetchone()[0]
+                == 0
+            )
+        timeline = client.get(f"/api/v1/projects/{project_id}/timeline", headers=ui)
+        assert timeline.status_code == 200
+        assert timeline.json()["can_undo"] is False
+        undo = client.post(
+            f"/api/v1/projects/{project_id}/timeline/undo",
+            headers=ui,
+            json={"base_revision_id": current},
+        )
+        assert undo.status_code == 409
+        assert undo.json()["error"]["code"] == "TIMELINE_ASSET_MISSING"
         deleted = client.delete(f"/api/v1/assets/{deletable}", headers=ui)
         assert deleted.status_code == 200
         assert deleted.json() == {"removed_clips": 0, "removed_captions": 0}

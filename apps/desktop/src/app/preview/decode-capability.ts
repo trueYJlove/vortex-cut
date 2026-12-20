@@ -142,10 +142,12 @@ class WebCodecsMediaDecoder implements MediaDecoder {
    *  编译过、单测过，但 UI 没有提示）。 */
   get hdr(): boolean { return this.worker.hdr; }
 
+  cancelPending(): void { this.worker.cancelPending(); }
+
   async decode(frameN: number, fps: number, signal?: AbortSignal): Promise<DecodedFrame> {
     if (this.disposed) throw new Error("media decoder disposed");
     if (signal?.aborted) throw new Error("decode aborted");
-    const frame = await this.worker.decode(frameN, fps);
+    const frame = await this.worker.decode(frameN, fps, signal);
     return {
       kind: "video_frame",
       frame,

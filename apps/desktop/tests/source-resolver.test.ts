@@ -18,6 +18,21 @@ function description(overrides: Partial<PreviewSourceDescription>): PreviewSourc
 }
 
 describe("B11 PreviewSourceResolver", () => {
+  it("续票只换同一档位和缓存键的代理，禁止中途切源", async () => {
+    const getPreviewSource = vi.fn();
+    const previewSourceMediaUrl = vi.fn()
+      .mockResolvedValueOnce({ media_url: "aivideo://media/new", cache_key: hashA })
+      .mockResolvedValueOnce({ media_url: "aivideo://media/other", cache_key: "other" });
+    const resolver = new PreviewSourceResolver({ getPreviewSource, previewSourceMediaUrl }, "project_1");
+    const proxy = description({ mode: "proxy", cache_key: hashA });
+    await expect(resolver.renewProxy("asset_1", proxy)).resolves.toBe("aivideo://media/new");
+    expect(previewSourceMediaUrl).toHaveBeenCalledWith({
+      project_id: "project_1", asset_id: "asset_1", profile_id: proxy.profile_id,
+    });
+    await expect(resolver.renewProxy("asset_1", proxy)).rejects.toThrow("proxy changed");
+    expect(getPreviewSource).not.toHaveBeenCalled();
+  });
+
   it("代理 ready 时换代理票据（原源 URL 被替换）", async () => {
     const getPreviewSource = vi.fn().mockResolvedValue(description({
       source_id: "src_asset_1_preview-720-v1_proxy", mode: "proxy",

@@ -15,7 +15,9 @@ def _run_immediate(coroutine: Any) -> None:
     raise AssertionError("The in-memory ASGI harness unexpectedly yielded control")
 
 
-def _call_middleware(headers: list[tuple[bytes, bytes]], chunks: list[bytes]) -> tuple[list[dict[str, Any]], bool, bytes]:
+def _call_middleware(
+    headers: list[tuple[bytes, bytes]], chunks: list[bytes]
+) -> tuple[list[dict[str, Any]], bool, bytes]:
     messages = deque([
         *[
             {"type": "http.request", "body": chunk, "more_body": index < len(chunks) - 1}
@@ -50,7 +52,9 @@ def _call_middleware(headers: list[tuple[bytes, bytes]], chunks: list[bytes]) ->
         "headers": headers,
     }
     _run_immediate(TimelinePatchBodyLimitMiddleware(app)(scope, receive, send))
-    response_body = next((item.get("body", b"") for item in sent if item["type"] == "http.response.body"), b"")
+    response_body = next(
+        (item.get("body", b"") for item in sent if item["type"] == "http.response.body"), b""
+    )
     return sent, called, response_body
 
 
@@ -74,7 +78,9 @@ def test_chunked_oversize_rejected_before_downstream_parse() -> None:
 
 def test_body_at_limit_is_replayed_intact() -> None:
     body = b"x" * TIMELINE_PATCH_BODY_LIMIT
-    sent, called, echoed = _call_middleware([(b"content-length", str(len(body)).encode("ascii"))], [body])
+    sent, called, echoed = _call_middleware(
+        [(b"content-length", str(len(body)).encode("ascii"))], [body]
+    )
     assert called
     assert sent[0]["status"] == 204
     assert echoed == body

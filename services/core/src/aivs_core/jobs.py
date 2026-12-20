@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import shutil
 import sqlite3
+import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ from .state import transition_sql
 # B16：同时在途 job 上限（重任务经调度器仍单槽；网络/轻量并行——此上限
 # 是总闸（防 jobs 表风暴下任务字典无界）；与调度器资源表共同生效）
 _MAX_CONCURRENT_JOBS = 4
+_STOP_GRACE_SECONDS = 5.0
 
 
 def _iso_to_epoch(value: str) -> float:
@@ -28,6 +30,17 @@ def _iso_to_epoch(value: str) -> float:
         return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
     except (ValueError, TypeError):
         return 0.0
+
+
+def _iso_to_monotonic(
+    value: str, *, wall_now: float, monotonic_now: float,
+) -> float:
+    """将持久化墙上时间映射到 monotonic 域，供 scheduler 计算等待时长。"""
+    created_epoch = _iso_to_epoch(value)
+    if created_epoch <= 0.0:
+        return monotonic_now
+    age = max(0.0, wall_now - created_epoch)
+    return monotonic_now - age
 
 AsrRunner = Callable[
     [Any, asyncio.Event, Callable[[float], None], Callable[[str], None]],
@@ -108,6 +121,7 @@ class JobService:
         self.retry_validator = retry_validator
         self.preview_source_runner = preview_source_runner
         self.waveform_runner = waveform_runner
+        self.filmstrip_runner = filmstrip_runner
         self.cv_signal_runner = cv_signal_runner
         self.beat_runner = beat_runner
         self.angle_sync_runner = angle_sync_runner
@@ -142,7 +156,13 @@ class JobService:
         if self.worker:
             self.worker.cancel()
             await asyncio.gather(self.worker, return_exceptions=True)
-        await asyncio.gather(*self.tasks.values(), return_exceptions=True)
+        running_tasks = list(self.tasks.values())
+        if running_tasks:
+            _, pending = await asyncio.wait(running_tasks, timeout=_STOP_GRACE_SECONDS)
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
         # A forced task cancellation can bypass _run's exception handling. Never
         # leave an in-flight job looking successful or runnable after shutdown;
         # the next explicit retry is the only way to resume it.
@@ -231,6 +251,62 @@ class JobService:
             input_fingerprint=input_fingerprint,
             project_id=project_id,
         )
+
+    def create_completed_transcription(
+        self,
+        asset_id: str,
+        model_id: str,
+        model_revision: str,
+        input_fingerprint: str,
+        audio_uri: str,
+        language: str,
+        word_timestamps: bool,
+        project_id: str | None,
+        transcript_id: str,
+    ) -> dict[str, Any]:
+        """Atomically create a completed job for a transcript that already exists."""
+        job_id = new_id()
+        now = utc_now()
+        input_data = {
+            "asset_id": asset_id,
+            "audio_uri": audio_uri,
+            "language": language,
+            "word_timestamps": word_timestamps,
+        }
+        with self.db.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                db.execute(
+                    "INSERT INTO jobs (id,project_id,asset_id,kind,type,status,stage,progress,"
+                    "input_json,model_id,model_revision,input_fingerprint,resource_class,attempt,"
+                    "created_at,updated_at,finished_at,result_json) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        job_id,
+                        project_id,
+                        asset_id,
+                        "transcription",
+                        "transcription",
+                        "succeeded",
+                        "completed",
+                        1,
+                        json_dumps(input_data),
+                        model_id,
+                        model_revision,
+                        input_fingerprint,
+                        "asr",
+                        1,
+                        now,
+                        now,
+                        now,
+                        json_dumps({"transcript_id": transcript_id}),
+                    ),
+                )
+                db.execute("COMMIT")
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+        return self.get(job_id) or {"job_id": job_id, "status": "succeeded", "created_at": now}
 
     def _create_special(
         self,
@@ -570,7 +646,7 @@ class JobService:
                 raise ValueError("JOB_NOT_FOUND")
             if row["status"] not in self.TERMINAL_JOB_STATUSES:
                 raise ValueError("JOB_INVALID_STATE")
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             try:
                 # artifacts.job_id 无级联：先删从表行，再删任务行。
                 db.execute("DELETE FROM artifacts WHERE job_id=?", (job_id,))
@@ -657,29 +733,40 @@ class JobService:
 
     def retry(self, job_id: str) -> dict[str, Any] | None:
         with self.db.connection() as db:
-            row = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
-            if not row:
-                return None
-            if row["status"] not in {"interrupted", "failed"}:
-                raise ValueError("JOB_INVALID_STATE")
-            if row["kind"] in {
-                "candidate_generation",
-                "timeline_patch_generation",
-                "captions_provider_generation",
-            }:
-                raise ValueError("CANDIDATE_GENERATION_RECONFIRM_REQUIRED")
-            # agent_session 允许 jobs.retry：会话级 consent 已消费，重试 =
-            # 全新会话重新走 prepare/confirm（AI-1 规划门 §2 裁决）。
-            if row["kind"] == "media_generation":
-                raise ValueError("GENERATION_RETRY_NOT_ALLOWED")
-            if self.retry_validator:
-                self.retry_validator(row)
-            db.execute(
-                "UPDATE jobs SET status='queued',stage='queued',progress=0,attempt=?,"
-                "error_code=NULL,error_message=NULL,finished_at=NULL,result_json=NULL,"
-                "cancel_requested=0,updated_at=? WHERE id=?",
-                (int(row["attempt"] or 1) + 1, utc_now(), job_id),
-            )
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                row = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+                if not row:
+                    db.execute("ROLLBACK")
+                    return None
+                if row["status"] not in {"interrupted", "failed"}:
+                    raise ValueError("JOB_INVALID_STATE")
+                if row["kind"] in {
+                    "candidate_generation",
+                    "timeline_patch_generation",
+                    "captions_provider_generation",
+                }:
+                    raise ValueError("CANDIDATE_GENERATION_RECONFIRM_REQUIRED")
+                if row["kind"] in {"agent_session", "keyframe_tagging"}:
+                    raise ValueError("JOB_RETRY_RECONFIRM_REQUIRED")
+                if row["kind"] == "media_generation":
+                    raise ValueError("GENERATION_RETRY_NOT_ALLOWED")
+                if self.retry_validator:
+                    self.retry_validator(row)
+                updated = db.execute(
+                    "UPDATE jobs SET status='queued',stage='queued',progress=0,attempt=?,"
+                    "error_code=NULL,error_message=NULL,finished_at=NULL,result_json=NULL,"
+                    "cancel_requested=0,updated_at=? WHERE id=? "
+                    "AND status IN ('interrupted','failed')",
+                    (int(row["attempt"] or 1) + 1, utc_now(), job_id),
+                )
+                if updated.rowcount != 1:
+                    raise ValueError("JOB_INVALID_STATE")
+                db.execute("COMMIT")
+            except Exception:
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+                raise
         return self.get(job_id)
 
     def list(
@@ -736,6 +823,8 @@ class JobService:
                     "candidate_generation",
                     "timeline_patch_generation",
                     "captions_provider_generation",
+                    "agent_session",
+                    "keyframe_tagging",
                 }
             ):
                 self.tasks[job_id].cancel()
@@ -749,8 +838,9 @@ class JobService:
         """B16 调度循环：分级 FIFO + 资源令牌准入（重任务单槽、network/light
         有界并行）；无调度器时回退旧单槽行为（兼容测试/旧构造）。"""
         while True:
-            if not self.tasks:
-                if self.scheduler is None:
+            scheduler = self.scheduler
+            if scheduler is None:
+                if not self.tasks:
                     # 旧路径：一次一个（行为与 B16 前完全一致）
                     with self.db.connection() as db:
                         row = db.execute(
@@ -758,42 +848,46 @@ class JobService:
                         ).fetchone()
                     if row:
                         self._spawn(row[0])
-                else:
-                    # B16：全部 queued 候选 → 优先级排序 → 逐个 admit 尝试
-                    # （高优先级资源不足不阻塞低优先级可运行任务）
-                    with self.db.connection() as db:
-                        rows = db.execute(
-                            "SELECT id, kind, created_at FROM jobs WHERE status='queued' "
-                            "ORDER BY created_at LIMIT 128"
-                        ).fetchall()
-                    candidates = [
-                        {
-                            "job_id": row["id"],
-                            "kind": row["kind"],
-                            # created_at 为 ISO 串——排序稳定即可（同批内比较）；
-                            # aging 用 ts_epoch 转换（失败退 0 = 不 aging，保守）
-                            "created_ts": _iso_to_epoch(str(row["created_at"])),
-                        }
-                        for row in rows
-                    ]
-                    ranked = sorted(
-                        candidates,
-                        key=lambda item: (
-                            self.scheduler.effective_priority(
-                                policy_for(str(item["kind"])), float(item["created_ts"])),
-                            float(item["created_ts"]),
-                            str(item["job_id"]),
+            elif len(self.tasks) < _MAX_CONCURRENT_JOBS:
+                # B16：全部 queued 候选 → 优先级排序 → 持续 admit 到总配额满
+                # （高优先级资源不足不阻塞低优先级可运行任务）。
+                with self.db.connection() as db:
+                    rows = db.execute(
+                        "SELECT id, kind, created_at FROM jobs WHERE status='queued' "
+                        "ORDER BY created_at LIMIT 128"
+                    ).fetchall()
+                wall_now = time.time()
+                monotonic_now = time.monotonic()
+                candidates = [
+                    {
+                        "job_id": row["id"],
+                        "kind": row["kind"],
+                        # DB 持久化 ISO 墙上时间转换到 scheduler 的 monotonic 域；
+                        # 格式错误时按“刚入队”处理，不会虚增等待时间。
+                        "created_ts": _iso_to_monotonic(
+                            str(row["created_at"]), wall_now=wall_now,
+                            monotonic_now=monotonic_now,
                         ),
-                    )
-                    for candidate in ranked:
-                        if len(self.tasks) >= _MAX_CONCURRENT_JOBS:
-                            break
-                        admission = await self.scheduler.admit(
-                            str(candidate["kind"]), str(candidate["job_id"]))
-                        if admission is None:
-                            continue  # 资源不足/lease 暂缓：试下一候选（防头阻塞）
-                        self._spawn(str(candidate["job_id"]), admission)
-                        break  # 本轮只启动一个（0.05s 轮询逐个放行）
+                    }
+                    for row in rows
+                ]
+                ranked = sorted(
+                    candidates,
+                    key=lambda item, scheduler=scheduler: (
+                        scheduler.effective_priority(
+                            policy_for(str(item["kind"])), float(item["created_ts"])),
+                        float(item["created_ts"]),
+                        str(item["job_id"]),
+                    ),
+                )
+                for candidate in ranked:
+                    if len(self.tasks) >= _MAX_CONCURRENT_JOBS:
+                        break
+                    admission = await scheduler.admit(
+                        str(candidate["kind"]), str(candidate["job_id"]))
+                    if admission is None:
+                        continue  # 资源不足/lease 暂缓：试下一候选（防头阻塞）
+                    self._spawn(str(candidate["job_id"]), admission)
             await asyncio.sleep(0.05)
 
     def _spawn(self, job_id: str, admission: Any = None) -> None:
@@ -1197,6 +1291,8 @@ class JobService:
             return
         if "cache_key" in payload:
             # B11 全源代理：产物进 B10 派生缓存（不做 artifacts 行）
+            if self.preview_source_runner is None:
+                raise RuntimeError("RENDER_FAILED")
             result = await self.preview_source_runner(
                 row, cancel_event,
                 lambda value: self._set_progress(job_id, value),
@@ -1332,6 +1428,7 @@ def _job_error_message(code: str) -> str:
         "RENDER_FAILED": "渲染失败",
         "RENDER_VALIDATION_FAILED": "渲染产物校验失败",
         "RENDER_VALIDATION_TIMEOUT": "渲染产物校验超时（解码无推进或超出绝对上限）",
+        "RENDER_STALL_TIMEOUT": "渲染进程长时间没有进度",
         "RENDER_REVERSE_TOO_LONG": "倒放段超出内存预算，请缩短片段或拆分倒放",
         "EXPORT_DESTINATION_INVALID": "导出目标无效",
         "EXPORT_DESTINATION_EXISTS": "导出目标已存在",

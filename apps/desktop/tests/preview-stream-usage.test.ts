@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PreviewSession } from "../src/app/preview/preview-session.js";
 import type { Ir } from "../src/app/preview/ir.js";
+import { AudioStreamLoader } from "../src/app/preview/audio-stream.js";
+import type { PcmChunkCache } from "../src/app/preview/pcm-chunk-cache.js";
 import { installWorkers, ScriptedWorker, stubOffscreenCanvas } from "./fixtures/preview-worker-stubs.js";
 
 function streamUsageIr(input: Partial<Ir["inputs"][number]>, visualConsumer: boolean): Ir {
@@ -341,5 +343,76 @@ describe("preview stream usage", () => {
       webcodecs_output_callbacks: 0,
     })]);
     rebuilt.dispose();
+  });
+
+  it("streaming reseek invalidates old PCM generation and releases worklet chunks after the retained window", () => {
+    const cache = {
+      chunkFor: vi.fn().mockResolvedValue(null),
+      invalidateGeneration: vi.fn(),
+      unpin: vi.fn(),
+      readyChunk: vi.fn().mockReturnValue({ validSamples: 96_000, pcm: new Float32Array(192_000), totalBytes: 768_000 }),
+      pin: vi.fn(),
+      dispose: vi.fn(),
+    } as unknown as PcmChunkCache;
+    const loader = new AudioStreamLoader(cache, "project_1", 48_000);
+    const pendingChunk = loader.requestChunk("asset_audio", 0);
+    void pendingChunk;
+
+    expect(loader.reseek()).toBe(1);
+    expect(cache.invalidateGeneration).toHaveBeenCalledWith("asset_audio", 0);
+
+    vi.spyOn(loader, "drive").mockReturnValue([]);
+    const port = { postMessage: vi.fn() };
+    const rig = {
+      worklet: { port }, streaming: true, startedAt: 0, startOffset: 0, speed: 1,
+      streamGeneration: 1, streamFed: new Set([0, 96_000]), streamReleaseSample: 0,
+    };
+    const SessionCtor = PreviewSession as unknown as new (ir: Ir) => PreviewSession;
+    const session = new SessionCtor(streamUsageIr({ has_audio: true, audio_required: true }, false));
+    const internals = session as unknown as {
+      audioCtx: { currentTime: number; sampleRate: number; close(): Promise<void> };
+      streamLoader: AudioStreamLoader;
+      pcmChunkCache: PcmChunkCache;
+      feedStreamingChunks(rig: {
+        worklet: { port: { postMessage(message: unknown): void } };
+        streaming: boolean; startedAt: number; startOffset: number; speed: number;
+        streamGeneration: number; streamFed: Set<number>; streamReleaseSample: number;
+      }, assetId: string): void;
+    };
+    internals.audioCtx = { currentTime: 5, sampleRate: 48_000, close: vi.fn().mockResolvedValue(undefined) };
+    internals.streamLoader = loader;
+    internals.pcmChunkCache = cache;
+    internals.feedStreamingChunks(rig, "asset_audio");
+
+    expect(port.postMessage).toHaveBeenCalledWith({ type: "release-before", sample: 240_000 });
+    expect(cache.unpin).toHaveBeenCalledWith("asset_audio", 1, 0);
+    expect(rig.streamFed.has(0)).toBe(false);
+    expect(rig.streamFed.has(96_000)).toBe(true);
+    session.dispose();
+  });
+
+  it("replaceIr 删除音频 clip 时释放它持有的缓存引用", () => {
+    const ir = streamUsageIr({ has_audio: true, audio_required: true }, false);
+    const SessionCtor = PreviewSession as unknown as new (ir: Ir) => PreviewSession;
+    const session = new SessionCtor(ir);
+    const release = vi.fn();
+    const rig = {
+      source: null, workletActive: false, worklet: null,
+      gateKey: "", startedAt: 0, startOffset: 0, speed: 1,
+    };
+    const internals = session as unknown as {
+      audioCtx: { sampleRate: number; close(): Promise<void> };
+      audioCache: { release(key: string, clipId: string): void; dispose(): void };
+      audioCacheBindingGeneration: number;
+      audioRigs: Map<string, typeof rig>;
+    };
+    internals.audioCtx = { sampleRate: 48_000, close: vi.fn().mockResolvedValue(undefined) };
+    internals.audioCache = { release, dispose: vi.fn() };
+    internals.audioCacheBindingGeneration = 3;
+    internals.audioRigs.set("clip_audio", rig);
+
+    expect(session.replaceIr({ ...ir, segments: [] })).toBe(true);
+    expect(release).toHaveBeenCalledWith("asset_shared|3|48000", "clip_audio");
+    session.dispose();
   });
 });

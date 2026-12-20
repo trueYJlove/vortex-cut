@@ -228,7 +228,8 @@ def test_provider_delete_api_removes_unreferenced_and_refuses_referenced(
         # 审计行保留，指针被 SET NULL
         with app.state.core.db.connection() as conn:
             audit = conn.execute(
-                "SELECT provider_config_id,provider_name,model FROM provider_invocations WHERE id='inv_del'"
+                "SELECT provider_config_id,provider_name,model FROM provider_invocations WHERE "
+                "id='inv_del'"
             ).fetchone()
         assert audit is not None, "删除 Provider 不得连带删除审计行"
         assert audit["provider_config_id"] is None
