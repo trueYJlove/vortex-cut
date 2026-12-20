@@ -95,8 +95,7 @@ const post = (message: Outbound, transfer: Transferable[] = []): void => {
 let VERIFY_TRACE = false;
 const trace = (event: string, detail: Record<string, unknown> = {}): void => {
   if (!VERIFY_TRACE) return;
-  // eslint-disable-next-line no-console
-  console.log(`[trace] ${event} ${JSON.stringify(detail)}`);
+  // 逐帧事件只发给结构化采集通道，避免开发者工具再持有一份高频日志。
   post({ type: "trace", event, detail } as never);
 };
 

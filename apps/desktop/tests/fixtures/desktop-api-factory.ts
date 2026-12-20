@@ -71,6 +71,7 @@ const state: TimelineState = {
   current_preview: null,
   active_transitions: [],
 };
+export { state as timelineStateFixture };
 const transcript = {
   transcript_id: "transcript_1" as never,
   asset_id: video.asset_id,

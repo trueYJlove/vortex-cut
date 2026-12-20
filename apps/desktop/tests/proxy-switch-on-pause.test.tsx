@@ -13,6 +13,7 @@
  *   d. 不传新 prop ⇒ 行为与旧版一致（无重建、无提示）。 */
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createPlayheadStore } from "../src/app/timeline/playhead-store.js";
 import { SyntheticPreview } from "../src/app/preview/SyntheticPreview.js";
 import { PreviewSession } from "../src/app/preview/preview-session.js";
 import { fixturePreviewIr } from "./fixtures/preview-ir.js";
@@ -95,6 +96,23 @@ describe("A2/A3 代理就绪后的自然切换", () => {
     delete (window as { desktop?: unknown }).desktop;
   });
 
+  it("暂停时保留精确跳转位置，播放时由帧时钟接管", async () => {
+    const session = fakeSession(() => {});
+    vi.mocked(PreviewSession.create).mockResolvedValueOnce(session as never);
+    const props = baseProps();
+    const store = createPlayheadStore();
+    store.dispatch({ source: "user", timeUs: 207_333 });
+    render(<SyntheticPreview {...props} playheadUs={store.get()} playheadStore={store} />);
+    await waitFor(() => expect(session.onTimeUs).toBeTypeOf("function"));
+    session.onTimeUs?.(200_000);
+    session.onTimeUs?.(33_333);
+    expect(store.get()).toBe(207_333);
+    expect(props.onTimeUs).not.toHaveBeenCalled();
+    session.isPlaying = true;
+    session.onTimeUs?.(233_333);
+    expect(store.get()).toBe(233_333);
+  });
+
   it("a. 播放中代理就绪：不重建会话（epoch 挂起，等自然切换点）", async () => {
     const props = baseProps();
     const { rerender } = render(<SyntheticPreview {...props} playing proxyEpoch={0} />);
@@ -108,6 +126,19 @@ describe("A2/A3 代理就绪后的自然切换", () => {
     expect(disposed).toBe(0);
     // 已经能看出"就绪但没切" → 弱提示在场（A3 知情权）。
     expect(screen.getByRole("status").textContent).toContain(PROXY_NOTICE);
+  });
+
+  it("PiP 手势暂停时不切源，恢复播放后等自然暂停合并多次就绪", async () => {
+    const props = baseProps();
+    const { rerender } = render(<SyntheticPreview {...props} playing proxyEpoch={0} />);
+    await waitFor(() => expect(createCalls).toBe(1));
+    rerender(<SyntheticPreview {...props} playing={false} gestureActive proxyEpoch={1} />);
+    expect(screen.getByText(PROXY_NOTICE)).toBeInTheDocument();
+    rerender(<SyntheticPreview {...props} playing proxyEpoch={2} />);
+    expect(disposed).toBe(0);
+    rerender(<SyntheticPreview {...props} playing={false} proxyEpoch={2} />);
+    await waitFor(() => expect(createCalls).toBe(2));
+    expect(disposed).toBe(1);
   });
 
   it("b. 暂停后生效：会话恰好重建 1 次，且不形成重建循环", async () => {

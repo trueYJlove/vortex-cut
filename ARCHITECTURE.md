@@ -96,6 +96,7 @@ flowchart TB
 
 - 通过 `main/index.ts` 与 `main/bootstrap/`（`protocol.ts`、`window.ts`、`runtime.ts`）管理窗口、菜单、自定义媒体协议、文件授权与生命周期。
 - 通过 `main/ipc/` 按业务域注册受控 IPC 处理器，经 `preload/index.ts` 汇总 `preload/domains/*.ts` 白名单 API 暴露给 Renderer。
+- `main/ipc/timeline-ipc.ts` 只在版本和草稿的约定位置保留时间线 `document`。文档内容仍递归过滤敏感字段，经共享契约校验后交给 Renderer。提案采纳返回时间线时复用同一路径。
 - 启动 Python Sidecar，分配随机本地端口并生成会话令牌；监控 Sidecar 健康状态，异常退出时提供诊断和受控重启。
 - 使用操作系统凭据保护能力保存 API Key，管理应用配置、安装目录、用户数据目录与应用日志。
 - 退出时通知核心服务停止接收新任务并完成安全落盘。

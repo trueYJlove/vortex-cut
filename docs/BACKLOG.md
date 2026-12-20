@@ -5,12 +5,24 @@
 
 ---
 
+## 处理顺序
+
+优先处理会中断编辑的缺陷，再补齐验收证据和后续版本的前置工作。外部条件满足时可并行取证，冻结项沿用原解冻条件。
+
+| 顺序 | 条目 | 下一步与核销依据 |
+|---|---|---|
+| 1 · 预览稳定性 | P194 的 P33、P200 | 分别复现连续跳转崩溃与长时间线跨窗冻结，保留进程退出原因、帧计数和延迟分布。 |
+| 2 · 编辑与发布验收 | P237 的 1.4 / P235、P227、Wave1-L3 | 逐手势核对双端结果和版本回退，再补齐像素与性能对照。4K 真机回退和人工听感分别签字。 |
+| 3 · 架构与维护 | TD-01 → P236、TD-02、TD-04、TD-05、P181 | 优先完成 S0 拆分规划。其余按模块单独立项，先锁定升级、界面或项目归属约束。 |
+| 4 · 外部证据 | P194 的 Stage 4D、P165、P147/P148、P81/P84、P161 | 分别依赖兼容网关与凭据、人工盲评、排序真值、多机位样片、模型许可与托管。 |
+| 5 · 触发后再评估 | P197、P235-R4、P89/P132、P149、P198、AI-Misc | 按上游修复、产品裁决、语料充足、能力立项或性能与兼容性回归触发。 |
+
 ## 1. 在研核心工作包（`plans/`）
 
 ### P237 · 0.1.0 发布门与后续路线图 {#p237}
 - **类型 / 状态**：工作包｜🟡 **0.1.0 发布门已过；后续路线图仍按阶段推进**
 - **出处**：[`plans/P237_RELEASE_0_1_0_AND_ROADMAP_PLAN.md`](plans/P237_RELEASE_0_1_0_AND_ROADMAP_PLAN.md)
-- **要点**：阶段 0 签字/补证收口 → 阶段 1 P235 R1–R3 → 并行 iPhone 素材兼容包与 P200 限期排查 → 0.1.0 发布门；P236 作为 0.2.0 主题（S0 TD-01 先行）。记录用户裁决 D1（P161 暂按可用）、D2（R4 挂起）、D3（P220 Graphite 单源）、D4（版本节奏）。
+- **依赖** · 阶段 1.4 见 P235，并行线 B 见 P200。P236 的 S0 先处理 TD-01。保留路线图 D1–D4 裁决。
 
 ### P236 · 时间线数据解耦与 Agent 协作工作区 {#p236}
 - **类型 / 状态**：工作包｜⏳ **已立项（2026-11-24），待规划门与实施切片拆解**
@@ -20,7 +32,7 @@
 ### P235 · OpenFilm 时间线视觉 / 交互 / 功能 / 性能完整收口 {#p235}
 - **类型 / 状态**：工作包｜🟡 **持续实现与验收中（固定参照 OpenFilm commit `b125a3d9`）**
 - **出处**：[`plans/P235_OPENFILM_TIMELINE_PARITY_PLAN.md`](plans/P235_OPENFILM_TIMELINE_PARITY_PLAN.md)
-- **要点**：初始缩放、固定标题、`trusted wheel`、跨轨拖动、V3-B 延长与 `Place→Insert→Place` 预览已对齐；区域像素验收 46 区尚未全部达标（4 片段 perimeter 97.48%–98.93%、文字轮廓 33/39），仍待补齐完整双端手势矩阵、`Replace`/未知时长、Core revision/undo、转场/`page` 与冷热性能对照。
+- **验收范围** · 按 P237 1.4 完成双端手势矩阵，逐项核对提交内容、单次 Revision、撤销及取消不写入。继续核对 46 区像素（含片段外缘和文字轮廓）与冷/热性能。R4 单列挂起。
 
 ### P235-R4 · OpenFilm HTML `page` 时间线功能与隔离渲染 {#p235-r4}
 - **类型 / 状态**：风险对策｜⏸ **2026-11-28 用户裁决挂起（P237 D2）**
@@ -36,11 +48,6 @@
 - **出处**：[`specs/preview-and-rendering.md`](specs/preview-and-rendering.md) §4.1
 - **要点**：已完成 WebGPU `importExternalTexture` 路径、四级回退、`suspected_software_decode` 提示及单测；待补真机 4K 对照、`VITE_AIVS_GPU=1` 回退无黑屏与假硬解提示验证。
 
-### P196 · 设计门与状态源对账：长时线遗留收口 {#p196}
-- **类型 / 状态**：工作包｜🟡 **6 项门内遗留中 (1)(3)(4)(5)(6) 已实施或取证，第 (2) 项转入 P200**
-- **出处**：`evidence/performance/manifest-ir-disk-cache-20261024/`
-- **要点**：缓冲态 UI、manifest IR 冷/热实测、图片代理与错误上下文已落地；「30 分钟跨窗无卡顿」因 `MAX_IR_FRAMES=27_000` 结构上限转交 P200。
-
 ### P197 · B13-R 解码驻留 `textureBytesOf` 口径与 Chromium 上游挂起 {#p197}
 - **类型 / 状态**：工作包｜🟡 **已裁决处置：遗留一显式挂起、遗留二暂不立项**
 - **出处**：`apps/desktop/src/app/preview/compositor-worker.worker.ts`
@@ -49,17 +56,8 @@
 ### P200 · 长时线合成预览退化（约 8 分钟以上每 ~10s 冻结 2–11s） {#p200}
 - **类型 / 状态**：缺陷修复｜🟡 **现象已实证、经 7 轮归因排查仍待定位根因与修复**
 - **出处**：`evidence/performance/P196_CROSSWINDOW_30MIN_MEASUREMENT_2026-10-27.md`、`evidence/performance/p200-window-attribution-20261028/`
-- **要点**：14.49 分钟长时线出现 `window_fetch` p50 2512.6ms / p95 8733.1ms 冻结尖峰；已排除 Core/IPC 慢、主线程长任务与 `reanchor → missingStuck` 假设，待进一步隔离触发状态量。P237 并行线 B：限期 3 个工作日定位触发状态量，未果则降级为已知边界并写入规格与用户手册。
-
-### P207 · 预览代理自动生成、自然切换与持久化边界 {#p207}
-- **类型 / 状态**：缺陷修复｜🟡 **已交付导入自动生代理与暂停切换，保留两项非阻塞边界**
-- **出处**：`apps/desktop/src/app/App.tsx` / `app/preview/source-resolver.ts`
-- **要点**：① PiP 手势期间 `playing && !gestureHoldRef.current` 传 false 会被当作自然切换点重建会话；② 就绪切换仅认本会话 `importAsset` 登记的素材（早前会话素材需切项目/重启生效）。
-
-### P188 / P187 · 音频淡入淡出与响度统一遗留边界 {#p187}
-- **类型 / 状态**：工作包边界｜⏳ **权威/导出已对齐，两处交互/入口未补**
-- **出处**：`STATUS.md` §3
-- **要点**：① Interactive 预览路径（`HTMLMediaElement`）尚未应用 `fade_in_us`/`fade_out_us`（P188）；② 响度统一当前仅片段级单片段入口，「全片一键统一」独立入口未交付（P187）。
+- **要点**：14.49 分钟长时线出现 `window_fetch` p50 2512.6ms / p95 8733.1ms 冻结尖峰；已排除 Core/IPC 慢、主线程长任务与 `reanchor → missingStuck` 假设，待进一步隔离触发状态量。P237 并行线 B：限期 3 个工作日定位触发状态量，未果则按 B.2 处理。
+- **跨窗验收** · 承接 P196 的 30 分钟连续播放验证。先确认 `MAX_IR_FRAMES=27_000` 的覆盖范围，14.49 分钟记录不能替代 30 分钟实测。
 
 ---
 
@@ -112,15 +110,9 @@
 
 ## 4. 桌面 UI、E2E 与手工验收欠账
 
-### P220 · 旧 `--vc-*` 令牌与 Graphite `--dlg-primary` 并存技术债 {#p220}
-- **类型 / 状态**：技术债｜🟡 **迁移中（P237 D3：已完成 `--vc-accent: var(--dlg-primary)` 单源别名，待逐步替换存量引用并删旧令牌）**
-- **出处**：`apps/desktop/src/styles/01-shell-and-timeline.css` / `08-workspace-studio-and-theme.css`（当前 43 处 `var(--vc-accent` 存量引用）
-- **要点**：`--vc-accent` 已在 `:root` 别名指向 `var(--dlg-primary)` 并移除 `[data-theme="light"]` 重复字面量定义，由 `theme-token-coverage.test.ts` 锁定单源；后续随日常改动逐步将 43 处 `var(--vc-accent` 替换为 `var(--dlg-primary)`，清零后删除 `--vc-accent` 定义并核销本条目。
-
-### P192 / P194 · E2E 共享选择器与剩余缺陷地图 {#p194}
-- **类型 / 状态**：工作包｜🟡 **族1/族2/族4 与 stage2a/stage2b/m5-timeline/p33-eof-replay 已修或定性，仍余少量待办**
-- **出处**：`apps/desktop/e2e/`
-- **要点**：`P192`（`selectProject` 选择器链）已完成核心修复；`P194` 剩余项为 `stage4d:323`（本地网关不支持 `/images/generations`）、`stage4d` env-gate 凭据用例与 `p33-seek-play`（`test.fixme`）。
+### P194 · Electron 跳转稳定性与 Provider 验收 {#p194}
+- **P33 压测风险** · 观测到的渲染进程退出码为 `-2147483645`。移除 Worker 重复控制台输出后，本机连续五轮六档跳转和短夹具回退均未复现。退出码不足以判定原生崩溃根因。保留 `p33-seek-play.electron.spec.ts` 为正常回归门禁，下一次发布矩阵复核进程退出记录和结构化解码计数。
+- **Stage 4D** · `stage4d-provider-image.electron.spec.ts` 的真实图片闭环需要支持 `/images/generations` 的网关和授权凭据。历史成功与失败态恢复分别需要对应任务数据，离线启动不能代替真实调用。
 
 ### Wave1-L3 · 剪辑手法桌面真机听感 / 审美人工签字 {#wave1-l3}
 - **类型 / 状态**：人工验收｜⏳ **自动化（`wave1-editing-tools.electron.spec.ts`）已覆机器可判项，待人工听感签字**

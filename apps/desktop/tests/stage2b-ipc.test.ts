@@ -1,3 +1,4 @@
+import { timelineStateFixture } from "./fixtures/desktop-api-factory.js";
 import { describe, expect, it, vi } from "vitest";
 import { registerAiEditingAnalysisIpc, stage2bRendererSafe } from "../electron/main/ipc/ai-editing-analysis-ipc.js";
 
@@ -256,3 +257,16 @@ describe("Stage2B IPC", () => {
     await expect(handlers.get("editing-grammar:prepare")?.({}, { project_id: "project_1", base_revision_id: "revision_1", planner: "drop_short_clips", params: [] })).rejects.toThrow();
   });
 });
+
+it.each(["planning-patch", "captions-provider", "editing-grammar"])(
+  "%s 采纳回包保留正式时间线文档并过滤内部数据",
+  async domain => {
+    const { handlers, fetchWithUi } = setup();
+    fetchWithUi.mockResolvedValueOnce({ ...timelineStateFixture, document: { prompt: "hidden" } });
+    const result = await handlers.get(domain + ":proposal-apply")!({}, {
+      project_id: "project_1", proposal_id: "proposal_1", base_revision_id: "revision_1",
+      proposed_document_sha256: hash,
+    });
+    expect(result).toEqual(timelineStateFixture);
+  },
+);

@@ -90,7 +90,7 @@ describe(".modal 作用域：硬编码色值必须为零", () => {
   });
 
   it("var() 兜底值仍被保留（不是被一刀切删掉）", () => {
-    // 兜底是有意的健壮性设计；本仓大量使用 var(--vc-accent, #25d3ac) 形态。
+    // 兜底是有意的健壮性设计；本仓大量使用 var(--dlg-primary, var(--brand)) 形态。
     // 若有人把兜底也删了，这条会提醒：删兜底不是本次治理的目标。
     const fallbacks = [...css.matchAll(/var\(--[\w-]+,\s*#[0-9a-fA-F]{3,8}\s*\)/g)];
     expect(fallbacks.length, "兜底值不应被清空").toBeGreaterThan(0);

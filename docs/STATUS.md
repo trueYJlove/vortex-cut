@@ -52,7 +52,7 @@
 
 ## 3. 能力边界（已交付，可对外）
 
-**编辑核心**：多轨时间线、同轨转场、全视觉轨关键帧、字幕（含样式/气泡/花字/多字体包）、变速与倒放、蒙版/抠像、PiP 自由定位、A1 音频混音、音频淡入/淡出（`afade`，Interactive 路径暂不淡）、响度归一规划（单片段入口）、权威预览（代理为可选加速项）、H.264/AAC 导出与多平台 Profile、封面设置。
+**编辑核心**：多轨时间线、同轨转场、全视觉轨关键帧、字幕（含样式/气泡/花字/多字体包）、变速与倒放、蒙版/抠像、PiP 自由定位、A1 音频混音、音频淡入/淡出（交互预览 V1/A1 与权威渲染）、响度归一规划（单片段与全片入口）、权威预览（代理为可选加速项）、H.264/AAC 导出与多平台 Profile、封面设置。
 
 **AI 能力线（本地优先）**：
 - **本地 ASR 转录**（`faster-whisper`，词级时间戳，按需下载）；
@@ -71,20 +71,17 @@
 
 ## 4. 开放承诺与待办索引
 
-> 本表仅保留**未闭环、待裁决与持续跟踪项**（严禁滞留 `✅` 行）；详细上下文、根因与核销条件统一见 [`BACKLOG.md`](BACKLOG.md)。
+> 本表仅保留**未闭环、待裁决与持续跟踪项**（严禁滞留 `✅` 行）；优先顺序、根因与核销条件统一见 [`BACKLOG.md`](BACKLOG.md)。
 
 | # | 主题 | 类型 | 状态摘要 | 详情 |
 |---|---|---|---|---|
 | P237 | 0.1.0 发布门与后续路线图 | 工作包 | 🟡 0.1.0 已过门放行（0.7/0.8 豁免），后续推进阶段 1.4 / 并行线 B / 0.2.0 | [`P237 计划`](plans/P237_RELEASE_0_1_0_AND_ROADMAP_PLAN.md) / [`BACKLOG#p237`](BACKLOG.md#p237) |
 | P236 | 时间线数据解耦与 Agent 工作区 | 工作包 | ⏳ 2026-11-24 已立项，待规划门与切片拆解 | [`P236 方案`](plans/P236_TIMELINE_DECOUPLING_AND_AGENT_WORKSPACE_PLAN_2026-11-24.md) / [`BACKLOG#p236`](BACKLOG.md#p236) |
-| P235 | OpenFilm 时间线完整对齐 | 工作包 | 🟡 持续实现与验收中（固定参照 `b125a3d9`） | [`P235 计划`](plans/P235_OPENFILM_TIMELINE_PARITY_PLAN.md) / [`BACKLOG#p235`](BACKLOG.md#p235) |
+| P235 | OpenFilm 时间线完整对齐 | 工作包 | 🟡 按 1.4 补齐双端手势、版本与撤销、像素和冷热性能对照 | [`P235 计划`](plans/P235_OPENFILM_TIMELINE_PARITY_PLAN.md) / [`BACKLOG#p235`](BACKLOG.md#p235) |
 | P235-R4 | HTML `page` 时间线功能与隔离渲染 | 风险对策 | ⏸ 2026-11-28 用户裁决挂起：保留架构与 Schema 预留，移出 P235 验收（P237 D2） | [`BACKLOG#p235-r4`](BACKLOG.md#p235-r4) |
 | P227 | WebGPU 合成器与假硬解提示 | 工作包 | ⏳ 代码已合入（`VITE_AIVS_GPU=1` 门控），0.1.0 豁免放行，待真机矩阵核销 | [`BACKLOG#p227`](BACKLOG.md#p227) |
-| P196 | 42 份设计门遗留对账收口 | 工作包 | 🟡 5 项已落实，长时线项转 P200 | [`BACKLOG#p196`](BACKLOG.md#p196) |
 | P197 | B13-R `textureBytesOf` 记账口径 | 工作包 | 🟡 显式挂起（待 Chromium 上游修复或自建补丁） | [`BACKLOG#p197`](BACKLOG.md#p197) |
 | P200 | 长时线（~8m+）每 ~10s 冻结退化 | 缺陷修复 | 🟡 7 轮排查已排除 IPC/主线程假说，根因待定位；P237 并行线 B 限期 3 个工作日，未果则降级为已知边界 | [`BACKLOG#p200`](BACKLOG.md#p200) |
-| P207 | 预览代理自动生成与切换边界 | 缺陷修复 | 🟡 主链路已交付，保留两项非阻塞边界 | [`BACKLOG#p207`](BACKLOG.md#p207) |
-| P187/P188 | 响度全片入口 / 预览淡入淡出 | 能力边界 | ⏳ 权威渲染已对齐，Interactive 淡入与全片入口待补 | [`BACKLOG#p187`](BACKLOG.md#p187) |
 | P161 | 中文 CLIP 模型分发与许可（W3.1） | 风险对策 | 🟡 2026-11-28 用户裁决：路线中暂按可用对待，许可核实与托管延后、不阻塞 0.1.0（P237 D1） | [`BACKLOG#p161`](BACKLOG.md#p161) |
 | P165 | W3.3 关键帧打标质量人工盲评 | 验收项 | 🟡 仅 9 帧非生产记录，未证质量达标 | [`BACKLOG#p165`](BACKLOG.md#p165) |
 | P181 | W3.3 探测路由 `project_id` 耦合 | 架构待办 | ⏳ 现行路由强依赖 `project_id` query 参数 | [`BACKLOG#p181`](BACKLOG.md#p181) |
@@ -94,8 +91,7 @@
 | P81 / P84 | W2.1 时钟漂移与真实多机位素材 | 风险对策 | 🟡 / ⏳ 远距拒绝已落地，缺真实多机位样片取证 | [`BACKLOG#p81`](BACKLOG.md#p81) |
 | P89/ADR0009 | W2.2 说话人语料限制与 W2.3 冻结 | 冻结项 | ❄️ W2.2 停在 D3，W2.3 冻结（解冻条件 U1–U3） | [`ADR-0009`](adr/0009-w22-diarization-closeout.md) / [`BACKLOG#p132`](BACKLOG.md#p132) |
 | P132 | W2.3 消费 turn 前须校验 `quality_status` | 验收项 | ⏳ 随未来 W2.3 立项门一并落地与测试 | [`BACKLOG#p132`](BACKLOG.md#p132) |
-| P220 | 旧 `--vc-*` 与 Graphite 令牌并存 | 技术债 | 🟡 迁移中（P237 D3）：`--vc-accent` 已收敛为 `var(--dlg-primary)` 别名，待逐步替换存量引用并删旧令牌 | [`BACKLOG#p220`](BACKLOG.md#p220) |
-| P192/P194 | E2E 选择器与剩余缺陷收口 | 工作包 | 🟡 全量 `ci:release` 已绿，余 `stage4d` env-gate 与 `p33-seek-play` `test.fixme` | [`BACKLOG#p194`](BACKLOG.md#p194) |
+| P194 | Electron 稳定性与外部验收 | 缺陷修复 | 跳转压测复跑通过，发布矩阵跟踪历史崩溃。Stage 4D 待兼容网关、凭据及恢复样本 | [详情](BACKLOG.md#p194) |
 | Wave1-L3 | Wave 1 剪辑手法真机听感签字 | 人工验收 | ⏳ 自动化已覆盖机器可判项，0.1.0 豁免放行，待人工听感确认 | [`BACKLOG#wave1-l3`](BACKLOG.md#wave1-l3) |
 | AI-Misc | 4K60 1.0s 差异 / `json_schema` 兼容 | 已知边界 | 🟡 4K60 远低于 10s 门；`script` 适配器为主通路 | [`BACKLOG#ai-misc`](BACKLOG.md#ai-misc) |
 | TD-WaveD | 代码与测试结构债（TD-01、02、04、05） | 技术债 | ⏳ 2026-11-28 审计登记，按需分专题推进 | [BACKLOG#td-wave-d](BACKLOG.md#td-wave-d) |

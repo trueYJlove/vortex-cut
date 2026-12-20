@@ -133,6 +133,8 @@ A1  音频轨（audio）                   ┘
 
 ### 5.2 W1.1 剪辑语法层骨架（`editing_grammar`）
 
+工具菜单和命令面板通过 `tools.loudness` 打开全片响度预设。仅允许具有音频或视频片段的正式版本。规划器 `unify_loudness` 以 −16 LUFS 为目标，省略 `clip_ids` 以覆盖全片。预览列出各片段目标增益，空操作禁止生成提案。只有显式采纳且基线匹配时才能写入新版本。
+
 - `services/core/src/aivs_core/editing_grammar/`：
   - `protocol.py`：纯函数 `Planner` 协议 `plan(document, params, context) -> PlanResult`。
   - `registry.py`：统一规划器注册表与工具描述目录（`GET .../editing-grammar/planners`）。

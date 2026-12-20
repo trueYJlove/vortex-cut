@@ -38,7 +38,6 @@ export interface PreviewStageProps {
   working: TimelineDocument | undefined;
   selection: Selection;
   setSelection: (selection: Selection) => void;
-  selectedClip: TimelineClip | undefined;
   clipAtPlayhead: TimelineClip | undefined;
   audioAsset: AssetPresentation | undefined;
   previewAsset: AssetPresentation | undefined;
@@ -130,7 +129,7 @@ export interface PreviewStageProps {
   seenAnyTicketRef: RefObject<boolean>;
   pausePreviewPlayback: () => boolean;
   resumePreviewPlayback: (wasPlaying: boolean) => void;
-  gestureHoldRef: RefObject<boolean>;
+  gestureActive: boolean;
   playing: boolean;
   setPlaying: Dispatch<SetStateAction<boolean>>;
   playhead: number;
@@ -187,7 +186,6 @@ export function PreviewStage(props: PreviewStageProps) {
     working,
     selection,
     setSelection,
-    selectedClip,
     clipAtPlayhead,
     audioAsset,
     previewAsset,
@@ -268,7 +266,7 @@ export function PreviewStage(props: PreviewStageProps) {
     seenAnyTicketRef,
     pausePreviewPlayback,
     resumePreviewPlayback,
-    gestureHoldRef,
+    gestureActive,
     playing,
     setPlaying,
     playhead,
@@ -392,7 +390,8 @@ export function PreviewStage(props: PreviewStageProps) {
                   onCommitPipMask={(clipId, mask) => commitPipMask(clipId as never, mask)}
                   onGesturePause={pausePreviewPlayback}
                   onGestureResume={resumePreviewPlayback}
-                  playing={playing && !gestureHoldRef.current}
+                  playing={playing && !gestureActive}
+                  gestureActive={gestureActive}
                   playheadUs={playhead}
                   playheadStore={playheadStore}
                   playbackRate={uiRate}
@@ -415,7 +414,7 @@ export function PreviewStage(props: PreviewStageProps) {
                     ref={videoRef}
                     className="preview-foreground"
                     src={previewAsset.media_url}
-                    muted={!selectedClip?.audio.enabled || previewReverse || !interactiveMediaRatePlayable || (clipAtPlayhead ? !isClipAudible(clipAtPlayhead) : false)}
+                    muted={!libraryPreviewId && (previewReverse || !interactiveMediaRatePlayable || !clipAtPlayhead || !isClipAudible(clipAtPlayhead))}
                     aria-label="交互预览视频"
                     onTimeUpdate={event => { if (libraryPreviewId) dispatchPlayhead("external", Math.round(event.currentTarget.currentTime * 1_000_000), true); }}
                     onEnded={handleVideoEnded}
@@ -496,8 +495,8 @@ export function PreviewStage(props: PreviewStageProps) {
             onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) scrubFromProgress(event.clientX); }}
             onPointerUp={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) { const rect = event.currentTarget.getBoundingClientRect(); event.currentTarget.releasePointerCapture(event.pointerId); commitScrub(Math.round(Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)) * Math.max(totalUs, 1))); } setProgressDragging(false); }}
             onKeyDown={event => {
-              if (event.key === "ArrowLeft") { event.preventDefault(); seekFromProgressRatio(Math.max(0, playhead / Math.max(totalUs, 1) - 1 / 300)); }
-              else if (event.key === "ArrowRight") { event.preventDefault(); seekFromProgressRatio(Math.min(1, playhead / Math.max(totalUs, 1) + 1 / 300)); }
+              if (event.key === "ArrowLeft") { event.preventDefault(); seekFromProgressRatio(Math.max(0, playheadStore.get() / Math.max(totalUs, 1) - 1 / 300)); }
+              else if (event.key === "ArrowRight") { event.preventDefault(); seekFromProgressRatio(Math.min(1, playheadStore.get() / Math.max(totalUs, 1) + 1 / 300)); }
               else if (event.key === "Home") { event.preventDefault(); seekFromProgressRatio(0); }
               else if (event.key === "End") { event.preventDefault(); seekFromProgressRatio(1); }
             }}

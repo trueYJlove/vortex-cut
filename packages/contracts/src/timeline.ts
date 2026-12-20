@@ -600,7 +600,10 @@ export function isTimelineDocument(value: unknown): value is TimelineDocument {
 
   const captions = [...value.captions].sort((a, b) => a.start_us - b.start_us);
   const totalEnd = (value.clips as TimelineClip[]).reduce((max, item) => Math.max(max, item.timeline_end_us), 0);
-  if (!captions.every((item, index) => (item.origin === "transcript" && item.end_us > totalEnd) || (index > 0 && captions[index - 1].end_us > item.start_us))) return false;
+  if (captions.some((item, index) =>
+    (item.origin === "transcript" && item.end_us > totalEnd) ||
+    (index > 0 && captions[index - 1].end_us > item.start_us)
+  )) return false;
   if (value.locked_elements === undefined) return true;
   if (!Array.isArray(value.locked_elements) || !value.locked_elements.every(isId) || new Set(value.locked_elements).size !== value.locked_elements.length) return false;
   const clipIds = new Set<string>(value.clips.map(item => item.clip_id));

@@ -70,9 +70,9 @@ export function App() {
   const [angleSyncOpen, setAngleSyncOpen] = useState(false);
   const [semanticSearchOpen, setSemanticSearchOpen] = useState(false);
   const [keyframeReviewOpen, setKeyframeReviewOpen] = useState(false);
-  const [editingToolsTool, setEditingToolsTool] = useState<"remove_pauses" | "beat_sync" | "lj_cut" | null>(null);
+  const [editingToolsTool, setEditingToolsTool] = useState<"remove_pauses" | "beat_sync" | "lj_cut" | "unify_loudness" | null>(null);
   const [editingToolsClipId, setEditingToolsClipId] = useState<string | null>(null);
-  const openEditingTools = (tool: "remove_pauses" | "beat_sync" | "lj_cut", clipId?: string | null) => {
+  const openEditingTools = (tool: "remove_pauses" | "beat_sync" | "lj_cut" | "unify_loudness", clipId?: string | null) => {
     setEditingToolsTool(tool);
     setEditingToolsClipId(clipId ?? selectedClip?.clip_id ?? null);
     setEditingGrammarOpen(true);
@@ -218,7 +218,7 @@ export function App() {
     timelineAssetMedia, ensureFilmstripForAsset,
     syntheticMediaUrls, projectStateReady, previewSourceResolver,
     waveformCache, syntheticAudioByClip, syntheticPipClips,
-    gestureHoldRef, pausePreviewPlayback, resumePreviewPlayback,
+    gestureActive, pausePreviewPlayback, resumePreviewPlayback,
     previewFromLibrary, exitLibraryPreview,
     scrubFromProgress, seekFromProgressRatio, seekFromProgress, seekVolumeFrom,
   } = usePreviewPlayback({
@@ -605,6 +605,7 @@ export function App() {
     refreshProjects: () => refreshProjects(),
     resetLayout: () => { setLeftWidth(320); setRightWidth(300); setTimelineHeight(230); },
     openShortcuts: () => setShortcutsOpen(true),
+    openTimelineLoudness: () => openEditingTools("unify_loudness"),
     openRevisionCompare: () => openRevisionCompare(),
     openShotRequirements: () => setShotRequirementsOpen(true),
     openGeneration: () => setGenerationOpen(true),
@@ -660,7 +661,7 @@ export function App() {
     编辑: [{ label: "撤销", icon: Undo2, action: () => void undoRedo("undo"), disabled: Boolean(commandDisabledReason("timeline.undo")) }, { label: "重做", icon: Redo2, action: () => void undoRedo("redo"), disabled: Boolean(commandDisabledReason("timeline.redo")) }],
     时间线: [{ label: "创建空时间线", icon: SquarePlus, action: () => void createTimeline({ kind: "empty" }), disabled: Boolean(commandDisabledReason("timeline.create")) }, { divider: true }, { label: "拆分所选片段", icon: Scissors, action: () => runCommand("timeline.split"), disabled: Boolean(commandDisabledReason("timeline.split")) }, { label: "生成预览", icon: MonitorPlay, action: () => runCommand("preview.generate"), disabled: Boolean(commandDisabledReason("preview.generate")) }, { label: "导出", icon: Upload, action: () => runCommand("export.open"), disabled: Boolean(commandDisabledReason("export.open")) }],
     界面: [{ label: "恢复默认布局", icon: LayoutPanelLeft, action: () => { setLeftWidth(320); setRightWidth(300); setTimelineHeight(230); } }, { label: "命令搜索", icon: CommandIcon, action: () => setCommandSearchOpen(true) }, { label: "快捷键设置", icon: Keyboard, action: () => setShortcutsOpen(true) }],
-    工具: [{ group: "AI" }, { label: "Provider 设置", icon: FolderCog, action: () => setProviderSettingsOpen(true) }, { label: "AI 助手", icon: WandSparkles, action: () => setAgentOpen(true), disabled: !project }, { label: "AI 工作单", icon: WandSparkles, action: () => setWorklistOpen(true), disabled: !project }, { label: "AI 粗剪", icon: Sparkles, action: () => void openAi(), disabled: Boolean(commandDisabledReason("ai.open")) }, { label: "AI 修改", icon: WandSparkles, action: () => void openPatch(), disabled: Boolean(commandDisabledReason("ai.revise")) }, { label: "剪辑手法", icon: Scissors, action: () => openEditingTools("remove_pauses"), disabled: !project }, { label: "机位同步", icon: Video, action: () => setAngleSyncOpen(true), disabled: !project }, { label: "素材语义检索", icon: Search, action: () => setSemanticSearchOpen(true), disabled: !project }, { label: "关键帧外传审阅", icon: ImageIcon, action: () => setKeyframeReviewOpen(true), disabled: !project || !selectedAssetId }, { label: "剪辑语法（高级）", icon: Scissors, action: () => { setEditingToolsTool(null); setEditingGrammarOpen(true); }, disabled: !project }, { label: "版本比较", icon: GitCompare, action: () => void openRevisionCompare(), disabled: Boolean(commandDisabledReason("tools.compare")) }, { divider: true }, { label: "镜头需求", icon: Clapperboard, action: () => setShotRequirementsOpen(true), disabled: Boolean(commandDisabledReason("tools.shots")) }, { label: "生成验证（模拟）", icon: FlaskConical, action: () => setGenerationOpen(true), disabled: Boolean(commandDisabledReason("tools.verify")) }, { label: "真实图片生成", icon: ImageIcon, action: () => setProviderImageGenerationOpen(true), disabled: Boolean(commandDisabledReason("tools.imageGen")) }],
+    工具: [{ group: "AI" }, { label: "Provider 设置", icon: FolderCog, action: () => setProviderSettingsOpen(true) }, { label: "AI 助手", icon: WandSparkles, action: () => setAgentOpen(true), disabled: !project }, { label: "AI 工作单", icon: WandSparkles, action: () => setWorklistOpen(true), disabled: !project }, { label: "AI 粗剪", icon: Sparkles, action: () => void openAi(), disabled: Boolean(commandDisabledReason("ai.open")) }, { label: "AI 修改", icon: WandSparkles, action: () => void openPatch(), disabled: Boolean(commandDisabledReason("ai.revise")) }, { label: "剪辑手法", icon: Scissors, action: () => openEditingTools("remove_pauses"), disabled: !project }, { label: "机位同步", icon: Video, action: () => setAngleSyncOpen(true), disabled: !project }, { label: "素材语义检索", icon: Search, action: () => setSemanticSearchOpen(true), disabled: !project }, { label: "关键帧外传审阅", icon: ImageIcon, action: () => setKeyframeReviewOpen(true), disabled: !project || !selectedAssetId }, { label: "全片统一响度", icon: Scissors, action: () => runCommand("tools.loudness"), disabled: Boolean(commandDisabledReason("tools.loudness")) }, { label: "剪辑语法（高级）", icon: Scissors, action: () => { setEditingToolsTool(null); setEditingGrammarOpen(true); }, disabled: !project }, { label: "版本比较", icon: GitCompare, action: () => void openRevisionCompare(), disabled: Boolean(commandDisabledReason("tools.compare")) }, { divider: true }, { label: "镜头需求", icon: Clapperboard, action: () => setShotRequirementsOpen(true), disabled: Boolean(commandDisabledReason("tools.shots")) }, { label: "生成验证（模拟）", icon: FlaskConical, action: () => setGenerationOpen(true), disabled: Boolean(commandDisabledReason("tools.verify")) }, { label: "真实图片生成", icon: ImageIcon, action: () => setProviderImageGenerationOpen(true), disabled: Boolean(commandDisabledReason("tools.imageGen")) }],
     帮助: [{ label: "用户使用手册", icon: BookOpen, action: () => showNotice("请查看 docs/guides/user-manual.md", "info") }]
   };
   const alignmentCanvas = working && alignmentPreviewSize[renderRatio];
@@ -802,7 +803,6 @@ export function App() {
         working={working}
         selection={selection}
         setSelection={setSelection}
-        selectedClip={selectedClip}
         clipAtPlayhead={clipAtPlayhead}
         audioAsset={audioAsset}
         previewAsset={previewAsset}
@@ -883,7 +883,7 @@ export function App() {
         seenAnyTicketRef={seenAnyTicketRef}
         pausePreviewPlayback={pausePreviewPlayback}
         resumePreviewPlayback={resumePreviewPlayback}
-        gestureHoldRef={gestureHoldRef}
+        gestureActive={gestureActive}
         playing={playing}
         setPlaying={setPlaying}
         playhead={playhead}

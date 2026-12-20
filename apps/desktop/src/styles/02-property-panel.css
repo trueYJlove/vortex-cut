@@ -168,7 +168,7 @@ body.pp-scrubbing, body.pp-scrubbing * { cursor: ew-resize !important; user-sele
 .pip-maskline.kind-rect { border-radius: 3px; }
 .pip-maskline.kind-linear { border-radius: 0; height: 2px !important; left: -10% !important; width: 120% !important; cursor: ns-resize; }
 .pip-maskline.invert { border-color: var(--rgba-63); box-shadow: 0 0 12px var(--rgba-64); }
-.pip-mask-knob { position: absolute; width: 12px; height: 12px; border-radius: 50%; background: var(--fixed-white); border: 2px solid var(--vc-accent, var(--brand)); box-shadow: 0 1px 5px var(--rgba-14); transform: translate(-50%, -50%); cursor: nwse-resize; z-index: 6; }
+.pip-mask-knob { position: absolute; width: 12px; height: 12px; border-radius: 50%; background: var(--fixed-white); border: 2px solid var(--dlg-primary, var(--brand)); box-shadow: 0 1px 5px var(--rgba-14); transform: translate(-50%, -50%); cursor: nwse-resize; z-index: 6; }
 .pip-key-hint { position: absolute; left: 0; right: 0; bottom: 0; height: 12px; background: repeating-conic-gradient(var(--rgba-52) 0% 25%, var(--rgba-33) 0% 50%) 50% / 8px 8px; pointer-events: none; z-index: 4; }
 .pip-badge.key { left: auto; right: 0; border-radius: 0 0 0 6px; color: var(--ink-ok-c); }
 

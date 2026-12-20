@@ -1,6 +1,7 @@
 import { parseProviderCapabilityTestResult } from "@aivideo/contracts";
 import { issueCandidateClipMedia } from "../candidate-media.js";
 import { rendererSafe } from "./shared.js";
+import { timelineStateForRenderer } from "./timeline-ipc.js";
 export { rendererSafe } from "./shared.js";
 
 type RequestInitLike = { method?: string; body?: string };
@@ -161,6 +162,6 @@ export function registerPlanningProviderIpc(deps: PlanningProviderIpcDependencie
     if (adoption.schema_version !== 1 || !(adoption.base_revision_id === null || ID.test(String(adoption.base_revision_id)))) throw new Error("Invalid candidate adoption");
     const projectId = id(value.project_id, "project_id");
     await safeFetch(`${API_PREFIX}/projects/${projectId}/candidate-plans/${id(value.candidate_plan_id, "candidate_plan_id")}/adopt`, { method: "POST", body: JSON.stringify({ schema_version: 1, candidate_document_sha256: sha256(adoption.candidate_document_sha256, "candidate_document_sha256"), base_revision_id: adoption.base_revision_id }) });
-    return rendererSafe(await safeFetch(`${API_PREFIX}/projects/${projectId}/timeline`));
+    return timelineStateForRenderer(await safeFetch(`${API_PREFIX}/projects/${projectId}/timeline`));
   });
 }

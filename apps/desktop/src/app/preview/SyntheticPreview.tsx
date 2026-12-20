@@ -88,6 +88,8 @@ export interface SyntheticPreviewProps {
    *  变化 = 「把预览源切到代理」的请求：播放中只挂起，等到暂停（自然切换点）
    *  才提交并重建会话一次——解析只在会话装配时跑一次，不重建就换不了源。 */
   proxyEpoch?: number;
+  /** PiP 临时停播不构成切源点。 */
+  gestureActive?: boolean;
   /** 按需代理（方案 A 改造）：预览**跑起来之后**每秒上报一次实测解码预算判定
    *  ——按 p95 回答「哪个素材解不动」，由 App 决定为谁登记代理作业。触发点
    *  从「导入瞬间」挪到这里，所以早已导入的素材同样生效。
@@ -210,11 +212,11 @@ export function SyntheticPreview(props: SyntheticPreviewProps): React.ReactEleme
   useEffect(() => {
     const requested = proxyEpoch ?? 0;
     if (requested === proxyAppliedEpoch.current) return;
-    if (playing) return;
+    if (playing || props.gestureActive) return;
     proxyAppliedEpoch.current = requested;
     proxyForceRebuild.current = true;
     setProxyCommitEpoch(epoch => epoch + 1);
-  }, [proxyEpoch, playing]);
+  }, [proxyEpoch, playing, props.gestureActive]);
 
   // IR 加载 + 会话创建（revision 变更时重建；手势提交的变更被吸收、会话保活）。
   useEffect(() => {
@@ -224,6 +226,20 @@ export function SyntheticPreview(props: SyntheticPreviewProps): React.ReactEleme
     let creating: PreviewSession | null = null;
     let ready = false;
     let stopContextLossWatch: (() => void) | null = null;
+    // 暂停时 seek 返回的是向下取整的帧时间。用户的微秒落点已写入 store，
+    // 不能用解码回执回写，否则连续键盘步进会累积舍入误差，旧帧还会覆盖新跳转。
+    const sessionTimeReporter = (session: PreviewSession) => (us: number) => {
+      if (playheadStore && !session.isPlaying) return;
+      lastReportedUs.current = us;
+      playheadStore?.set(us);
+      // 播放头逐帧跟随，React 只需 10 Hz。
+      const now = performance.now();
+      if (now - lastReportWall.current >= 100 || !session.isPlaying) {
+        lastReportWall.current = now;
+        playbackCallbacksRef.current.onTimeUs(us);
+      }
+    };
+
     const watchContextLoss = (session: PreviewSession): void => {
       stopContextLossWatch?.();
       const subscribe = (session as unknown as { subscribeContextLost?: (listener: () => void) => () => void }).subscribeContextLost;
@@ -389,15 +405,7 @@ export function SyntheticPreview(props: SyntheticPreviewProps): React.ReactEleme
           if (stale()) { session.dispose(); frameSource.dispose?.(); return; }
           frameSourceRef.current = frameSource; // C20c-1：外部帧源所有权移交组件
           frameManifestRef.current = manifest; // 与帧源同轮采纳（seed 配对一致）
-          session.onTimeUs = (us: number) => {
-            lastReportedUs.current = us;
-            playheadStore?.set(us);
-            const now = performance.now();
-            if (now - lastReportWall.current >= 100 || !session.isPlaying) {
-              lastReportWall.current = now;
-              playbackCallbacksRef.current.onTimeUs(us);
-            }
-          };
+          session.onTimeUs = sessionTimeReporter(session);
           session.onEnded = () => {
             playbackCallbacksRef.current.onTimeUs(lastReportedUs.current);
             playbackCallbacksRef.current.onEnded?.();
@@ -451,18 +459,7 @@ export function SyntheticPreview(props: SyntheticPreviewProps): React.ReactEleme
         creating = session;
         watchContextLoss(session);
         if (stale()) { session.dispose(); return; }
-        session.onTimeUs = (us: number) => {
-          lastReportedUs.current = us;
-          // A06：预览会话每帧直写播放头 store——时间线覆盖层按帧率跟随；
-          // App React 状态仍 10Hz 节流上报（App 组件树重渲是主线程大头，
-          // 30-60Hz 上报会挤压合成管线——实测丢帧 292 + 音频卡顿）。
-          playheadStore?.set(us);
-          const now = performance.now();
-          if (now - lastReportWall.current >= 100 || !session.isPlaying) {
-            lastReportWall.current = now;
-            playbackCallbacksRef.current.onTimeUs(us);
-          }
-        };
+        session.onTimeUs = sessionTimeReporter(session);
         session.onEnded = () => {
           playbackCallbacksRef.current.onTimeUs(lastReportedUs.current); // 结束时冲齐最终播放头
           playbackCallbacksRef.current.onEnded?.();

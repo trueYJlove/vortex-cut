@@ -218,21 +218,8 @@ describe("主题令牌覆盖率", () => {
     expect(missing, `这些令牌只有深色值，浅色主题下会漏用深色：\n${missing.join("\n")}`).toEqual([]);
   });
 
-  it("P220：--vc-accent 仅作为 --dlg-primary 的单源别名，不得出现颜色字面量或重复定义", () => {
-    const declarations: Array<{ selector: string; value: string; line: number }> = [];
-    for (const rule of all) {
-      for (const m of rule.body.matchAll(/(?:^|;)\s*--vc-accent\s*:\s*([^;]+)/g)) {
-        declarations.push({
-          selector: rule.selector,
-          value: m[1].replace(/\s+/g, ""),
-          line: rule.line,
-        });
-      }
-    }
-    expect(declarations, "应恰好只在 :root 保留一处 --vc-accent 别名定义").toHaveLength(1);
-    expect(declarations[0].selector).toBe(":root");
-    expect(declarations[0].value).toBe("var(--dlg-primary)");
-
+  it("强调色直接使用 --dlg-primary，禁止恢复旧别名或引用", () => {
+    expect(css).not.toMatch(/--vc-accent(?![\w-])/);
     const hasDlgPrimary = (selector: string) =>
       all.some(
         (rule) =>

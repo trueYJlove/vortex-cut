@@ -159,6 +159,7 @@ function makeContext(overrides: Partial<CommandRuntimeContext> = {}): CommandRun
     refreshProjects: vi.fn().mockResolvedValue(undefined),
     resetLayout: vi.fn(),
     openShortcuts: vi.fn(),
+    openTimelineLoudness: vi.fn(),
     openRevisionCompare: vi.fn().mockResolvedValue(undefined),
     openShotRequirements: vi.fn(),
     openGeneration: vi.fn(),
@@ -195,6 +196,23 @@ describe("Editor Command Layer", () => {
       deleteTimelineDraft: vi.fn().mockResolvedValue(undefined),
       applyTimelinePatchProposal: vi.fn().mockResolvedValue(makeTimelineState()),
     };
+  });
+
+  it("全片统一响度只打开规划面板，需要当前项目的正式时间线", async () => {
+    const ctx = makeContext({ selectedClips: [] });
+    const dispatcher = createEditorCommandDispatcher(() => ctx);
+    expect(await dispatcher.dispatch("tools.loudness")).toEqual({
+      ok: true, command: "tools.loudness", data: { triggered: true },
+    });
+    expect(ctx.openTimelineLoudness).toHaveBeenCalledOnce();
+    expect(window.desktop.patchTimeline).not.toHaveBeenCalled();
+    ctx.working = { ...ctx.working! };
+    expect(dispatcher.disabledReason("tools.loudness")).toContain("草稿");
+    ctx.timeline = undefined;
+    expect((await dispatcher.dispatch("tools.loudness")).ok).toBe(false);
+    expect(ctx.openTimelineLoudness).toHaveBeenCalledOnce();
+    const empty = makeContext({ timeline: makeTimelineState({ clips: [] }) });
+    expect(createEditorCommandDispatcher(() => empty).disabledReason("tools.loudness")).toContain("片段");
   });
 
   it("exposes unique IDs, valid JSON schemas, and MCP tool descriptors", () => {

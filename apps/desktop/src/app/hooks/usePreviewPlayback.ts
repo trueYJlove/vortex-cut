@@ -10,6 +10,7 @@ import type {
 } from "@aivideo/contracts";
 import type { ExportRecordPresentation } from "../../../electron/preload/index.js";
 import type { AssetDecodeBudget } from "../preview/preview-session.js";
+import { audioFadeEnvelope, resolveAudioFade } from "../preview/audio-fade.js";
 import { clampMediaRate, mediaRateIsPlayable } from "../preview/media-rate.js";
 import { PreviewSourceResolver } from "../preview/source-resolver.js";
 import { createScrubTellGate } from "../preview/viewer-zoom.js";
@@ -59,13 +60,7 @@ export function usePreviewPlayback({
 }: UsePreviewPlaybackParams) {
   // 素材箱双击预览：仅播放素材，不加入时间线。任何时间线交互都会退出该模式。
   const [libraryPreviewId, setLibraryPreviewId] = useState<string | null>(null);
-  /** 代理就绪 → 清该素材的预览源解析缓存（方案 A：下次解析走代理，不重建
-   *  当前预览会话，因此不能走 state 触发重渲染）。 */
-  const invalidateProxySourceRef = useRef<(assetId: string) => void>(() => undefined);
-  /** **已请求过代理的素材集合**（本会话唯一台账）。 */
-  const proxyJobAssetIdsRef = useRef<Set<string>>(new Set());
-  /** 代理作业已到终态的素材（成功 = 已就绪，失败 = 不重试）。 */
-  const proxyJobSettledAssetIdsRef = useRef<Set<string>>(new Set());
+  const projectId = project?.project_id;
   /** 请求一个素材的代理（项目就绪前没有端点可调，故经 ref 由渲染期注入）。 */
   const requestProxyJobRef = useRef<(assetId: string) => void>(() => undefined);
   const requestProxyJob = useCallback((assetId: string) => {
@@ -83,10 +78,25 @@ export function usePreviewPlayback({
     }).catch(() => undefined);
     return () => { active = false; };
   }, []);
-  /** A2：代理就绪计数（单调）。递增 = 请求预览把源切到代理；只在暂停时消费。 */
+  const proxyProfile = playbackSettings.quality === "auto"
+    ? undefined : `preview-${playbackSettings.quality}-v1` as const;
+  const proxyJobs = useMemo(() => ({
+    requested: new Set<string>(),
+    settled: new Set<string>(),
+    processed: new Set<string>(),
+  }), [projectId, proxyProfile]);
+  const previewSourceResolver = useMemo(
+    () => projectId ? new PreviewSourceResolver({
+      getPreviewSource: input => window.desktop.getPreviewSource({
+        ...input, project_id: projectId, ...(proxyProfile ? { profile_id: proxyProfile } : {}),
+      }),
+      previewSourceMediaUrl: input => window.desktop.previewSourceMediaUrl({ ...input, project_id: projectId }),
+    }, projectId) : null,
+    [projectId, proxyProfile],
+  );
+  // 只报告就绪；由 SyntheticPreview 在播放与手势都停止时合并重建。
   const [proxyReadyEpoch, setProxyReadyEpoch] = useState(0);
-  /** A2：播放中挂起的代理切换（就绪了但还没到自然切换点）。 */
-  const proxySwitchPendingRef = useRef(false);
+  const [gestureActive, setGestureActive] = useState(false);
 
   const [playing, setPlaying] = useState(false);
   const [playhead, setPlayhead] = useState(0);
@@ -158,52 +168,58 @@ export function usePreviewPlayback({
     noTicketFinalRetryRef.current = false;
   }, []);
 
-  // 代理就绪检测
+  // 切换项目后忽略旧请求的异步返回，避免重建新项目的会话。
+  const currentProxyJobs = useRef(proxyJobs);
+  useEffect(() => {
+    currentProxyJobs.current = proxyJobs;
+    setGestureActive(false);
+  }, [proxyJobs]);
+
+  const settleProxy = useCallback((assetId: string, ready: boolean) => {
+    if (proxyJobs !== currentProxyJobs.current) return;
+    proxyJobs.requested.delete(assetId);
+    proxyJobs.settled.add(assetId);
+    if (!ready) return;
+    previewSourceResolver?.invalidate(assetId);
+    setProxyReadyEpoch(epoch => epoch + 1);
+  }, [proxyJobs, previewSourceResolver]);
+
   useEffect(() => {
     for (const job of jobs) {
       const assetId = job.asset_id;
-      if (job.kind !== "proxy" || !assetId || !proxyJobAssetIdsRef.current.has(assetId)) continue;
-      if (job.status !== "succeeded" && job.status !== "failed") continue;
-      proxyJobAssetIdsRef.current.delete(assetId);
-      proxyJobSettledAssetIdsRef.current.add(assetId);
-      if (job.status === "succeeded") {
-        invalidateProxySourceRef.current(assetId);
-        proxySwitchPendingRef.current = true;
-        if (!playing) {
-          proxySwitchPendingRef.current = false;
-          setProxyReadyEpoch(epoch => epoch + 1);
-        }
+      if (job.kind !== "proxy" || !assetId || job.project_id !== projectId) continue;
+      // 全源代理带 cache_key；旧的短样片 proxy 不得触发预览切源。
+      if (!job.input.cache_key) continue;
+      if (proxyProfile && job.input.profile_id !== proxyProfile) continue;
+      if (proxyJobs.processed.has(job.job_id)) continue;
+      if (["queued", "running", "cancelling"].includes(job.status)) {
+        proxyJobs.requested.add(assetId);
+        continue;
       }
+      proxyJobs.processed.add(job.job_id);
+      settleProxy(assetId, job.status === "succeeded");
     }
-  }, [jobs, playing]);
-
-  // A2：自然切换点提交——播放中挂起的代理切换，在暂停那一刻读成一次重建信号。
-  useEffect(() => {
-    if (playing || !proxySwitchPendingRef.current) return;
-    proxySwitchPendingRef.current = false;
-    setProxyReadyEpoch(epoch => epoch + 1);
-  }, [playing]);
+  }, [jobs, projectId, proxyJobs, proxyProfile, settleProxy]);
 
   // 代理登记的唯一入口（导入即转 + 实测解不动共用）：去重、不阻塞、失败静默。
   requestProxyJobRef.current = (assetId: string) => {
     if (!project) return;
     if (!playbackSettings.auto) return;
-    if (proxyJobAssetIdsRef.current.has(assetId)) return;
-    proxyJobAssetIdsRef.current.add(assetId);
-    const profile = playbackSettings.quality === "auto"
-      ? undefined
-      : (`preview-${playbackSettings.quality}-v1` as "preview-540-v1" | "preview-720-v1" | "preview-1080-v1");
+    if (proxyJobs.requested.has(assetId) || proxyJobs.settled.has(assetId)) return;
+    proxyJobs.requested.add(assetId);
     void window.desktop.createPreviewSourceJob({
       project_id: project.project_id,
       asset_id: assetId,
-      ...(profile ? { profile_id: profile } : {}),
-    }).catch(() => undefined);
+      ...(proxyProfile ? { profile_id: proxyProfile } : {}),
+    }).then(result => {
+      if (result.status === "ready") settleProxy(assetId, true);
+      else if (!result.status || result.status === "failed") settleProxy(assetId, false);
+    }).catch(() => settleProxy(assetId, false));
   };
 
   const onDecodeBudget = useCallback((verdicts: AssetDecodeBudget[]) => {
     for (const verdict of verdicts) {
       if (!verdict.over_budget) continue;
-      if (proxyJobSettledAssetIdsRef.current.has(verdict.asset_id)) continue;
       requestProxyJobRef.current(verdict.asset_id);
     }
   }, []);
@@ -222,8 +238,8 @@ export function usePreviewPlayback({
   }, [visualTracksAtPlayhead, sortedClips, playhead]);
   const a1Clips = useMemo(() => sortedClips.filter(c => c.track_id === "A1"), [sortedClips]);
   const audioClipAtPlayhead = a1Clips.length > 0 ? a1Clips.find(c => playhead >= c.timeline_start_us && playhead < c.timeline_end_us) : undefined;
-  const previewSpeedMilli = clipAtPlayhead?.speed_milli ?? (libraryPreviewId ? undefined : 1000);
-  const previewReverse = Boolean(clipAtPlayhead?.reverse_playback);
+  const previewSpeedMilli = libraryPreviewId ? undefined : clipAtPlayhead?.speed_milli ?? 1000;
+  const previewReverse = !libraryPreviewId && Boolean(clipAtPlayhead?.reverse_playback);
   const interactiveMediaRate = previewReverse ? 1 : ((previewSpeedMilli ?? 1000) / 1000) * uiRate;
   const interactiveMediaRatePlayable = mediaRateIsPlayable(interactiveMediaRate);
   const previewAsset = (libraryPreviewId ? assets.find(item => item.asset.asset_id === libraryPreviewId) : undefined)
@@ -237,14 +253,51 @@ export function usePreviewPlayback({
     : undefined;
   const audioAsset = audioClipAtPlayhead ? assets.find(item => item.asset.asset_id === audioClipAtPlayhead.asset_id) : undefined;
 
+  // 素材箱播放原声，权威预览已混音。交互预览按各轨自己的段内时间计算包络。
   useEffect(() => {
+    volumeRef.current = volume;
+    const master = Math.max(0, Math.min(1, volume / 100));
+    const interactive = previewMode === "interactive" && !libraryPreviewId;
+    const attach = (media: HTMLMediaElement | null, clip?: TimelineClip) => {
+      if (!media) return;
+      if (!interactive || !clip) {
+        media.volume = master;
+        return;
+      }
+      const durationUs = clip.timeline_end_us - clip.timeline_start_us;
+      const span = resolveAudioFade(clip.audio.fade_in_us ?? 0, clip.audio.fade_out_us ?? 0, durationUs);
+      const apply = (positionUs: number) => {
+        const level = master * audioFadeEnvelope(span, durationUs, positionUs);
+        if (level !== media.volume) media.volume = level;
+      };
+      apply(playhead - clip.timeline_start_us);
+      if (!playing || gestureActive || (!span.fadeInUs && !span.fadeOutUs)) return;
+
+      // 交互播放头每 100ms 同步一次。两次同步间使用媒体时钟，避免短淡入变成音量跳变。
+      const sourceStartUs = clip.source_start_us ?? 0;
+      const speed = (clip.speed_milli ?? 1000) / 1000;
+      const tick = () => {
+        if (!media.paused && !media.seeking) apply((media.currentTime * 1_000_000 - sourceStartUs) / speed);
+        frame = requestAnimationFrame(tick);
+      };
+      let frame = requestAnimationFrame(tick);
+      return () => cancelAnimationFrame(frame);
+    };
+    const stopVideo = attach(videoRef.current, clipAtPlayhead);
+    const stopAudio = attach(audioRef.current, audioClipAtPlayhead);
+    return () => { stopVideo?.(); stopAudio?.(); };
+  }, [volume, playing, gestureActive, previewMode, libraryPreviewId, playhead, clipAtPlayhead, audioClipAtPlayhead, previewAsset?.media_url, audioAsset?.media_url]);
+
+  useEffect(() => {
+    if (gestureActive) return;
     const media = videoRef.current;
     if (media) {
       if (pendingSeekRef.current !== null) { media.currentTime = pendingSeekRef.current; pendingSeekRef.current = null; }
       media.playbackRate = clampMediaRate(interactiveMediaRate);
       if (!libraryPreviewId && clipAtPlayhead) {
         const sourceStart = (clipAtPlayhead.source_start_us ?? 0) / 1_000_000;
-        const speed = interactiveMediaRate;
+        // 播放头已乘预览倍速，源位置只换算片段速度。
+        const speed = (clipAtPlayhead.speed_milli ?? 1000) / 1000;
         const expected = sourceStart + ((playhead - clipAtPlayhead.timeline_start_us) / 1_000_000) * speed;
         const threshold = interactiveMediaRatePlayable ? 0.18 : 1 / 30;
         if (media.readyState >= 1 && Math.abs(media.currentTime - expected) > threshold) media.currentTime = Math.max(0, expected);
@@ -259,26 +312,24 @@ export function usePreviewPlayback({
     }
     const audio = audioRef.current;
     if (audio) {
-      if (audioClipAtPlayhead && isClipAudible(audioClipAtPlayhead)) {
+      if (!libraryPreviewId && audioClipAtPlayhead && isClipAudible(audioClipAtPlayhead)) {
         const sourceStart = (audioClipAtPlayhead.source_start_us ?? 0) / 1_000_000;
         const elapsed = (playhead - audioClipAtPlayhead.timeline_start_us) / 1_000_000;
-        audio.currentTime = sourceStart + elapsed * ((audioClipAtPlayhead.speed_milli ?? 1000) / 1000);
-        const speed = ((audioClipAtPlayhead.speed_milli ?? 1000) / 1000) * uiRate;
+        const clipSpeed = (audioClipAtPlayhead.speed_milli ?? 1000) / 1000;
+        const expected = sourceStart + elapsed * clipSpeed;
+        // A1 自身时钟连续推进。同步时反复 seek 会截断短淡变，暂停和跳转仍精确定位。
+        const frameSeconds = (working?.canvas.fps_den ?? 1) / (working?.canvas.fps_num ?? 30);
+        if (!playing || audio.paused || Math.abs(audio.currentTime - expected) > frameSeconds * clipSpeed) {
+          audio.currentTime = expected;
+        }
+        const speed = clipSpeed * uiRate;
         audio.playbackRate = clampMediaRate(speed);
         if (playing && mediaRateIsPlayable(speed)) void audio.play().catch(() => {}); else audio.pause();
       } else {
         audio.pause();
       }
     }
-  }, [playing, previewMode, previewAsset?.media_url, audioAsset?.media_url, playhead, previewSpeedMilli, previewReverse, audioClipAtPlayhead, isClipAudible, uiRate]);
-
-  // 音量：应用到当前播放的媒体元素（0-100 → 0-1）；同时同步给 VU 模拟电平使用。
-  useEffect(() => {
-    volumeRef.current = volume;
-    const vol = Math.max(0, Math.min(1, volume / 100));
-    if (videoRef.current) videoRef.current.volume = vol;
-    if (audioRef.current) audioRef.current.volume = vol;
-  }, [volume, previewAsset?.media_url, audioAsset?.media_url]);
+  }, [playing, gestureActive, libraryPreviewId, previewMode, previewAsset?.media_url, audioAsset?.media_url, playhead, previewSpeedMilli, previewReverse, audioClipAtPlayhead, isClipAudible, uiRate, working?.canvas.fps_den, working?.canvas.fps_num]);
 
   // 音量动画（电平表）：挂接预览视频或合成会话的实时输出电平。
   const meterTimeL = useRef<Float32Array | null>(null);
@@ -516,7 +567,7 @@ export function usePreviewPlayback({
 
   // 时间线驱动播放（interactive 100ms 时钟）
   useEffect(() => {
-    if (!playing || previewMode !== "interactive" || libraryPreviewId) return;
+    if (!playing || gestureActive || previewMode !== "interactive" || libraryPreviewId) return;
     const timer = window.setInterval(() => {
       const ph = playheadStore.get();
       const next = ph + Math.round(100_000 * uiRate);
@@ -530,7 +581,7 @@ export function usePreviewPlayback({
       dispatchPlayhead("playback", next, true);
     }, 100);
     return () => window.clearInterval(timer);
-  }, [playing, previewMode, libraryPreviewId, timelineEndUs, playheadStore, dispatchPlayhead, uiRate, loopPlayback, playbackRange]);
+  }, [playing, gestureActive, previewMode, libraryPreviewId, timelineEndUs, playheadStore, dispatchPlayhead, uiRate, loopPlayback, playbackRange]);
 
   const handleVideoEnded = () => {
     if (libraryPreviewId) setPlaying(false);
@@ -570,15 +621,6 @@ export function usePreviewPlayback({
     timeline.current_revision.project_id === project.project_id &&
     working.project_id === project.project_id,
   );
-  const previewSourceResolver = useMemo(
-    () => project ? new PreviewSourceResolver({
-      getPreviewSource: input => window.desktop.getPreviewSource({ ...input, project_id: project.project_id }),
-      previewSourceMediaUrl: input => window.desktop.previewSourceMediaUrl({ ...input, project_id: project.project_id }),
-    }, project.project_id) : null,
-    [project],
-  );
-  invalidateProxySourceRef.current = assetId => previewSourceResolver?.invalidate(assetId);
-
   const waveformCache = useMemo(
     () => project ? new WaveformCache({
       getWaveform: input => window.desktop.getWaveform({ ...input, project_id: project.project_id }),
@@ -644,15 +686,15 @@ export function usePreviewPlayback({
   }, [previewMode, syntheticNotice, syntheticTicketsReady, project?.project_id, syntheticMediaUrls]);
 
   // 画中画手势期间暂停预览播放
-  const gestureHoldRef = useRef(false);
   const pausePreviewPlayback = () => {
-    gestureHoldRef.current = true;
+    setGestureActive(true);
+    audioRef.current?.pause();
     const video = videoRef.current;
     if (video && !video.paused) { video.pause(); return true; }
     return false;
   };
   const resumePreviewPlayback = (wasPlaying: boolean) => {
-    gestureHoldRef.current = false;
+    setGestureActive(false);
     if (wasPlaying) void videoRef.current?.play().catch(() => {});
   };
 
@@ -686,7 +728,7 @@ export function usePreviewPlayback({
     if (pgFillRef.current) pgFillRef.current.style.width = `${pct}%`;
     progressRef.current?.setAttribute("aria-valuenow", String(clamped));
   };
-  playingRef.current = playing && !gestureHoldRef.current;
+  playingRef.current = playing && !gestureActive;
 
   /** 进度条拖动中：走分层节流（画面 15ms / 状态 100ms / 线条每帧）。 */
   const scrubFromProgress = (clientX: number) => {
@@ -750,7 +792,7 @@ export function usePreviewPlayback({
     timelineAssetMedia, ensureFilmstripForAsset,
     syntheticMediaUrls, projectStateReady, previewSourceResolver,
     waveformCache, syntheticAudioByClip, syntheticPipClips,
-    gestureHoldRef, pausePreviewPlayback, resumePreviewPlayback,
+    gestureActive, pausePreviewPlayback, resumePreviewPlayback,
     previewFromLibrary, exitLibraryPreview,
     scrubFromProgress, seekFromProgressRatio, seekFromProgress, seekVolumeFrom,
   };

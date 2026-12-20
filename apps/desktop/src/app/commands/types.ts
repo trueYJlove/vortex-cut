@@ -208,6 +208,7 @@ export interface CommandRuntimeContext {
   refreshProjects: () => Promise<void>;
   resetLayout: () => void;
   openShortcuts: () => void;
+  openTimelineLoudness: () => void;
   openRevisionCompare: () => Promise<void>;
   openShotRequirements: () => void;
   openGeneration: () => void;

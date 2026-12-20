@@ -139,5 +139,13 @@
   - 平台已知边界：Chromium/D3D11 在 `p010OverlaySupport: "SOFTWARE"` 硬件上对 10-bit HEVC 原片仍受驱动限制（P216 精确探测 + 确定性 FFmpeg 锁定兜底不挂死），由后台自动生成的 8-bit H.264 SDR 代理承担流畅实时预览。
 - **代理转码硬件失败自动回退与自然切换（`preview_source.py` / `SyntheticPreview.tsx`）**：
   - `PreviewSourceService.run_proxy_job()` 在 `encoder_requested == "auto"` 下若硬件编码器（`h264_nvenc` / `h264_qsv` / `h264_amf`）在全源转码中途抛出非取消 `FFMPEG_FAILED`（如 QSV 对 4K 10-bit 帧报 `device failed (-17)`），自动调用 `invalidate_smoke(encoder)`、清理残留后回退至软件编码器（`libopenh264` / `libx264`）以 `proxy:{encoder}:fallback` 重试完成代理构建。
+  - 代理按项目和质量档位隔离。跨会话作业按完整源缓存键关联素材，重复成功通知只消费一次。播放和画中画手势期间挂起切换，手势临时暂停不触发重建。
   - 代理就绪后通过 `proxyReadyEpoch` 在暂停/自然切换点触发整会话重建，新会话对代理输入传入 `codec = "auto"` 并走 WebCodecs 流畅播放。
 - **BMFF `edts/elst` 偏移保守支持（`bmff-demux.ts`）**：对单 entry 且 `media_time > 0` 的 `elst` 按本 trak `timescale` 换算后自各样本 `dts` 减去 `media_time`（`ctsOffset` 保持相对偏移），确保首帧 PTS 归零而不触发全帧 `no sample`；多 entry 与 empty edit（`media_time <= 0` / `-1`）保守保持原行为。
+
+### 4.6 播放头、交互音频与长时间线
+
+- 暂停跳转保留用户指定的整数微秒位置。解码帧向下取整后的时间不得覆盖该位置。播放时由帧时钟逐帧更新播放头，键盘按时间线末端的 1/300 步进，包含片头空白。
+- 跳转回归按时间线实际终点取六档。落点容差为一个显示帧加逐步取整误差，10 秒内需推进超过 0.5 秒。诊断构建通过 Worker 结构化消息采集解码输出与停摆计数，禁止对每帧重复写控制台。
+- 交互预览的 V1、A1 媒体元素分别按自身源起点、片段速度和片段局部时间应用淡入淡出包络。跳转时立即重算。素材库试听和权威预览只应用播放器总音量，避免对已混合音频重复处理。
+- 长时间线应分别验证跨窗取帧延迟和 IR 帧数上限。约 8 分钟以上的工程存在间歇冻结风险，时长仅为观测范围。27,000 帧在 30 fps 下对应 15 分钟，不能据此推断 30 分钟连续播放表现。复测条件见 [开放项](../BACKLOG.md#p200)。

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -37,32 +38,23 @@ const realUserAsset = process.env.AIVS_E2E_USER_EOF_ASSET
 // 60s 长夹具；用户真机素材与仓内 EOF 夹具的优先级不变（真机复测口径不变）。
 const longFixture = join(root, "test-assets", "generated", "h264-1080p-60s-g30-nobf.mp4");
 const fallbackFixture = join(root, "test-assets", "generated", "cfr-landscape-av.mp4");
-const fixture = existsSync(realUserAsset) ? realUserAsset
-  : existsSync(userEofFixture) ? userEofFixture
-    : existsSync(longFixture) ? longFixture
-      : fallbackFixture;
+function resolveFixture(dir: string): string {
+  for (const file of [realUserAsset, userEofFixture, longFixture]) {
+    if (existsSync(file)) return file;
+  }
+  // CI 只有短夹具时无损循环到 60 秒，保留末档跳转之后的观测窗口。
+  const extended = join(dir, "seek-play-60s.mp4");
+  execFileSync(join(resources, "ffmpeg", "win-x64", "ffmpeg.exe"), [
+    "-v", "error", "-stream_loop", "-1", "-i", fallbackFixture, "-t", "60", "-c", "copy", extended,
+  ], { timeout: 30_000 });
+  return extended;
+}
 
-/**
- * **L8 已核销（2026-10-10，复现消失模式）**：`test.fixme` 摘除后同构建
- * **12 轮连跑全部通过**（六档跳转每轮全部推进；`stall_retry` 12 轮全 0、
- * 单帧 EOF 重排兜底 0~2 次/轮且播放继续、无 45s 看门狗形态）。历史失败形态
- * （2026-09-30 W5 记录：3 连跑 1 次在 0.15 档停住、时间码 10s 只走 1 帧）
- * 不再复现——归因于 P71（初始喂包终点恒有界，根修「末段 GOP 无界喂到文件尾
- * 把 dq 顶进停摆」）+ P72（剪辑点链预热）+ W5~W7 五层防御（全局持有帧预算
- * /按 codec 分档/背压收缩/停摆自恢复/behindCursor 关键帧重解）的累积收口。
- * 残余单帧兜底（`eof_reorder_stuck` ≤4 断言）是设计内的有界行为：每次仅
- * 丢 1 帧、解码器自恢复、播放继续。核销注见实施记录 §4 L8 行。
- *
- * 保留断言不动：本 spec 仍是「跳转后点播放卡死」的唯一回归锁（六档推进 +
- * 无「无匹配输出」看门狗形态 + 单帧兜底有界），拦住任何回到系统性挂死的回归。
- */
-// Known L8 seek-storm revert (ratios 0.15/0.28/0.42/0.55 pass with dropped=0, ratio=0.68 reverts 42033333 -> 36433333);
-// tracked in docs/BACKLOG.md#p194 and accepted as test.fixme for 0.1.0 per docs/plans/P237_RELEASE_0_1_0_AND_ROADMAP_PLAN.md §5.
-test.fixme("P33 seek→play：跳转后点播放必须正常推进", async () => {
+test("P33 seek→play：跳转后点播放必须正常推进", async () => {
   test.setTimeout(300_000);
-  if (!existsSync(fixture)) throw new Error("测试夹具不存在");
-  const dir = join(root, "test-results", `p33-seek-play-${process.pid}-${Date.now()}`);
+  const dir = join(root, ".tmp", `p33-seek-play-${process.pid}-${Date.now()}`);
   await mkdir(join(dir, "user-data"), { recursive: true });
+  const fixture = resolveFixture(dir);
   const env = {
     ...process.env,
     AIVS_RESOURCES_PATH: resources,
@@ -97,7 +89,7 @@ test.fixme("P33 seek→play：跳转后点播放必须正常推进", async () =>
     const assetRow = page.locator(".asset-row").filter({ hasText: assetName });
     await expect(assetRow).toBeVisible({ timeout: 60_000 });
 
-    const assetId = await expect.poll(async () => {
+    await expect.poll(async () => {
       const id = await page.evaluate(async name => {
         const projects = await window.desktop.listProjects({ limit: 100 });
         const project = projects.items.find(item => item.name === "P33 Seek Play");
@@ -208,7 +200,8 @@ test.fixme("P33 seek→play：跳转后点播放必须正常推进", async () =>
       if (!project) throw new Error("project missing");
       const state = await window.desktop.getTimeline(project.project_id);
       const document = state.draft?.document ?? state.current_revision.document;
-      return document.clips.reduce((sum, clip) => sum + (clip.timeline_end_us - clip.timeline_start_us), 0);
+      // 拖放可能在片头留下空白，播放头范围以最晚结束时间为准。
+      return document.clips.reduce((end, clip) => Math.max(end, clip.timeline_end_us), 0);
     });
     const totalUs = await readTotal();
     expect(totalUs).toBeGreaterThan(1_000_000);
@@ -216,23 +209,20 @@ test.fixme("P33 seek→play：跳转后点播放必须正常推进", async () =>
     // 跳转位置（相对总时长）：覆盖跨 GOP 连续过界、同 GOP 回跳、远景 seek
     const ratios = [0.15, 0.28, 0.42, 0.55, 0.68, 0.82];
     for (const ratio of ratios) {
-      const targetUs = Math.floor(totalUs * ratio);
-      // 通过进度条跳转（真实用户操作：点击进度条对应位置）
-      await page.evaluate(async us => {
-        const projects = await window.desktop.listProjects({ limit: 100 });
-        const project = projects.items.find(item => item.name === "P33 Seek Play");
-        // 通过键盘 Home + ArrowRight 步进到目标（最稳定的用户级跳转）
-        void project; void us;
-      }, targetUs);
       // 用进度条 slider 的键盘接口（Home → 右键步进到目标比例）
       const slider = page.locator('[role="slider"][aria-label="时间线播放头"]');
+      await expect(playBtn).toBeVisible();
       await slider.focus();
       await page.keyboard.press("Home");
+      await expect(slider).toHaveAttribute("aria-valuenow", "0");
       // 反复 ArrowRight 步进（每次 1/300 总时长 ≈ 0.33%）
       const steps = Math.round(ratio * 300);
       for (let i = 0; i < steps; i++) await page.keyboard.press("ArrowRight");
       await page.waitForTimeout(400); // 等 seek 落定
       const seekTc = parseTcUs(await readTc());
+      expect(seekTc).not.toBeNull();
+      // 允许一个显示帧和每次键盘步进的微秒舍入。
+      expect(Math.abs(seekTc! - totalUs * ratio)).toBeLessThanOrEqual(Math.ceil(1_000_000 / 30) + steps);
       console.log(`[p33sp] seek to ratio=${ratio} tc=${await readTc()}`);
 
       // 点播放
@@ -269,13 +259,15 @@ test.fixme("P33 seek→play：跳转后点播放必须正常推进", async () =>
     // 不用放松 UI 文案断言来掩盖回归。
     const metricsText = await syntheticReady.innerText();
     const diag = await readDiag();
+    expect(diag.metrics).not.toBeNull();
+    expect(diag.counts["output"]).toBeGreaterThan(0);
     const stalls = diag.counts["eof_reorder_stuck"] ?? 0;
     const coldStarts = diag.counts["cold_start"] ?? 0;
     if (metricsText.includes("最近错误")) console.warn(`[p33sp] metrics error note: ${metricsText}`);
     console.log(`[p33sp] decisions: cold_start=${coldStarts} eof_reorder_stuck=${stalls} stall_retry=${diag.counts["stall_retry"] ?? 0} backpressure_shrink=${diag.counts["backpressure_shrink"] ?? 0}`);
     console.log(`[p33sp] all counts: ${JSON.stringify(diag.counts)}`);
     expect(metricsText).not.toContain("无匹配输出"); // 45s 看门狗形态（不得复现）
-    // 六档跳转风暴（每档 45 次连按 = 270 次 seek）下单帧级停摆兜底的实测上界
+    // 六档跳转风暴（每档按总长的 1/300 连续步进）下单帧级停摆兜底的实测上界
     // 为 0~3 次/会话（每次仅丢 1 帧、播放继续，见 L8）。这条断言的作用是**拦住
     // 回到「系统性挂死」的回归**（旧形态：第一档即挂、六档 0/6 推进、丢帧数百），
     // 而不是追求压力场景下的恒零。

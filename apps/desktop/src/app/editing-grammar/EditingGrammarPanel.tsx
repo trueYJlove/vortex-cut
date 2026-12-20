@@ -42,20 +42,22 @@ const PARAM_PRESETS: Record<string, string> = {
  */
 export function EditingGrammarPanel({
   projectId,
+  wholeTimelineLoudness = false,
   baseRevisionId,
   onClose,
   onApplied,
   onNotify
 }: {
   projectId: ProjectId;
+  wholeTimelineLoudness?: boolean;
   baseRevisionId: TimelineRevisionId | null;
   onClose: () => void;
   onApplied: (state: TimelineState) => void;
   onNotify: (message: string) => void;
 }) {
   const [planners, setPlanners] = useState<EditingGrammarTool[]>([]);
-  const [plannerName, setPlannerName] = useState("");
-  const [paramsText, setParamsText] = useState("{}");
+  const [plannerName, setPlannerName] = useState(wholeTimelineLoudness ? "unify_loudness" : "");
+  const [paramsText, setParamsText] = useState(wholeTimelineLoudness ? PARAM_PRESETS.unify_loudness : "{}");
   const [preview, setPreview] = useState<EditingGrammarPrepareResult>();
   const [proposal, setProposal] = useState<EditingGrammarProposal>();
   const [list, setList] = useState<EditingGrammarProposalListItem[]>([]);
@@ -65,6 +67,7 @@ export function EditingGrammarPanel({
   const planner = useMemo(() => planners.find(item => item.name === plannerName), [planners, plannerName]);
 
   useEffect(() => {
+    if (wholeTimelineLoudness) return;
     let active = true;
     void window.desktop.listEditingGrammarPlanners(projectId).then(page => {
       if (!active) return;
@@ -78,7 +81,7 @@ export function EditingGrammarPanel({
       if (active) setList(page.items);
     }).catch(() => undefined);
     return () => { active = false; };
-  }, [projectId]);
+  }, [projectId, wholeTimelineLoudness]);
 
   const parseParams = (): Record<string, unknown> | null => {
     try {
@@ -125,6 +128,7 @@ export function EditingGrammarPanel({
       });
       setProposal(created);
       setPreview(undefined);
+      if (wholeTimelineLoudness) return;
       const page = await window.desktop.listEditingGrammarProposals(projectId);
       setList(page.items);
     } catch (caught) {
@@ -162,7 +166,7 @@ export function EditingGrammarPanel({
 
   const footer = !proposal ? <>
     <button disabled={busy || !plannerName || !baseRevisionId} onClick={() => void runPrepare()}>干跑预览</button>
-    <button disabled={busy || !plannerName || !baseRevisionId} onClick={() => void runPropose()}>生成提案</button>
+    <button disabled={busy || !plannerName || !baseRevisionId || (wholeTimelineLoudness && !preview?.operations.length)} onClick={() => void runPropose()}>生成提案</button>
   </> : <>
     <button onClick={() => { setProposal(undefined); }}>返回</button>
     {!proposal.applied_revision_id && proposal.patch.operations.length > 0 && (
@@ -172,30 +176,35 @@ export function EditingGrammarPanel({
     )}
   </>;
 
-  return <Dialog title="剪辑语法" subtitle="本地确定性规划：零外传。提案不会自动修改正式 Timeline，采纳后才落新 Revision。"
-    closeLabel="关闭剪辑语法" onClose={onClose} className="editing-grammar" footer={footer}>
+  const content = <>
     {error && <p className="ai-status" role="status">{error}</p>}
 
     {!proposal && <>
-      <label>规划器
-        <select aria-label="剪辑语法规划器" value={plannerName} onChange={event => {
-          setPlannerName(event.target.value);
-          setParamsText(PARAM_PRESETS[event.target.value] ?? "{}");
-          setPreview(undefined);
-        }}>
-          {planners.map(item => <option key={item.name} value={item.name}>{item.title}</option>)}
-        </select>
-      </label>
-      {planner && <p className="readonly-note readonly-note--plain">{planner.description}</p>}
-      <label>参数（JSON）
-        <textarea aria-label="规划器参数" rows={8} value={paramsText} onChange={event => setParamsText(event.target.value)} spellCheck={false} />
-      </label>
+      {!wholeTimelineLoudness && <>
+        <label>规划器
+          <select aria-label="剪辑语法规划器" value={plannerName} onChange={event => {
+            setPlannerName(event.target.value);
+            setParamsText(PARAM_PRESETS[event.target.value] ?? "{}");
+            setPreview(undefined);
+          }}>
+            {planners.map(item => <option key={item.name} value={item.name}>{item.title}</option>)}
+          </select>
+        </label>
+        {planner && <p className="readonly-note readonly-note--plain">{planner.description}</p>}
+        <label>参数（JSON）
+          <textarea aria-label="规划器参数" rows={8} value={paramsText} onChange={event => setParamsText(event.target.value)} spellCheck={false} />
+        </label>
+      </>}
       {preview && <section aria-label="干跑结果">
         <h3>干跑结果</h3>
         <p>{preview.summary}</p>
-        <p className="readonly-note readonly-note--plain">操作 {preview.operations_count} 条{preview.noop ? " · 空操作（可提案，不可采纳）" : ""}</p>
+        <p className="readonly-note readonly-note--plain">操作 {preview.operations_count} 条{preview.noop && (wholeTimelineLoudness ? " · 无需调整" : " · 空操作（可提案，不可采纳）")}</p>
         {preview.operations.length > 0 && <ol className="agent-session-steps">
-          {preview.operations.slice(0, 12).map((op, index) => <li key={index}><code>{op.op}</code></li>)}
+          {preview.operations.slice(0, 12).map((op, index) => <li key={index}>
+            {wholeTimelineLoudness && op.op === "set_audio" && typeof op.gain_db === "number"
+              ? <>{op.clip_id} · 增益 {op.gain_db > 0 ? "+" : ""}{op.gain_db} dB</>
+              : <code>{op.op}</code>}
+          </li>)}
         </ol>}
       </section>}
       {list.length > 0 && <fieldset>
@@ -223,5 +232,11 @@ export function EditingGrammarPanel({
         <p className="readonly-note readonly-note--plain">基线已变化：请返回后基于当前版本重新规划。</p>
       )}
     </>}
-  </Dialog>;
+  </>;
+
+  return !wholeTimelineLoudness
+    ? <Dialog title="剪辑语法" subtitle="本地确定性规划：零外传。提案不会自动修改正式 Timeline，采纳后才落新 Revision。"
+        closeLabel="关闭剪辑语法" onClose={onClose} className="editing-grammar" footer={footer}>{content}</Dialog>
+    : <Dialog title="全片统一响度" subtitle="逐片段调整到 −16 LUFS。先预览调整结果，采纳提案后才修改时间线。"
+        closeLabel="关闭全片统一响度" onClose={onClose} className="editing-grammar" footer={footer}>{content}</Dialog>;
 }
