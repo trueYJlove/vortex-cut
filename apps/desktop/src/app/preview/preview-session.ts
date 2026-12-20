@@ -255,6 +255,7 @@ export class PreviewSession {
   /** 会话累计丢帧（诊断/探针用；UI 指标行展示的是本次播放段口径）。 */
   private droppedLifetime = 0;
   private disposed = false;
+  get isDisposed(): boolean { return this.disposed; }
   private seekEpoch = 0;
   private lastSeekWall = 0;
   private lastSeekMs = 0;
@@ -1000,7 +1001,7 @@ export class PreviewSession {
       if (this.disposed) return false;
       const rig = this.rigs.get(input.input_id);
       if (!rig || rig.kind !== "video") continue;
-      const original = this.tickets.get(input.asset_id);
+      const original = this.tickets?.get(input.asset_id);
       if (!original) continue;
       const usage = this.decodeUsageByInput.get(input.input_id);
       if (usage) usage.source_resolve_requests += 1;

@@ -220,11 +220,11 @@ export function SyntheticPreview(props: SyntheticPreviewProps): React.ReactEleme
       setProxyNoticeTick(tick => tick + 1);
       let cancelled = false;
       void existing.refreshProxySources().then(swapped => {
-        if (cancelled || swapped || sessionRefLocal.current !== existing || existing.disposed) return;
+        if (cancelled || swapped || sessionRefLocal.current !== existing || existing.isDisposed) return;
         proxyForceRebuild.current = true;
         setProxyCommitEpoch(epoch => epoch + 1);
       }).catch(() => {
-        if (cancelled || sessionRefLocal.current !== existing || existing.disposed) return;
+        if (cancelled || sessionRefLocal.current !== existing || existing.isDisposed) return;
         proxyForceRebuild.current = true;
         setProxyCommitEpoch(epoch => epoch + 1);
       });
