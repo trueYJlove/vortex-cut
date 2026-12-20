@@ -962,6 +962,7 @@ function handleRegisterInput(message: Extract<WorkerRequest, { type: "registerIn
   releaseInputTextures(message.inputId, message.generation - 1);
   gpu!.inputGenerations.set(message.inputId, message.generation);
   gpu!.geometry.set(message.inputId, { width: message.geometry.width, height: message.geometry.height });
+  if (message.texSwap !== undefined) gpu!.texSwap.set(message.inputId, message.texSwap === true);
   gpu!.ring.set(message.inputId, Array.from({ length: message.ringDepth }, () => makeTex(gpu!.device, message.geometry.width, message.geometry.height)));
   if (message.shadow) shadowOf(message.inputId);
   gpu!.textureBytes += textureBytesOf(message.geometry.width, message.geometry.height, message.ringDepth, message.shadow);

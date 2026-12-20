@@ -346,10 +346,14 @@ export class CompositorWorkerClient {
 
   /** B13：注册/换代表输入（generation 递增；环池按 ringDepth 重建 + 字节
    *  记账）。resolve = worker ack（inputRegistered）。 */
-  registerInput(inputId: string, generation: number, geometry: { width: number; height: number }, ringDepth: number, shadow: boolean): Promise<void> {
+  registerInput(inputId: string, generation: number, geometry: { width: number; height: number }, ringDepth: number, shadow: boolean, texSwap?: boolean): Promise<void> {
     if (this.disposed) return Promise.reject(new Error("compositor worker disposed"));
     const seq = this.nextSeq++;
-    const request: WorkerRequest = { type: "registerInput", inputId, generation, geometry, ringDepth, shadow, seq };
+    const request: WorkerRequest = {
+      type: "registerInput", inputId, generation, geometry, ringDepth, shadow,
+      ...(texSwap !== undefined ? { texSwap } : {}),
+      seq,
+    };
     return new Promise<void>((resolve, reject) => {
       this.pending.set(seq, { resolve: resolve as never, reject });
       try { this.worker.postMessage(request); }

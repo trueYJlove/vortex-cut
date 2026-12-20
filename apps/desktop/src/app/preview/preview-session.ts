@@ -231,10 +231,17 @@ export class PreviewSession {
    *  命中它，曾击穿 C20c 的取窗数契约；显式标志只由真实拖动驱动。 */
   private scrubStorm = false;
 
-  /** 拖动开始：允许方向性窗口预取（Win3）。 */
-  beginScrubStorm(): void { this.scrubStorm = true; this.dragTarget = -1; }
-  /** 拖动结束：停用预取。 */
-  endScrubStorm(): void { this.scrubStorm = false; }
+  /** 拖动开始：允许方向性窗口预取（Win3；幂等，避免连续 pointermove 重置方向基准）。 */
+  beginScrubStorm(): void {
+    if (this.scrubStorm) return;
+    this.scrubStorm = true;
+    this.dragTarget = -1;
+  }
+  /** 拖动结束：停用预取并清零方向基准。 */
+  endScrubStorm(): void {
+    this.scrubStorm = false;
+    this.dragTarget = -1;
+  }
   private taskTimes: number[] = [];
   private decodeTimes: number[] = [];
   /** 按 **input_id** 分开的解码耗时簿记（decodeTimes 保留不动，维持既有指标
@@ -248,6 +255,7 @@ export class PreviewSession {
   /** 会话累计丢帧（诊断/探针用；UI 指标行展示的是本次播放段口径）。 */
   private droppedLifetime = 0;
   private disposed = false;
+  get isDisposed(): boolean { return this.disposed; }
   private seekEpoch = 0;
   private lastSeekWall = 0;
   private lastSeekMs = 0;
@@ -392,6 +400,10 @@ export class PreviewSession {
   private perfRequest = 0;
   private readonly lifetime = new AbortController();
   private decoderFactory: MediaDecoderFactory | null = null;
+  private sourceResolver: PreviewSourceResolver | null = null;
+  private rangeCacheBytes = 128 * 1024 * 1024;
+  private readonly inputGenerations = new Map<string, number>();
+  private proxySwapInFlight: Promise<boolean> | null = null;
   private constructor(ir: Ir, frames?: FrameSource) {
     editorPerf.record("session_open", 0, this.perfId);
     this.ir = ir;
@@ -492,6 +504,8 @@ export class PreviewSession {
     session.container = container;
     session.tickets = tickets;
     session.audioByClip = audioByClip ?? null;
+    session.sourceResolver = sourceResolver ?? null;
+    session.rangeCacheBytes = (resourceTier ? BUDGET_TABLES[resourceTier].rangeCacheMiB : 128) * 1024 * 1024;
     for (const input of ir.inputs) {
       if (inputNeedsAudio(input) && input.has_audio && !tickets.has(input.asset_id)) {
         throw new Error(`no audio ticket for ${input.asset_id}`);
@@ -679,6 +693,7 @@ export class PreviewSession {
           decodeFrames,
         };
       }
+      session.inputGenerations.set(input.input_id, 1);
       session.rigs.set(input.input_id, rig);
     }
     // 片段音频：AudioContext + A02 音频源缓存（同素材 single-flight、并发≤2）。
@@ -954,6 +969,121 @@ export class PreviewSession {
       this.resize(cssW, cssH);
     }
     this.recomposeSoon();
+    return true;
+  }
+
+  /** Phase 3：单 InputRig 代理就地热切换（不重建 WebGL/WebGPU 合成器、
+   *  不中断其它输入与音频）。返回 true 表示已完成热切换或全部视频输入已在代理态；
+   *  返回 false 表示无可用解析器或无可切换输入，由调用方决定是否回退整会话重建。 */
+  refreshProxySources(): Promise<boolean> {
+    if (this.disposed || !this.compositor || !this.sourceResolver || !this.decoderFactory) {
+      return Promise.resolve(false);
+    }
+    if (this.proxySwapInFlight) return this.proxySwapInFlight;
+    const task = this.runRefreshProxySources().finally(() => {
+      if (this.proxySwapInFlight === task) this.proxySwapInFlight = null;
+    });
+    this.proxySwapInFlight = task;
+    return task;
+  }
+
+  private async runRefreshProxySources(): Promise<boolean> {
+    const resolver = this.sourceResolver;
+    const compositor = this.compositor;
+    const factory = this.decoderFactory;
+    if (this.disposed || !resolver || !compositor || !factory) return false;
+    const candidates = this.ir.inputs.filter(
+      input => inputNeedsVideo(input) && !this.proxyDecodedAssets.has(input.asset_id),
+    );
+    if (candidates.length === 0) return true;
+    let swapped = 0;
+    for (const input of candidates) {
+      if (this.disposed) return false;
+      const rig = this.rigs.get(input.input_id);
+      if (!rig || rig.kind !== "video") continue;
+      const original = this.tickets?.get(input.asset_id);
+      if (!original) continue;
+      const usage = this.decodeUsageByInput.get(input.input_id);
+      if (usage) usage.source_resolve_requests += 1;
+      const resolved = await resolver.resolve(input.asset_id, original);
+      if (this.disposed) return false;
+      if (!resolved?.isProxy) continue;
+      const proxyDesc = resolved.description;
+      const refreshTicket = async (): Promise<string> => resolver.renewProxy(input.asset_id, proxyDesc);
+      const decoder = await factory.create({
+        mediaUrl: resolved.url,
+        codec: "auto",
+        width: input.geometry.width,
+        height: input.geometry.height,
+        cacheCapBytes: this.rangeCacheBytes,
+        refreshTicket,
+        decodeFrames: rig.decoderRetry?.decodeFrames,
+      }, this.lifetime.signal);
+      if (this.disposed) {
+        decoder.dispose();
+        return false;
+      }
+      const srcW = proxyDesc.coded_width ?? input.geometry.width ?? 1920;
+      const srcH = proxyDesc.coded_height ?? input.geometry.height ?? 1080;
+      const texSwap = needsTextureAxisSwap(input.geometry, true);
+      const nextGen = this.pool
+        ? this.pool.register({ inputId: input.input_id, width: srcW, height: srcH, shadow: false })
+        : (this.inputGenerations.get(input.input_id) ?? 1) + 1;
+      this.inputGenerations.set(input.input_id, nextGen);
+      try {
+        await compositor.registerInput(
+          input.input_id,
+          nextGen,
+          { width: srcW, height: srcH },
+          this.ringDepth,
+          false,
+          texSwap,
+        );
+      } catch {
+        decoder.dispose();
+        return false;
+      }
+      if (this.disposed) {
+        decoder.dispose();
+        return false;
+      }
+      const oldWorker = rig.worker;
+      rig.worker = decoder;
+      rig.preferFfmpeg = decoder.backend === "ffmpeg";
+      rig.ffmpegLocked = decoder.backend === "ffmpeg";
+      rig.ffmpegSince = decoder.backend === "ffmpeg" ? performance.now() : 0;
+      rig.ring = Array.from({ length: this.ringDepth }, () => null);
+      rig.ringSeq = 0;
+      rig.fed = -1;
+      rig.inFlight.clear();
+      rig.shadowUploaded = -1;
+      rig.shadowInFlight = null;
+      rig.uploadTail = Promise.resolve();
+      rig.chainGeneration += 1;
+      rig.decoderRetry = {
+        ticket: resolved.url,
+        codec: "auto",
+        width: input.geometry.width,
+        height: input.geometry.height,
+        cacheCapBytes: this.rangeCacheBytes,
+        refreshTicket,
+        decodeFrames: rig.decoderRetry?.decodeFrames,
+      };
+      try {
+        (oldWorker as (MediaDecoder & { cancelPending?: () => void }) | null)?.cancelPending?.();
+        oldWorker?.dispose();
+      } catch { /* 旧 worker 已清理 */ }
+      this.proxyDecodedAssets.add(input.asset_id);
+      if (usage) usage.proxy_resolutions += 1;
+      swapped += 1;
+    }
+    if (swapped === 0) return false;
+    if (!this.playing) {
+      this.lastSeekWall = 0;
+      void this.seekToFrame(this.currentFrame).catch(() => undefined);
+    } else {
+      this.recomposeSoon();
+    }
     return true;
   }
 
@@ -2073,10 +2203,12 @@ export class PreviewSession {
     // 隔离复测曾疑其引发 p99 尾刺，后证尾刺在 pristine 代码同样出现（环境固有），
     // 与本预取无关。fire-and-forget 不阻塞 seek 主路径。
     if (this.scrubStorm && this.externalFrames) {
-      const dir = Math.sign(index - this.dragTarget);
-      if (dir !== 0) {
-        const next = Math.max(0, Math.min(index + dir * Math.max(1, this.prefetchSpan) * PREVIEW_IR_V2_MAX_WINDOW_FRAMES, this.frames.frameCount - 1));
-        void this.frames.ensureRange?.(next, next + 1, this.lifetime.signal);
+      if (this.dragTarget >= 0) {
+        const dir = Math.sign(index - this.dragTarget);
+        if (dir !== 0) {
+          const next = Math.max(0, Math.min(index + dir * Math.max(1, this.prefetchSpan) * PREVIEW_IR_V2_MAX_WINDOW_FRAMES, this.frames.frameCount - 1));
+          void this.frames.ensureRange?.(next, next + 1, this.lifetime.signal);
+        }
       }
       this.dragTarget = index;
     }
@@ -2167,8 +2299,9 @@ export class PreviewSession {
   /** 拖拽结束后的全量精修（覆盖 PiP/转场槽位），快速档期间跳过的内容由此补齐。 */
   async refineAfterDrag(): Promise<void> {
     this.dragMode = false;
+    // 清零上次 seek 墙钟：确保松手后立即调用 refineAfterDrag 不会被 <250ms 启发式重新判回 dragMode=true
+    this.lastSeekWall = 0;
     await this.seekToFrame(this.currentFrame);
-    // seekToFrame 内部的 epoch 自增会置 dragMode=false，二次确认状态
     this.dragMode = false;
   }
 
