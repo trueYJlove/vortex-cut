@@ -103,9 +103,12 @@ def summarize_timeline(timeline_state: dict[str, Any]) -> dict[str, Any]:
     doc = timeline_state.get("document")
     if not isinstance(doc, dict):
         doc = timeline_state
-    tracks = doc.get("tracks") if isinstance(doc.get("tracks"), list) else []
-    clips = doc.get("clips") if isinstance(doc.get("clips"), list) else []
-    captions = doc.get("captions") if isinstance(doc.get("captions"), list) else []
+    raw_tracks = doc.get("tracks")
+    raw_clips = doc.get("clips")
+    raw_captions = doc.get("captions")
+    tracks: list[Any] = raw_tracks if isinstance(raw_tracks, list) else []
+    clips: list[Any] = raw_clips if isinstance(raw_clips, list) else []
+    captions: list[Any] = raw_captions if isinstance(raw_captions, list) else []
     max_end_us = 0
     clip_rows: list[dict[str, Any]] = []
     for clip in clips:
