@@ -182,7 +182,7 @@ export interface WorkerInit {
 
 export type WorkerRequest =
   | WorkerInit
-  | { type: "registerInput"; inputId: string; generation: number; geometry: { width: number; height: number }; ringDepth: number; shadow: boolean; seq: number }
+  | { type: "registerInput"; inputId: string; generation: number; geometry: { width: number; height: number }; ringDepth: number; shadow: boolean; texSwap?: boolean; seq: number }
   | { type: "releaseInput"; inputId: string; generation: number; seq: number }
   | { type: "upload"; inputId: string; slot: number; srcN: number; frame: VideoFrame; seq: number }
   | { type: "uploadShadow"; inputId: string; srcN: number; frame: VideoFrame; seq: number }
@@ -745,6 +745,7 @@ function handleRegisterInput(message: Extract<WorkerRequest, { type: "registerIn
   state.inputGenerations.set(message.inputId, message.generation);
   state.geometry.set(message.inputId, { width: message.geometry.width, height: message.geometry.height });
   state.sourceWidth.set(message.inputId, message.geometry.width);
+  if (message.texSwap !== undefined) state.texSwap.set(message.inputId, message.texSwap === true);
   state.frameUploadMode.set(message.inputId, state.forceCopyTo ? "copyTo" : "probe");
   state.directUploadFailures.set(message.inputId, 0);
   state.ring.set(message.inputId, Array.from({ length: message.ringDepth }, () => ({ y: createYuvTexture(gl), uv: createYuvTexture(gl) })));
