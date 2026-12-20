@@ -196,5 +196,3 @@ CREATE TRIGGER stage6r_assembly_items_no_delete
 BEFORE DELETE ON shot_requirement_timeline_batch_assembly_items
 BEGIN SELECT RAISE(ABORT,'stage6r batch assembly items are immutable'); END;
 """  # noqa: E501
-
-
