@@ -15,22 +15,59 @@ export interface RestrictedMediaTicket {
   expires_at: number;
 }
 
+export interface CachedFileStat {
+  size: number;
+  isFile: boolean;
+  checkedAt: number;
+}
+
+const DEFAULT_TICKET_TTL_MS = 30 * 60_000;
+const STAT_CACHE_TTL_MS = 30_000;
+
 export class RestrictedMediaRegistry {
   private readonly entities = new Map<string, { path: string; purpose: RestrictedMediaPurpose }>();
   private readonly tickets = new Map<string, RestrictedMediaTicket>();
+  private readonly statCache = new Map<string, CachedFileStat>();
   private nextTicketPurgeAt = 0;
 
-  constructor(private readonly ttlMs = 5 * 60_000, private readonly now = () => Date.now()) {}
+  constructor(
+    private readonly ttlMs = DEFAULT_TICKET_TTL_MS,
+    private readonly now = () => Date.now(),
+    private readonly statFn: (path: string) => Promise<{ size: number; isFile(): boolean }> = stat,
+  ) {}
 
   register(entityId: string, inputPath: string, purpose: RestrictedMediaPurpose = "asset"): void {
     // 派生媒体缓存键（B10/B14/B15）形如 "sha256:<64hex>"——冒号是键格式的一部分，
     // 放行 "sha256:" 前缀（冒号后仍按 entityId 白名单严拒，防路径/任意串注入）。
     const bare = entityId.startsWith("sha256:") ? entityId.slice("sha256:".length) : entityId;
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(bare) || !isAbsolute(inputPath)) throw new Error("Invalid restricted media registration");
-    this.entities.set(`${purpose}:${entityId}`, { path: normalize(resolve(inputPath)), purpose });
+    const resolved = normalize(resolve(inputPath));
+    this.entities.set(`${purpose}:${entityId}`, { path: resolved, purpose });
+    this.statCache.delete(resolved);
   }
 
-  remove(entityId: string, purpose: RestrictedMediaPurpose = "asset"): void { this.entities.delete(`${purpose}:${entityId}`); }
+  remove(entityId: string, purpose: RestrictedMediaPurpose = "asset"): void {
+    const key = `${purpose}:${entityId}`;
+    const existing = this.entities.get(key);
+    if (existing) this.statCache.delete(existing.path);
+    this.entities.delete(key);
+  }
+
+  async resolveStat(filePath: string): Promise<CachedFileStat> {
+    const now = this.now();
+    const cached = this.statCache.get(filePath);
+    if (cached && now - cached.checkedAt < STAT_CACHE_TTL_MS) {
+      return cached;
+    }
+    const info = await this.statFn(filePath);
+    const entry: CachedFileStat = { size: info.size, isFile: info.isFile(), checkedAt: now };
+    this.statCache.set(filePath, entry);
+    return entry;
+  }
+
+  invalidateStat(filePath: string): void {
+    this.statCache.delete(filePath);
+  }
   registeredPath(entityId: string, purpose: RestrictedMediaPurpose = "asset"): string | undefined { return this.entities.get(`${purpose}:${entityId}`)?.path; }
 
   issue(entityId: string, purpose: RestrictedMediaPurpose = "asset"): string {
@@ -99,8 +136,8 @@ export async function serveRestrictedMedia(
   const item = registry.resolveUrl(request.url);
   if (!item) return new Response(null, { status: 404 });
   try {
-    const info = await stat(item.path);
-    if (!info.isFile()) return new Response(null, { status: 403 });
+    const info = await registry.resolveStat(item.path);
+    if (!info.isFile) return new Response(null, { status: 403 });
     const range = request.headers.get("range");
     let start = 0; let end = info.size - 1; let status = 200;
     if (range) {
@@ -121,5 +158,5 @@ export async function serveRestrictedMedia(
     if (request.method === "HEAD") return new Response(null, { status, headers });
     if (info.size === 0) return new Response(null, { status, headers });
     return new Response(Readable.toWeb(createReadStream(item.path, { start, end })) as ReadableStream, { status, headers });
-  } catch { return new Response(null, { status: 404 }); }
+  } catch { registry.invalidateStat(item.path); return new Response(null, { status: 404 }); }
 }

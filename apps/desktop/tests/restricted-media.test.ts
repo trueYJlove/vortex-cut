@@ -71,4 +71,32 @@ describe("restricted media protocol", () => {
     now = 151;
     expect((await serveRestrictedMedia(new Request(fileUrl), registry)).status).toBe(404);
   });
+
+  it("caches file stat across sequential range reads and extends default ticket TTL to 30 minutes", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "aivideo-stat-cache-"));
+    const path = join(dir, "clip.bin");
+    await writeFile(path, Buffer.from("0123456789"));
+    let now = 1_000;
+    let statCalls = 0;
+    const registry = new RestrictedMediaRegistry(undefined, () => now, async () => {
+      statCalls += 1;
+      return { size: 10, isFile: () => true };
+    });
+    registry.register("asset_1", path);
+    const url = registry.issue("asset_1");
+
+    const r1 = await serveRestrictedMedia(new Request(url, { headers: { Range: "bytes=0-3" } }), registry);
+    expect(r1.status).toBe(206);
+    expect(await r1.text()).toBe("0123");
+    const r2 = await serveRestrictedMedia(new Request(url, { headers: { Range: "bytes=4-7" } }), registry);
+    expect(r2.status).toBe(206);
+    expect(await r2.text()).toBe("4567");
+    expect(statCalls).toBe(1);
+
+    // 25 分钟后默认 30 分钟票据仍有效，避免长片播放中途频繁 404 续票
+    now += 25 * 60_000;
+    expect(registry.resolveUrl(url)).toBeDefined();
+    now += 6 * 60_000;
+    expect(registry.resolveUrl(url)).toBeUndefined();
+  });
 });
