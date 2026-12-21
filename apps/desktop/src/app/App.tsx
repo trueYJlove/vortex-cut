@@ -622,7 +622,9 @@ export function App() {
   };
 
   const dispatchSeek = (timeUs: number, commit: boolean) => {
-    void commandDispatcher.dispatch("playback.seek", { timeUs, commit });
+    if (!Number.isFinite(timeUs)) return;
+    const normalizedUs = Math.max(0, Math.round(timeUs));
+    void commandDispatcher.dispatch("playback.seek", { timeUs: normalizedUs, commit });
   };
 
   const closeCommandSearch = () => { setCommandSearchOpen(false); setCommandQuery(""); setCommandIndex(0); };
