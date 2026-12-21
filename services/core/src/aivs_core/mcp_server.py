@@ -154,6 +154,39 @@ def summarize_timeline(timeline_state: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _with_query(path: str, params: dict[str, str]) -> str:
+    if not params:
+        return path
+    return f"{path}?{urllib_parse.urlencode(params)}"
+
+
+def filter_cv_samples(
+    payload: Any, *, scene_cuts_only: bool = False, max_samples: int = 200
+) -> dict[str, Any]:
+    """Filter and uniformly downsample CV signal samples for compact agent consumption."""
+    data = payload if isinstance(payload, dict) else {}
+    raw_samples = data.get("samples")
+    samples: list[dict[str, Any]] = (
+        [item for item in raw_samples if isinstance(item, dict)]
+        if isinstance(raw_samples, list)
+        else []
+    )
+    total = len(samples)
+    if scene_cuts_only:
+        samples = [item for item in samples if item.get("scene_cut") is True]
+    capped = max(1, min(1000, max_samples))
+    if len(samples) > capped:
+        step = len(samples) / capped
+        samples = [samples[int(i * step)] for i in range(capped)]
+    return {
+        "asset_id": data.get("asset_id"),
+        "total_samples": total,
+        "returned_samples": len(samples),
+        "scene_cuts_only": scene_cuts_only,
+        "samples": samples,
+    }
+
+
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "list_projects",
@@ -302,6 +335,73 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "get_asset_frame_tags",
+        "description": (
+            "Fetch visual frame tags for an asset (optionally filtered to frames matching "
+            "a specific label)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string"},
+                "asset_id": {"type": "string"},
+                "label": {"type": "string"},
+            },
+            "required": ["project_id", "asset_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "search_project_frame_tags",
+        "description": (
+            "Search visual frame tags across all assets in a project by exact label."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string"},
+                "label": {"type": "string"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 500},
+            },
+            "required": ["project_id", "label"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "get_asset_cv_samples",
+        "description": (
+            "Fetch CV visual/audio signal samples (scene cuts, motion energy, sharpness, "
+            "brightness, audio energy) for a video asset with optional scene-cut filtering "
+            "and downsampling."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string"},
+                "asset_id": {"type": "string"},
+                "scene_cuts_only": {"type": "boolean"},
+                "max_samples": {"type": "integer", "minimum": 1, "maximum": 1000},
+            },
+            "required": ["project_id", "asset_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "get_asset_diarization_turns",
+        "description": (
+            "Fetch speaker diarization turns timeline (who speaks when) for an asset."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string"},
+                "asset_id": {"type": "string"},
+            },
+            "required": ["project_id", "asset_id"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 
@@ -398,6 +498,41 @@ class VortexCutMcpServer:
                 "POST",
                 f"/api/v1/projects/{pid}/timeline/redo",
                 {"base_revision_id": base_rev},
+            )
+        if name == "get_asset_frame_tags":
+            pid = _quote(_require_str(args, "project_id"))
+            aid = _quote(_require_str(args, "asset_id"))
+            q: dict[str, str] = {}
+            raw_label = args.get("label")
+            if isinstance(raw_label, str) and raw_label.strip():
+                q["label"] = raw_label.strip()
+            path = _with_query(f"/api/v1/projects/{pid}/assets/{aid}/frame-tags", q)
+            return self._transport.request("GET", path)
+        if name == "search_project_frame_tags":
+            pid = _quote(_require_str(args, "project_id"))
+            label = _require_str(args, "label")
+            limit = max(1, min(500, int(args.get("limit") or 100)))
+            path = _with_query(
+                f"/api/v1/projects/{pid}/frame-tags",
+                {"label": label, "limit": str(limit)},
+            )
+            return self._transport.request("GET", path)
+        if name == "get_asset_cv_samples":
+            pid = _quote(_require_str(args, "project_id"))
+            aid = _quote(_require_str(args, "asset_id"))
+            scene_cuts_only = bool(args.get("scene_cuts_only") is True)
+            max_samples = int(args.get("max_samples") or 200)
+            raw = self._transport.request(
+                "GET", f"/api/v1/projects/{pid}/assets/{aid}/cv-samples"
+            )
+            return filter_cv_samples(
+                raw, scene_cuts_only=scene_cuts_only, max_samples=max_samples
+            )
+        if name == "get_asset_diarization_turns":
+            pid = _quote(_require_str(args, "project_id"))
+            aid = _quote(_require_str(args, "asset_id"))
+            return self._transport.request(
+                "GET", f"/api/v1/projects/{pid}/assets/{aid}/diarization/turns"
             )
         raise McpToolError(f"Unknown tool: {name}")
 
