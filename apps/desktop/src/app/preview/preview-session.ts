@@ -230,6 +230,11 @@ export class PreviewSession {
    *  引擎侧 dragMode（250ms 内多次 seek）是启发式——装配/换装轮的连续 seek 也会
    *  命中它，曾击穿 C20c 的取窗数契约；显式标志只由真实拖动驱动。 */
   private scrubStorm = false;
+  private scrubSeekInFlight = false;
+  private scrubQueuedFrame = -1;
+
+  /** 当前是否处于连续擦洗风暴中（供 SyntheticPreview 跳过 100ms React 回环 seek）。 */
+  get isScrubbing(): boolean { return this.scrubStorm; }
 
   /** 拖动开始：允许方向性窗口预取（Win3；幂等，避免连续 pointermove 重置方向基准）。 */
   beginScrubStorm(): void {
@@ -237,10 +242,34 @@ export class PreviewSession {
     this.scrubStorm = true;
     this.dragTarget = -1;
   }
-  /** 拖动结束：停用预取并清零方向基准。 */
+  /** 拖动结束：停用预取、清零方向基准与待合并擦洗目标。 */
   endScrubStorm(): void {
     this.scrubStorm = false;
     this.dragTarget = -1;
+    this.scrubQueuedFrame = -1;
+  }
+
+  /** 快速擦洗专用单飞最新优先寻帧（Phase 6）：
+   *  在途解码未完成时不反复 cancel 重启（避免 60Hz 拖动把慢速解码打成 0fps 饥饿
+   *  并触发「缓冲中」），而是把最新目标帧记入单槽；当前帧画完上屏后立即接力最新帧。 */
+  scrubToFrame(target: number): Promise<number> {
+    if (this.disposed) return Promise.resolve(-1);
+    const clamped = Math.max(0, Math.min(target, Math.max(0, this.frames.frameCount - 1)));
+    if (this.scrubSeekInFlight) {
+      this.scrubQueuedFrame = clamped;
+      return Promise.resolve(-1);
+    }
+    this.scrubSeekInFlight = true;
+    this.scrubQueuedFrame = -1;
+    return this.seekToFrame(clamped).finally(() => {
+      this.scrubSeekInFlight = false;
+      if (this.disposed || !this.scrubStorm || this.scrubQueuedFrame < 0) return;
+      const next = this.scrubQueuedFrame;
+      this.scrubQueuedFrame = -1;
+      if (next !== this.currentFrame) {
+        void this.scrubToFrame(next).catch(() => undefined);
+      }
+    });
   }
   private taskTimes: number[] = [];
   private decodeTimes: number[] = [];

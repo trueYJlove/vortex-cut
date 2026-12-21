@@ -986,7 +986,14 @@ export function TimelinePanel({
     });
   }, [clipRects, interaction, trackRows, view]);
   const filmstripOverlayEnabled = pendingKeep === null
-    && (interaction === null || (interaction.kind === "move" && !interaction.copyOnStart))
+    && (
+      interaction === null
+      || interaction.kind === "marquee"
+      || interaction.kind === "playhead"
+      || interaction.kind === "scrollbar"
+      || interaction.kind === "volume"
+      || (interaction.kind === "move" && !interaction.copyOnStart)
+    )
     && !filmstripClipRects.some(rect => rect.clip.reverse_playback);
   const hiddenTrackIds = useMemo(
     () => new Set(trackRows.filter(row => row.track.hidden).map(row => row.track.id)),
@@ -1135,7 +1142,7 @@ export function TimelinePanel({
     // 高亮按交互语义改由 selection/hover 驱动；播放期间主画布零重绘。
     // eslint-disable-next-line react-hooks/exhaustive-deps
     // themeEpoch：主题切换迫使画布重绘（颜色来自 CSS 变量，不重绘不会变）
-  }, [canvasSize, view, trackRows, contentHeight, clipRects, captionRects, captions, selection, speedModeActive, interaction, hover, totalUs, thumbnailVersion, waveformVersion, clipNames, frameRate, pendingKeep, scrollTop, canvasTopY, canvasViewportHeight, themeEpoch, filmstripOverlayEnabled]);
+  }, [canvasSize, view, trackRows, contentHeight, clipRects, captionRects, captions, selection, speedModeActive, interaction, hover, totalUs, thumbnailVersion, waveformVersion, prefs.waveformRatio, clipNames, frameRate, pendingKeep, scrollTop, canvasTopY, canvasViewportHeight, themeEpoch, filmstripOverlayEnabled]);
 
   // 固定标尺条带：绘制到覆盖层 Canvas（随纵向滚动钉在可视区顶部）。
   const rulerCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1411,6 +1418,7 @@ export function TimelinePanel({
         selectedSpeedClipIds,
         isClipLocked,
         waveformRatio: prefs.waveformRatio,
+        playheadX: timeToX(activePlayheadStore.get(), view),
       });
       if (speedHandleMiss) setSpeedModeKey(null);
       if (hit.kind === "header-rail") return;
@@ -1428,11 +1436,13 @@ export function TimelinePanel({
         return;
       }
 
-      // Ruler area → playhead drag（寻址钳制在素材终点内）
-      if (hit.kind === "ruler") {
+      // Ruler area or vertical playhead line across tracks → playhead drag（寻址钳制在素材终点内）
+      if (hit.kind === "ruler" || hit.kind === "playhead-line") {
         const startTimeUs = activePlayheadStore.get();
-        const timeUs = clampRulerTime(xToTime(x, view));
-        onSeek?.(timeUs);
+        const timeUs = hit.kind === "playhead-line"
+          ? startTimeUs
+          : rulerSeekTime(xToTime(x, view));
+        if (hit.kind === "ruler") onSeek?.(timeUs);
         const next: TimelineInteraction = { kind: "playhead", startX: x, startTimeUs };
         interactionRef.current = next;
         setInteraction(next);
@@ -1757,7 +1767,7 @@ export function TimelinePanel({
         }
         const pps = view.pixelsPerSecond;
         if (active.kind === "playhead") {
-          onSeek?.(clampRulerTime(xToTime(x, view)));
+          onSeek?.(rulerSeekTime(xToTime(x, view)));
           canvas.style.cursor = "col-resize";
           return;
         }
@@ -1949,6 +1959,8 @@ export function TimelinePanel({
         clipRects,
         isClipLocked,
         waveformRatio: prefs.waveformRatio,
+        playheadX: timeToX(activePlayheadStore.get(), view),
+        headerWidth: view.headerWidth,
       });
       setHover((prev) =>
         prev.clipId === nextHover.clipId && prev.edge === nextHover.edge ? prev : nextHover,
@@ -2098,7 +2110,7 @@ export function TimelinePanel({
     if (active && commit) {
       if (active.kind === "playhead") {
         const x = (event && canvasCoords(event)?.x) ?? lastPointerRef.current?.x ?? active.startX;
-        (onSeekCommit ?? onSeek)?.(clampRulerTime(xToTime(x, view)));
+        (onSeekCommit ?? onSeek)?.(rulerSeekTime(xToTime(x, view)));
       } else if (active.kind === "move") {
         commitMoveGesture({
           active,

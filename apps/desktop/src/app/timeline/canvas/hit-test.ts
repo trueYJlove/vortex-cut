@@ -24,6 +24,8 @@ import type { CanvasContextMenuTarget } from "./contextMenuBuilder.js";
 
 /** Edge tolerance (px) for C1 caption trim handles. */
 export const CAPTION_EDGE_PX = 8;
+/** Horizontal grab tolerance (px) around the vertical playhead line across tracks. */
+export const PLAYHEAD_LINE_HIT_PX = 6;
 
 const canChangeClipSpeed = (clip: TimelineClip): boolean =>
   (clip.asset_kind === "video" || clip.asset_kind === "audio")
@@ -64,8 +66,17 @@ export function detectCanvasHover(opts: {
   clipRects: readonly ClipRenderRect[];
   isClipLocked: (clipId: TimelineClipId, alone?: boolean) => boolean;
   waveformRatio: number;
-}): { hover: TimelineHover; cursor: "ew-resize" | "ns-resize" | "grab" | "default" } {
-  const { x, y, clipRects, isClipLocked, waveformRatio } = opts;
+  playheadX?: number;
+  headerWidth?: number;
+}): { hover: TimelineHover; cursor: "col-resize" | "ew-resize" | "ns-resize" | "grab" | "default" } {
+  const { x, y, clipRects, isClipLocked, waveformRatio, playheadX, headerWidth } = opts;
+  if (
+    playheadX !== undefined
+    && (headerWidth === undefined || (x >= headerWidth && playheadX >= headerWidth))
+    && Math.abs(x - playheadX) <= PLAYHEAD_LINE_HIT_PX
+  ) {
+    return { hover: { clipId: null, edge: null }, cursor: "col-resize" };
+  }
   const handle = hitTestTrimHandle(x, y, clipRects as ClipRenderRect[]);
   const volumeHoverId = handle
     ? null
@@ -107,6 +118,7 @@ export type CanvasPointerDownHit =
   | { kind: "header-rail" }
   | { kind: "scrollbar" }
   | { kind: "ruler" }
+  | { kind: "playhead-line" }
   | { kind: "active-transition"; transitionId: string }
   | { kind: "transition"; transitionId: string }
   | { kind: "speed-handle"; clipId: TimelineClipId; edge: TrimEdge }
@@ -135,6 +147,7 @@ export function hitTestCanvasPointerDown(opts: {
   selectedSpeedClipIds: readonly string[];
   isClipLocked: (clipId: TimelineClipId, alone?: boolean) => boolean;
   waveformRatio: number;
+  playheadX?: number;
 }): { hit: CanvasPointerDownHit; speedHandleMiss: boolean } {
   const {
     x,
@@ -153,6 +166,7 @@ export function hitTestCanvasPointerDown(opts: {
     selectedSpeedClipIds,
     isClipLocked,
     waveformRatio,
+    playheadX,
   } = opts;
 
   if (x < view.headerWidth) {
@@ -178,6 +192,10 @@ export function hitTestCanvasPointerDown(opts: {
 
   if (y <= view.rulerHeight) {
     return { hit: { kind: "ruler" }, speedHandleMiss };
+  }
+
+  if (playheadX !== undefined && playheadX >= view.headerWidth && Math.abs(x - playheadX) <= PLAYHEAD_LINE_HIT_PX) {
+    return { hit: { kind: "playhead-line" }, speedHandleMiss };
   }
 
   const activeTransitionId = hitTestActiveTransitions(x, y, activeTransitionRects as ActiveTransitionRenderRect[]);
