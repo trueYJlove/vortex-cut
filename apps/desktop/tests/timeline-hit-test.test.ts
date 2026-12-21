@@ -229,7 +229,7 @@ describe("timeline canvas hit-test", () => {
       hitTestCanvasPointerDown({
         x: 152,
         y: 70,
-        view: { headerWidth: 51, rulerHeight: 24, trackHeight: 68, pixelsPerSecond: 100, scrollX: 0 },
+        view: { headerWidth: 51, rulerHeight: 24, trackHeight: 68, pixelsPerSecond: 100, projectZoom: 1, scrollX: 0 },
         totalUs: 10_000_000,
         canvasWidth: 600,
         canvasHeight: 200,

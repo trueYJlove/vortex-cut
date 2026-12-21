@@ -127,6 +127,7 @@ export function usePreviewPlayback({
     play(): void;
     pause(): void;
     beginScrubStorm(): void;
+    scrubToFrame?(target: number): Promise<number>;
     endScrubStorm(): void;
     getMeterSamples?(): readonly [Float32Array, Float32Array] | null;
   } | null>(null);
