@@ -6,7 +6,9 @@ import { MIN_RANGE_US, normalizeRange, rangeDuration, type TimeRange } from "../
 import type { ClipRenderRect, TimelineViewState } from "../../types.js";
 
 export function clampRulerTime(us: number, totalUs: number): number {
-  return totalUs > 0 ? Math.min(us, totalUs) : us;
+  if (!Number.isFinite(us)) return 0;
+  const normalized = Math.max(0, Math.round(us));
+  return totalUs > 0 ? Math.min(normalized, totalUs) : normalized;
 }
 
 export function resolveRulerSeekTime(opts: {

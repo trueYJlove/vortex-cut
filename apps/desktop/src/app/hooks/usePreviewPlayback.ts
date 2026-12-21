@@ -468,6 +468,12 @@ export function usePreviewPlayback({
 
   /** 拖动/擦洗中的即时跳转：线条每帧走，画面与状态按上表节流。 */
   const seekWhileScrubbing = useCallback((timeUs: number) => {
+    if (playingRef.current || playheadStore.getLine()) {
+      cancelLoopRestart();
+      previewSessionRef.current?.pause();
+      playheadStore.stopLine();
+      setPlaying(false);
+    }
     dispatchPlayhead("user", timeUs, false);
     const session = previewSessionRef.current;
     if (session && previewMode === "synthetic" && !libraryPreviewId) {
@@ -489,7 +495,7 @@ export function usePreviewPlayback({
     tellMediaSeek(timeUs, clip);
     setPlayhead(timeUs);
     scrubToldAt.current = performance.now();
-  }, [dispatchPlayhead, previewMode, libraryPreviewId, working?.canvas.fps_num, working?.canvas.fps_den, tellMediaSeek, sortedClips]);
+  }, [dispatchPlayhead, playheadStore, previewMode, libraryPreviewId, working?.canvas.fps_num, working?.canvas.fps_den, tellMediaSeek, sortedClips]);
 
   /** 一次擦洗结束（松手/键盘跳转）：落到精确值并提交 React。 */
   const commitScrub = useCallback((timeUs: number) => {
