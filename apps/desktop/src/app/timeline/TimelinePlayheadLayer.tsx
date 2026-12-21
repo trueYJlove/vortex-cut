@@ -10,7 +10,7 @@
  *  0 丢帧）。现在订阅只改 `style.transform` / `style.height` / `display`：
  *  播放期零 React 提交，覆盖层跟随精度不变（仍是 store 通知驱动）。
  *  pointer-events: none——拖拽命中仍由标尺/空白区原有命中测试提供。 */
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef } from "react";
 import type { PlayheadStore } from "./playhead-store.js";
 import { timeToX } from "./geometry.js";
 import type { TimelineViewState } from "./types.js";
@@ -44,6 +44,9 @@ function TimelinePlayheadLayerImpl({
   const handleRef = useRef<HTMLSpanElement | null>(null);
 
   useEffect(() => {
+    const initialLine = lineRef.current;
+    if (initialLine) initialLine.style.height = `${contentHeight}px`;
+
     /** 画到某个时间点（µs）——所有跟随路径的公共出口。 */
     const paint = (rawUs: number): void => {
       const layer = layerRef.current;
@@ -58,18 +61,10 @@ function TimelinePlayheadLayerImpl({
         return;
       }
       layer.style.display = "";
-      lineEl.style.height = `${contentHeight}px`;
       lineEl.style.transform = `translateX(${x}px)`;
       handle.style.transform = `translateX(${x}px)`;
     };
 
-    /** 订阅回调：store 变更时按"此刻该在哪"重画。
-     *  有直线时 store.get() 已按直线外推，因此这里无需区分两种表示。 */
-    const apply = (): void => paint(store.get());
-
-    apply(); // 首帧：立即跟随当前时间（订阅只在变更时回调）
-
-    const unsubscribe = store.subscribe(apply);
     // 有播放直线时，额外挂一个 rAF 循环自行外推：
     // OpenFilm 的播放头就是这么跟的——整段播放期间 store 只通知一次，
     // 之后靠本地 rAF 按 anchorTime 推进，避免每帧走"微任务合并 + 通知订阅者"。
@@ -80,15 +75,17 @@ function TimelinePlayheadLayerImpl({
       paint(Math.max(0, activeLine.tUs + Math.max(0, performance.now() - activeLine.atMs) * activeLine.rate));
       raf = requestAnimationFrame(followLine);
     };
-    // 订阅回调里若检测到直线启动/结束，负责起停 rAF
+    // 单一订阅入口：重画当前位置，并同步起停 rAF（缩放/滚动重跑 effect 时亦自动恢复播放跟随）。
     const sync = (): void => {
-      apply();
+      paint(store.get());
       if (store.getLine()) { if (!raf) raf = requestAnimationFrame(followLine); }
       else if (raf) { cancelAnimationFrame(raf); raf = 0; }
     };
-    const unsubSync = store.subscribe(sync);
 
-    return () => { unsubscribe(); unsubSync(); if (raf) cancelAnimationFrame(raf); };
+    sync();
+    const unsubscribe = store.subscribe(sync);
+
+    return () => { unsubscribe(); if (raf) cancelAnimationFrame(raf); };
     // view/totalUs/contentHeight 变化（缩放/滚动/换片）→ 重算并重订阅
   }, [store, view, totalUs, contentHeight]);
 

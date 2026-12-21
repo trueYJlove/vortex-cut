@@ -1,11 +1,52 @@
+import type { TimelineDocument } from "@aivideo/contracts";
 import { duration } from "../appHelpers.js";
 import { stepTimeByFrames } from "../timeline/geometry.js";
 import type {
   CommandDefinition,
   CommandResult,
+  PlaybackJumpEdgeDirection,
+  PlaybackJumpEdgePayload,
   PlaybackSeekPayload,
   PlaybackStepFramesPayload,
 } from "./types.js";
+
+const EDGE_EPSILON_US = 1_000;
+
+/** 收集时间线上所有去重且升序排列的剪辑点（首尾 + 片段起止 + 字幕起止）。 */
+export function collectTimelineCutPoints(working: TimelineDocument): number[] {
+  const points = new Set<number>([0, duration(working)]);
+  for (const clip of working.clips) {
+    points.add(Math.max(0, clip.timeline_start_us));
+    points.add(Math.max(0, clip.timeline_end_us));
+  }
+  for (const caption of working.captions ?? []) {
+    points.add(Math.max(0, caption.start_us));
+    points.add(Math.max(0, caption.end_us));
+  }
+  return [...points].sort((a, b) => a - b);
+}
+
+/** 按方向解析下一个跳转目标（±1ms 容差防止舍入误差卡在当前切点）。 */
+export function resolveJumpEdgeTarget(
+  points: readonly number[],
+  currentUs: number,
+  direction: PlaybackJumpEdgeDirection,
+): number {
+  if (points.length === 0) return 0;
+  if (direction === "start") return points[0]!;
+  if (direction === "end") return points[points.length - 1]!;
+  if (direction === "next") {
+    for (const point of points) {
+      if (point > currentUs + EDGE_EPSILON_US) return point;
+    }
+    return points[points.length - 1]!;
+  }
+  for (let i = points.length - 1; i >= 0; i -= 1) {
+    const point = points[i]!;
+    if (point < currentUs - EDGE_EPSILON_US) return point;
+  }
+  return points[0]!;
+}
 
 export const playPauseCommand: CommandDefinition<Record<string, never>, { toggled: true }> = {
   id: "play.pause",
@@ -92,8 +133,48 @@ export const playbackStepFramesCommand: CommandDefinition<PlaybackStepFramesPayl
   },
 };
 
+export const playbackJumpEdgeCommand: CommandDefinition<
+  PlaybackJumpEdgePayload,
+  { timeUs: number; direction: PlaybackJumpEdgeDirection }
+> = {
+  id: "playback.jumpEdge",
+  label: "跳转剪辑点",
+  description: "将播放头快速跳转到上一/下一剪辑边界，或时间线起点/终点。",
+  scopes: ["timeline"],
+  group: "时间线",
+  mcpExpose: true,
+  inputSchema: {
+    type: "object",
+    properties: {
+      direction: {
+        type: "string",
+        description: "跳转方向：prev / next / start / end",
+        enum: ["prev", "next", "start", "end"],
+      },
+    },
+    required: ["direction"],
+    additionalProperties: false,
+  },
+  disabledReason: ctx => (ctx.working ? undefined : "需要时间线"),
+  execute(ctx, payload): CommandResult<{ timeUs: number; direction: PlaybackJumpEdgeDirection }> {
+    if (!ctx.working) {
+      return { ok: false, command: "playback.jumpEdge", code: "TIMELINE_REQUIRED", message: "需要时间线" };
+    }
+    const dir = payload?.direction;
+    if (dir !== "prev" && dir !== "next" && dir !== "start" && dir !== "end") {
+      return { ok: false, command: "playback.jumpEdge", code: "INVALID_PAYLOAD", message: "direction 必须为 prev / next / start / end" };
+    }
+    const points = collectTimelineCutPoints(ctx.working);
+    const nextUs = resolveJumpEdgeTarget(points, ctx.playheadStore.get(), dir);
+    ctx.exitLibraryPreview();
+    ctx.seekFromUser(nextUs);
+    return { ok: true, command: "playback.jumpEdge", data: { timeUs: nextUs, direction: dir } };
+  },
+};
+
 export const playbackCommands = [
   playPauseCommand,
   playbackSeekCommand,
   playbackStepFramesCommand,
+  playbackJumpEdgeCommand,
 ] as const;
