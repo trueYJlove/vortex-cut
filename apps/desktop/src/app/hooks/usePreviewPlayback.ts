@@ -483,7 +483,11 @@ export function usePreviewPlayback({
       const targetFrame = Math.max(0, Math.floor((timeUs / 1e6) * fps));
       if (targetFrame !== lastDirectSeekFrameRef.current) {
         lastDirectSeekFrameRef.current = targetFrame;
-        void session.seekToFrame(targetFrame);
+        if (typeof session.scrubToFrame === "function") {
+          void session.scrubToFrame(targetFrame);
+        } else {
+          void session.seekToFrame(targetFrame);
+        }
       }
       if (performance.now() - scrubToldAt.current >= SCRUB_STATE_MS) {
         setPlayhead(timeUs);
@@ -501,12 +505,12 @@ export function usePreviewPlayback({
   const commitScrub = useCallback((timeUs: number) => {
     cancelLoopRestart();
     setPlaying(false);
+    previewSessionRef.current?.endScrubStorm();
     dispatchPlayhead("user", timeUs, true);
     scrubToldAt.current = 0;
     lastReactTimeReport.current = 0;
     lastDirectSeekFrameRef.current = -1;
     scrubTellGate.current.reset();
-    previewSessionRef.current?.endScrubStorm();
   }, [dispatchPlayhead]);
 
   const seekFromUser = useCallback((timeUs: number) => {

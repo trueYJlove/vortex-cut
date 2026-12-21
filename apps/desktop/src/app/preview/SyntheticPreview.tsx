@@ -606,6 +606,10 @@ export function SyntheticPreview(props: SyntheticPreviewProps): React.ReactEleme
   useEffect(() => {
     const session = sessionRef.current;
     if (!session || load.status !== "ready" || playing) return;
+    if (session.isScrubbing) {
+      window.clearTimeout(settleTimer.current);
+      return;
+    }
     // 2026-11-10：阈值判定必须"两边都记账"，否则连续擦洗会被全部丢弃。
     // 原实现只在 >0.5s 跳变时才 seek，且 seek 之后**不更新** lastReportedUs：
     // 用户用标尺小步拖动（每次位移 <0.5s）时，每个新位置与那个陈旧的基准
