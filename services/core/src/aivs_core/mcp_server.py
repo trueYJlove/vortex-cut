@@ -402,6 +402,74 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "list_project_jobs",
+        "description": (
+            "List background jobs (transcription, proxy, preview/export render, analysis) "
+            "for a project with optional status filter."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string"},
+                "status": {"type": "string"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+            },
+            "required": ["project_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "get_job",
+        "description": "Poll status, progress, and output metadata of a specific background job.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"job_id": {"type": "string"}},
+            "required": ["job_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "cancel_job",
+        "description": "Cancel an in-flight or queued background job by job_id.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"job_id": {"type": "string"}},
+            "required": ["job_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "create_preview_render",
+        "description": (
+            "Trigger an authoritative FFmpeg preview render for the project timeline "
+            "(uses current revision if timeline_revision_id is omitted)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string"},
+                "timeline_revision_id": {"type": "string"},
+                "encoder_mode": {"type": "string"},
+                "output_ratio": {"type": "string"},
+            },
+            "required": ["project_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "list_exports",
+        "description": "List final export records and render artifact metadata for a project.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+            },
+            "required": ["project_id"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 
@@ -533,6 +601,42 @@ class VortexCutMcpServer:
             aid = _quote(_require_str(args, "asset_id"))
             return self._transport.request(
                 "GET", f"/api/v1/projects/{pid}/assets/{aid}/diarization/turns"
+            )
+        if name == "list_project_jobs":
+            pid = _quote(_require_str(args, "project_id"))
+            q: dict[str, str] = {}
+            raw_status = args.get("status")
+            if isinstance(raw_status, str) and raw_status.strip():
+                q["status"] = raw_status.strip()
+            if args.get("limit") is not None:
+                q["limit"] = str(max(1, min(200, int(args["limit"]))))
+            return self._transport.request("GET", _with_query(f"/api/v1/projects/{pid}/jobs", q))
+        if name == "get_job":
+            jid = _quote(_require_str(args, "job_id"))
+            return self._transport.request("GET", f"/api/v1/jobs/{jid}")
+        if name == "cancel_job":
+            jid = _quote(_require_str(args, "job_id"))
+            return self._transport.request("POST", f"/api/v1/jobs/{jid}/cancel", {})
+        if name == "create_preview_render":
+            pid = _quote(_require_str(args, "project_id"))
+            body: dict[str, Any] = {}
+            rev_id = args.get("timeline_revision_id")
+            if isinstance(rev_id, str) and rev_id.strip():
+                body["timeline_revision_id"] = rev_id.strip()
+            enc_mode = args.get("encoder_mode")
+            if isinstance(enc_mode, str) and enc_mode.strip():
+                body["encoder_mode"] = enc_mode.strip()
+            out_ratio = args.get("output_ratio")
+            if isinstance(out_ratio, str) and out_ratio.strip():
+                body["output_ratio"] = out_ratio.strip()
+            return self._transport.request("POST", f"/api/v1/projects/{pid}/previews", body)
+        if name == "list_exports":
+            pid = _quote(_require_str(args, "project_id"))
+            q = {}
+            if args.get("limit") is not None:
+                q["limit"] = str(max(1, min(200, int(args["limit"]))))
+            return self._transport.request(
+                "GET", _with_query(f"/api/v1/projects/{pid}/exports", q)
             )
         raise McpToolError(f"Unknown tool: {name}")
 
