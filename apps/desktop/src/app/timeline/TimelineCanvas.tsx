@@ -986,7 +986,14 @@ export function TimelinePanel({
     });
   }, [clipRects, interaction, trackRows, view]);
   const filmstripOverlayEnabled = pendingKeep === null
-    && (interaction === null || (interaction.kind === "move" && !interaction.copyOnStart))
+    && (
+      interaction === null
+      || interaction.kind === "marquee"
+      || interaction.kind === "playhead"
+      || interaction.kind === "scrollbar"
+      || interaction.kind === "volume"
+      || (interaction.kind === "move" && !interaction.copyOnStart)
+    )
     && !filmstripClipRects.some(rect => rect.clip.reverse_playback);
   const hiddenTrackIds = useMemo(
     () => new Set(trackRows.filter(row => row.track.hidden).map(row => row.track.id)),
@@ -1135,7 +1142,7 @@ export function TimelinePanel({
     // 高亮按交互语义改由 selection/hover 驱动；播放期间主画布零重绘。
     // eslint-disable-next-line react-hooks/exhaustive-deps
     // themeEpoch：主题切换迫使画布重绘（颜色来自 CSS 变量，不重绘不会变）
-  }, [canvasSize, view, trackRows, contentHeight, clipRects, captionRects, captions, selection, speedModeActive, interaction, hover, totalUs, thumbnailVersion, waveformVersion, clipNames, frameRate, pendingKeep, scrollTop, canvasTopY, canvasViewportHeight, themeEpoch, filmstripOverlayEnabled]);
+  }, [canvasSize, view, trackRows, contentHeight, clipRects, captionRects, captions, selection, speedModeActive, interaction, hover, totalUs, thumbnailVersion, waveformVersion, prefs.waveformRatio, clipNames, frameRate, pendingKeep, scrollTop, canvasTopY, canvasViewportHeight, themeEpoch, filmstripOverlayEnabled]);
 
   // 固定标尺条带：绘制到覆盖层 Canvas（随纵向滚动钉在可视区顶部）。
   const rulerCanvasRef = useRef<HTMLCanvasElement | null>(null);
