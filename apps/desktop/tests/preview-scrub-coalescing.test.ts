@@ -6,7 +6,8 @@ describe("Phase 6: PreviewSession.scrubToFrame 单飞最新优先擦洗合并", 
     const resolvers: Array<(frame: number) => void> = [];
     const sought: number[] = [];
 
-    const stub = Object.create(PreviewSession.prototype) as PreviewSession & {
+    const stub = Object.create(PreviewSession.prototype) as PreviewSession;
+    const fields = stub as unknown as {
       disposed: boolean;
       frames: { frameCount: number };
       currentFrame: number;
@@ -14,18 +15,18 @@ describe("Phase 6: PreviewSession.scrubToFrame 单飞最新优先擦洗合并", 
       scrubSeekInFlight: boolean;
       scrubQueuedFrame: number;
     };
-    stub.disposed = false;
-    stub.frames = { frameCount: 300 };
-    stub.currentFrame = 0;
-    stub.scrubStorm = false;
-    stub.scrubSeekInFlight = false;
-    stub.scrubQueuedFrame = -1;
+    fields.disposed = false;
+    fields.frames = { frameCount: 300 };
+    fields.currentFrame = 0;
+    fields.scrubStorm = false;
+    fields.scrubSeekInFlight = false;
+    fields.scrubQueuedFrame = -1;
 
     vi.spyOn(stub, "seekToFrame").mockImplementation((target: number) => {
       sought.push(target);
       return new Promise<number>(resolve => {
         resolvers.push(frame => {
-          stub.currentFrame = frame;
+          fields.currentFrame = frame;
           resolve(frame);
         });
       });

@@ -252,7 +252,7 @@ export class PreviewSession {
   /** 快速擦洗专用单飞最新优先寻帧（Phase 6）：
    *  在途解码未完成时不反复 cancel 重启（避免 60Hz 拖动把慢速解码打成 0fps 饥饿
    *  并触发「缓冲中」），而是把最新目标帧记入单槽；当前帧画完上屏后立即接力最新帧。 */
-  scrubToFrame(target: number): Promise&lt;number&gt; {
+  scrubToFrame(target: number): Promise<number> {
     if (this.disposed) return Promise.resolve(-1);
     const clamped = Math.max(0, Math.min(target, Math.max(0, this.frames.frameCount - 1)));
     if (this.scrubSeekInFlight) {
@@ -267,7 +267,7 @@ export class PreviewSession {
       const next = this.scrubQueuedFrame;
       this.scrubQueuedFrame = -1;
       if (next !== this.currentFrame) {
-        void this.scrubToFrame(next);
+        void this.scrubToFrame(next).catch(() => undefined);
       }
     });
   }
