@@ -178,3 +178,111 @@ def test_summarize_timeline_handles_speed_scaling() -> None:
     )
     assert summary["duration_sec"] == 3.0
     assert summary["caption_count"] == 1
+
+
+def test_visual_and_diarization_tools() -> None:
+    transport = FakeTransport(
+        {
+            ("GET", "/api/v1/projects/p1/assets/a1/frame-tags?label=person"): {
+                "asset_id": "a1",
+                "frames": [{"timestamp_us": 1_000_000, "labels": ["person"]}],
+            },
+            ("GET", "/api/v1/projects/p1/frame-tags?label=outdoor&limit=20"): {
+                "label": "outdoor",
+                "hits": [{"asset_id": "a1", "timestamp_us": 2_000_000}],
+            },
+            ("GET", "/api/v1/projects/p1/assets/a1/cv-samples"): {
+                "asset_id": "a1",
+                "samples": [
+                    {"timestamp_us": 0, "scene_cut": False, "motion_energy": 0.1},
+                    {"timestamp_us": 500_000, "scene_cut": True, "motion_energy": 0.9},
+                    {"timestamp_us": 1_000_000, "scene_cut": False, "motion_energy": 0.2},
+                    {"timestamp_us": 1_500_000, "scene_cut": True, "motion_energy": 0.8},
+                ],
+            },
+            ("GET", "/api/v1/projects/p1/assets/a1/diarization/turns"): {
+                "status": "ready",
+                "speaker_count": 2,
+                "turns": [{"speaker": "S1", "start_us": 0, "end_us": 2_000_000}],
+            },
+        }
+    )
+    server = VortexCutMcpServer(transport)
+
+    tags = server.call_tool(
+        "get_asset_frame_tags", {"project_id": "p1", "asset_id": "a1", "label": "person"}
+    )
+    assert tags["asset_id"] == "a1"
+
+    hits = server.call_tool(
+        "search_project_frame_tags", {"project_id": "p1", "label": "outdoor", "limit": 20}
+    )
+    assert hits["label"] == "outdoor"
+
+    cuts = server.call_tool(
+        "get_asset_cv_samples",
+        {"project_id": "p1", "asset_id": "a1", "scene_cuts_only": True, "max_samples": 10},
+    )
+    assert cuts["total_samples"] == 4
+    assert cuts["returned_samples"] == 2
+    assert [s["timestamp_us"] for s in cuts["samples"]] == [500_000, 1_500_000]
+
+    downsampled = server.call_tool(
+        "get_asset_cv_samples",
+        {"project_id": "p1", "asset_id": "a1", "max_samples": 2},
+    )
+    assert downsampled["returned_samples"] == 2
+
+    turns = server.call_tool(
+        "get_asset_diarization_turns", {"project_id": "p1", "asset_id": "a1"}
+    )
+    assert turns["speaker_count"] == 2
+
+
+def test_job_monitoring_and_render_tools() -> None:
+    transport = FakeTransport(
+        {
+            ("GET", "/api/v1/projects/p1/jobs?status=running&limit=10"): {
+                "items": [{"id": "job_1", "status": "running"}],
+                "next_cursor": None,
+            },
+            ("GET", "/api/v1/jobs/job_1"): {"id": "job_1", "status": "succeeded"},
+            ("POST", "/api/v1/jobs/job_1/cancel"): {"id": "job_1", "status": "cancelled"},
+            ("POST", "/api/v1/projects/p1/previews"): {"job_id": "job_prev_1"},
+            ("GET", "/api/v1/projects/p1/exports?limit=5"): {
+                "items": [{"id": "exp_1"}],
+                "next_cursor": None,
+            },
+        }
+    )
+    server = VortexCutMcpServer(transport)
+
+    jobs = server.call_tool(
+        "list_project_jobs", {"project_id": "p1", "status": "running", "limit": 10}
+    )
+    assert jobs["items"][0]["id"] == "job_1"
+    assert server.call_tool("get_job", {"job_id": "job_1"})["status"] == "succeeded"
+    assert server.call_tool("cancel_job", {"job_id": "job_1"})["status"] == "cancelled"
+
+    prev = server.call_tool(
+        "create_preview_render",
+        {
+            "project_id": "p1",
+            "timeline_revision_id": "rev_9",
+            "encoder_mode": "auto",
+            "output_ratio": "9:16",
+        },
+    )
+    assert prev["job_id"] == "job_prev_1"
+    assert transport.calls[3] == (
+        "POST",
+        "/api/v1/projects/p1/previews",
+        {
+            "timeline_revision_id": "rev_9",
+            "encoder_mode": "auto",
+            "output_ratio": "9:16",
+        },
+    )
+
+    exports = server.call_tool("list_exports", {"project_id": "p1", "limit": 5})
+    assert exports["items"][0]["id"] == "exp_1"
