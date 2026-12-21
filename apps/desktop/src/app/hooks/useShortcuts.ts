@@ -84,6 +84,21 @@ export function useShortcuts({
       }
       return;
     }
+    // 剪辑点快速跳转（Phase 5）：ArrowUp/ArrowDown 跳相邻剪辑边界，Home/End 跳时间线首尾。
+    if (!(event.ctrlKey || event.metaKey || event.altKey) && inTimeline) {
+      if (event.key === "ArrowUp" || event.key === "ArrowDown" || event.key === "Home" || event.key === "End") {
+        event.preventDefault();
+        const direction = event.key === "ArrowUp"
+          ? "prev"
+          : event.key === "ArrowDown"
+            ? "next"
+            : event.key === "Home"
+              ? "start"
+              : "end";
+        void dispatchCommand("playback.jumpEdge", { direction });
+        return;
+      }
+    }
     // C3：自定义快捷键注册表命中检测（顺序即注册表定义顺序）。
     for (const [commandId, entry] of Object.entries(shortcutsRef.current) as Array<[ShortcutCommandId, ShortcutEntry]>) {
       if (matchesBinding(event, entry.binding)) {

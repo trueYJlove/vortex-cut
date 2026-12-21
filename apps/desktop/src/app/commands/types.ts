@@ -139,6 +139,12 @@ export interface PlaybackStepFramesPayload {
   frames: number;
 }
 
+export type PlaybackJumpEdgeDirection = "prev" | "next" | "start" | "end";
+
+export interface PlaybackJumpEdgePayload {
+  direction: PlaybackJumpEdgeDirection;
+}
+
 export interface PreviewGeneratePayload {
   encoderMode?: EncoderMode;
   outputRatio?: OutputRatio;
