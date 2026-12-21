@@ -208,5 +208,43 @@ describe("timeline canvas hit-test", () => {
     expect(
       hitTestCanvasContextMenuTarget({ x: 400, y: 70, transitionRects: [], clipRects: [clipRect], captionRects: [captionRect], trackRows }),
     ).toEqual({ kind: "empty", trackId: "V1" });
+
+    // Vertical playhead line across track area takes priority with col-resize cursor
+    expect(
+      detectCanvasHover({
+        x: 152,
+        y: 70,
+        clipRects: [clipRect],
+        isClipLocked: () => false,
+        waveformRatio: 0.3,
+        playheadX: 150,
+        headerWidth: 51,
+      }),
+    ).toEqual({
+      hover: { clipId: null, edge: null },
+      cursor: "col-resize",
+    });
+
+    expect(
+      hitTestCanvasPointerDown({
+        x: 152,
+        y: 70,
+        view: { headerWidth: 51, rulerHeight: 24, trackHeight: 68, pixelsPerSecond: 100, scrollX: 0 },
+        totalUs: 10_000_000,
+        canvasWidth: 600,
+        canvasHeight: 200,
+        scrollTop: 0,
+        clips: [clip],
+        clipRects: [clipRect],
+        captionRects: [captionRect],
+        transitionRects: [],
+        activeTransitionRects: [],
+        speedModeActive: false,
+        selectedSpeedClipIds: [],
+        isClipLocked: () => false,
+        waveformRatio: 0.3,
+        playheadX: 150,
+      }).hit,
+    ).toEqual({ kind: "playhead-line" });
   });
 });
